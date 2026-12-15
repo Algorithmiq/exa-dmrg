@@ -305,7 +305,7 @@ class DMRGCI(lib.StreamObject):
         self.nroots = nroots
         self.weights = None if weights is None else [float(w) for w in weights]
         # 'u1': spin is 2Sz. 'su2': spin is 2S of the target multiplet, which an (na, nb)
-        # nelec sets (see `spin`); no noise or CI guess.
+        # nelec sets (see `spin`); no CI guess.
         self.sym = sym
         self._spin: int = 0 if mol is None else mol.spin  # ty: ignore[invalid-assignment]  -- a built Mole's spin is an int
         self._spin_set = False  # whether the caller assigned `spin`
@@ -629,10 +629,6 @@ class DMRGCI(lib.StreamObject):
                     )
                 na, nb = (n_tot + two_s) // 2, (n_tot - two_s) // 2
             self._spin = two_s
-            if self.noise is not None and len(np.ravel(self.noise)):
-                raise NotImplementedError(
-                    'sym="su2" has no perturbative-noise schedule yet'
-                )
             guess = ci0 if looks_like_ci_guess(ci0) else self.ci_guess
             if guess is not None and not (isinstance(guess, str) and guess == "off"):
                 raise NotImplementedError(

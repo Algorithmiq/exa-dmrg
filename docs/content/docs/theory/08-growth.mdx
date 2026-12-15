@@ -69,8 +69,9 @@ $$
 
 where the trace runs over the part of the chain outside the enlarged block. The amplitude
 $\lambda$ is given per sweep by the `noise` schedule. The last sweep of a schedule must be
-free of noise, so that the final state is not perturbed. Noise is currently available for U(1)
-calculations only.
+free of noise, so that the final state is not perturbed. With spin adaptation the operators are
+tensor operators and $N$ is formed between multiplets
+([chapter 16](/theory/16-spin-adaptation#sec-su2-noise)).
 
 ### Selection
 
@@ -459,8 +460,8 @@ the spins ([chapter 16](/theory/16-spin-adaptation#sec-su2-weights)).
   $(L \otimes c) \otimes R$ becomes $L \otimes (c \otimes R)$ or back, and each pair of an
   intermediate block and an output block takes the factor of
   [chapter 16](/theory/16-spin-adaptation#eq-su2-f3), which is 1 in U(1).
-
-The noise term is not yet available for spin-adapted runs.
+- **Noise:** @eq-noise between multiplets, with the factor of the tensor rank of each operator
+  ([chapter 16](/theory/16-spin-adaptation#sec-su2-noise)).
 
 <Callout title="In the code">
 

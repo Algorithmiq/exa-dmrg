@@ -54,19 +54,16 @@ int main(int argc, char** argv) {
     const std::string msg = run(fd, SymMode::SU2);
     std::printf("  su2 on restricted H4: %s\n", msg.empty() ? "(ran through)" : msg.c_str());
     CHECK(msg.empty());
-    // The paths that are not spin-adapted refuse the mode instead of running U(1).
+    // The noise schedule is spin-adapted: a noisy run ends noise-free on the noiseless energy.
     {
         RunOptions g;
         g.sym = SymMode::SU2;
-        g.noise = {1e-4};
-        bool threw = false;
-        try {
-            run_dmrg(fd, fd.nelec, fd.ms2, 16, 1, g);
-        }
-        catch (const std::runtime_error& e) {
-            threw = std::string(e.what()).find("not available in SU(2) mode yet") != std::string::npos;
-        }
-        CHECK(threw);
+        g.n_threads = 1;
+        const double e_plain = run_dmrg(fd, fd.nelec, fd.ms2, 16, 8, g).energy;
+        g.noise = {1e-3, 1e-3, 1e-4, 1e-4};
+        const double e_noise = run_dmrg(fd, fd.nelec, fd.ms2, 16, 8, g).energy;
+        std::printf("  su2 with noise: %.10f (without %.10f)\n", e_noise, e_plain);
+        CHECK_CLOSE(e_noise, e_plain, 1e-8);
     }
     // Out-of-core paging is spin-adapted: the paged run equals the in-core one.
     {

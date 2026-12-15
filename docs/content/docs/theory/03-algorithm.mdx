@@ -440,8 +440,8 @@ operators of the block generate from $\Psi$ ([chapter 8](/theory/08-growth#eq-no
 starting guess of each solve receives small random offsets of the same relative size, so
 that the solver can leave a subspace it would otherwise not leave. The offsets are
 reproducible and identical on all ranks. A sweep with noise does not count for
-@eq-convergence, and the last sweep of a run is always free of noise. Noise is currently
-available for U(1) calculations only.
+@eq-convergence, and the last sweep of a run is always free of noise. Both parts work with
+and without spin adaptation ([chapter 16](/theory/16-spin-adaptation#sec-su2-noise)).
 
 <Callout title="In the code">
 

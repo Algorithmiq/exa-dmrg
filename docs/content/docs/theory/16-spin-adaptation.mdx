@@ -414,6 +414,53 @@ whose spin-adapted form excludes the block spins above `SymmetryRules::spin_cap`
 
 </Callout>
 
+## Noise [#sec-su2-noise]
+
+The noise of [chapter 3](/theory/03-algorithm#sec-noise) has two parts, and both carry over to
+the coupled basis.
+
+**Starting guess.** The offsets are added to the reduced blocks of the guess. Every block
+belongs to one pair of coupled entries that fuse to the target spin, so the perturbed guess
+keeps the total spin $S$, where the U(1) offsets keep only $S_z$.
+
+**Density matrix.** The operators of the decimated block are tensor operators: $a^\dagger_i$,
+its adjoint $\tilde a_i$ and $S_i$ of rank $\tfrac12$, the pair operators $A$ and $B$ of rank
+$0$ or $1$, and $H$ of rank $0$. A tensor operator $O$ of rank $k$ acting on the block maps a
+coupled entry $(S_b\, s)\,S$ to the entries $(S_b'\, s)\,S'$ that the triangle rule
+@eq-su2-triangle allows, the site state $s$ unchanged. Its reduced matrix element is that of
+$O$ times the factor $f_1$ of @eq-su2-f1 with the identity on the site. The density of
+[chapter 8](/theory/08-growth#eq-noise) must not depend on the projection of the target, so it is
+summed over the $2k+1$ components of $O$ and averaged over the projections. With the
+Wigner–Eckart theorem @eq-su2-we both sums reduce to a factor per pair of spins, and the
+density of the multiplets of the sector $S'$ is
+
+<Equation id="eq-su2-noise">
+
+$$
+N_{S'} \;=\; \sum_O \sum_S \frac{2S' + 1}{2S + 1}\; \operatorname{tr}_\text{rest}\!\big[\, W_{S \to S'}\, W_{S \to S'}^{\mathsf T} \big] ,
+\qquad
+W_{S \to S'} \;=\; f_1\, O\, \Psi_S ,
+$$
+
+</Equation>
+
+where $\Psi_S$ are the blocks of $\Psi$ whose entry on the side of the block has spin $S$.
+Blocks with different $S$ do not mix, because the sum over the components of $O$ is
+orthogonal in $S$. $N$ is invariant under rotations of the spin, so the eigenvectors of the
+noisy density matrix are again multiplets.
+
+<Callout title="In the code">
+
+The channels of a block are chosen by `noise_channels`
+([`cpp/src/compop/sweep/noise.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/noise.cpp)),
+with the rank of each channel and $\tilde a_i$ formed by `bs_adjoint`. @eq-su2-noise is
+`noise_density_su2`
+([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)),
+which takes $f_1$ from the rules as `block_dot` and runs on the host. The offsets of the guess are
+`noise_jitter` for both symmetries.
+
+</Callout>
+
 ## Measurements [#sec-su2-measure]
 
 The observables of [chapter 13](/theory/13-measurements) are defined with the operators
@@ -476,7 +523,6 @@ What remains different:
 | split of the $S$ keys ([chapter 11](/theory/11-mpi#sec-mpi-s-split)) | when the ranks outnumber the keys | at every number of ranks above one |
 | 2D grid of ranks ([chapter 11](/theory/11-mpi#sec-mpi-2d)) | yes | no |
 | Davidson on the host when the device solve does not fit | yes | no, the run stops |
-| noise ([chapter 3](/theory/03-algorithm)) | yes | no |
 | measurements ([chapter 13](/theory/13-measurements#sec-meas-su2)) | on the stored operators | on the converted bond, in host memory |
 
 ## Code map

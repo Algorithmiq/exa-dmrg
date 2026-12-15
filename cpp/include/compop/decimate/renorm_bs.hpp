@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <deque>
 #include <vector>
 
 #include "compop/core/blocksparse.hpp"
@@ -59,10 +60,17 @@ BlockC blockc_from_dense(const DenseMatrix& C, const std::vector<SZ>& qn, int bl
 // operators of the decimated block whose values this rank holds in full, each channel on one rank
 // only, since the densities are summed over the ranks in fixed order (a channel's density is
 // quadratic in its values, so partial values would be wrong). λ = 0 or nullptr leaves the
-// decimation byte-identical. U(1) mode only: a decimation with noise in SU(2) mode throws
-// std::logic_error.
+// decimation byte-identical.
+// In SU(2) mode a channel is a tensor operator of rank k (two_k), stored by its reduced matrix
+// elements, and N is the density of the multiplets: summed over the 2k + 1 components of O and
+// averaged over the projections of the target, so it is spin-invariant. Per sector S' of the
+// coupled basis, with W = f1 · O · Ψ the reduced transform of a Ψ block whose own side has spin S,
+//     N_S' = Σ_O Σ_S (2S' + 1) / (2S + 1) · tr_other[W Wᵀ] ,
+// where blocks of different S do not mix.
 struct NoiseSource {
     std::vector<const BlockSparseOp*> ops;       // this rank's complete channels of the block
+    std::vector<int> two_k;                      // SU2: the doubled rank of each channel; empty in U1
+    std::deque<BlockSparseOp> adjoints;          // SU2: the annihilation tensors made from a†
     const std::vector<SecRange>* secs = nullptr; // the block's sector ranges (op row/col basis)
     double lambda = 0.0;                         // per-sweep amplitude (relative to tr ρ)
 };

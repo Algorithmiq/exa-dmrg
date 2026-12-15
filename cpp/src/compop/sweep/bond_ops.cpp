@@ -1146,7 +1146,7 @@ BlockC BondOps::decimate(int b,
     const std::vector<SecRange>& secs = sys ? s.L.secs : s.R.secs;
     NoiseSource ns;
     if (lam > 0.0)
-        noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), dist_, ns, lam);
+        noise_channels(rules(), sys ? ensure_l(b - 1) : ensure_r(b + 2), dist_, ns, lam);
     if (use_gpu_ && !frozen_) { // the density build's device batch, root by root
         std::size_t dense = 0;
         for (const DotBlockVec& r : psi.roots)

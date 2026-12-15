@@ -57,15 +57,22 @@ private:
 // operators of X — the integral-weighted S and pair A/B carry H's structure, cre/des open the
 // ±1-particle sectors, H the rotations within a sector. The owner keys are the stores'
 // distribution, so under distribution exactly the entries with complete local values are taken.
-void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource& ns, double lam);
+// In SU(2) mode each channel carries its rank, and the annihilation tensor of an orbital is the
+// adjoint of its a† (bs_adjoint), kept in the source.
+void noise_channels(const SymmetryRules& rules,
+                    const RenormBlock& X,
+                    const Distribution& dist,
+                    NoiseSource& ns,
+                    double lam);
 
 // The perturbative jitter of a Davidson guess of norm `norm` at bond `bond`. A transported guess
 // that is an (almost) exact excited eigenvector of the bond's H_eff has a residual near zero, and
 // the Davidson accepts it without ever expanding toward the lower root; no density-side noise can
 // fix a solve that never moves. Every element of the guess's blocks gets a deterministic offset
 // (splitmix64 over the bond, `seed` and `root`, identical on every rank) scaled to lam of the norm, so the
-// residual is nonzero and the subspace expands. Conserves (N, 2Sz), not the total spin. A no-op
-// unless lam > 0 and norm > 1e-8.
+// residual is nonzero and the subspace expands. Conserves the labels of the blocks: (N, 2Sz) in
+// U(1) mode, where the total spin can change, and (N, S) in SU(2) mode, whose blocks are reduced.
+// A no-op unless lam > 0 and norm > 1e-8.
 void noise_jitter(DotBlockVec& psi, double lam, double norm, int bond, int seed, int root = 0);
 
 } // namespace compop

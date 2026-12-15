@@ -902,6 +902,112 @@ std::vector<DenseMatrix> noise_density(const RunContext& run,
     return nB;
 }
 
+std::array<std::vector<int>, 16> block_entries(const SymmetryRules& rules,
+                                               const DotBlockVec& psi,
+                                               const CoupledBasis& cb);
+
+// The SU(2) noise density of one state, per sector of the coupled basis (see NoiseSource). A
+// channel O of rank k maps the block sector of a Ψ block's entry (S_b, dot, S) to every entry
+// (S_b', dot, S') the triangle allows, with the block ⊗ dot factor f1 of O ⊗ 1 (block_dot): the
+// transform is W = f1 · O · Ψ (sys) or f1 · Ψ · Oᵀ (env), the dot riding along as in U(1). Two
+// transforms add to the density of their output sector when they share the contracted entry and
+// the spin S of the input entry, weighted by (2S' + 1) / (2S + 1): the sum over the components of
+// O and the average over the target's projections leave no terms between different S. Host
+// only, channels in order, sectors in parallel with a fixed order inside → deterministic.
+std::vector<DenseMatrix> noise_density_su2(const RunContext& run,
+                                           const DotBlockVec& psi,
+                                           const QnGroups& g,
+                                           const CoupledBasis& cb,
+                                           const NoiseSource& noise) {
+    const SymmetryRules& rules = run.sym;
+    const bool sysSide = cb.lay.sysSide;
+    const std::vector<SecRange>& secs = *noise.secs;
+    std::vector<DenseMatrix> nB(g.sq.size());
+    for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
+        nB[s] = DenseMatrix(static_cast<int>(g.idx[s].size()), static_cast<int>(g.idx[s].size()), 0.0);
+    const std::array<std::vector<int>, 16> ent = block_entries(rules, psi, cb);
+    struct Job {
+        const DenseMatrix* om;
+        const DenseMatrix* pm;
+        int out;   // the output entry
+        int key;   // the contracted entry (c0 for sys, r0 for env)
+        int two_s; // the spin of the input entry
+        double f;
+    };
+    for (std::size_t c = 0; c < noise.ops.size(); ++c) {
+        const BlockSparseOp& op = *noise.ops[c];
+        if (op.shell() || op.nblocks() == 0)
+            continue;
+        const int two_k = noise.two_k[c];
+        std::vector<Job> jobs;
+        for (int cc = 0; cc < rules.n_dot_pairs(); ++cc)
+            for (std::size_t i = 0; i < psi.blk[cc].blocks.size(); ++i) {
+                const int ia = ent[cc][i];
+                if (ia < 0)
+                    continue;
+                const BlockVec::Blk& b = psi.blk[cc].blocks[i];
+                const CoupledEntry& ea = cb.e[static_cast<std::size_t>(ia)];
+                for (int k = 0; k < op.nblocks(); ++k) {
+                    if (op.ket[static_cast<std::size_t>(k)] != ea.bsec)
+                        continue;
+                    const int osec = op.bra[static_cast<std::size_t>(k)];
+                    for (const int io : cb.of_bsec[static_cast<std::size_t>(osec)]) {
+                        const CoupledEntry& eo = cb.e[static_cast<std::size_t>(io)];
+                        const int a = ea.q.two_sz, o = eo.q.two_sz;
+                        if (eo.dot != ea.dot || o < std::abs(a - two_k) || o > a + two_k || (a + two_k + o) % 2)
+                            continue;
+                        const double f = rules.block_dot(two_k,
+                                                         0,
+                                                         two_k,
+                                                         secs[static_cast<std::size_t>(osec)].q,
+                                                         secs[static_cast<std::size_t>(ea.bsec)].q,
+                                                         ea.dot,
+                                                         ea.dot,
+                                                         eo.q,
+                                                         ea.q,
+                                                         sysSide);
+                        if (f == 0.0)
+                            continue;
+                        jobs.push_back({&op.blk[static_cast<std::size_t>(k)], &b.m, io, sysSide ? b.c0 : b.r0, a, f});
+                    }
+                }
+            }
+        std::vector<DenseMatrix> w(jobs.size());
+#pragma omp parallel for schedule(dynamic, 4)
+        for (long j = 0; j < static_cast<long>(jobs.size()); ++j) {
+            const Job& jb = jobs[static_cast<std::size_t>(j)];
+            DenseMatrix m = sysSide ? matmul(*jb.om, *jb.pm) : matmul(*jb.pm, transpose(*jb.om));
+            for (double& v : m.data())
+                v *= jb.f;
+            w[static_cast<std::size_t>(j)] = std::move(m);
+        }
+        // the transforms of each output sector, grouped by (contracted entry, input spin)
+        std::vector<std::map<std::pair<int, int>, std::vector<int>>> bySec(g.sq.size());
+        for (std::size_t j = 0; j < jobs.size(); ++j) {
+            const int s = g.sec_of[cb.e[static_cast<std::size_t>(jobs[j].out)].start];
+            bySec[static_cast<std::size_t>(s)][{jobs[j].key, jobs[j].two_s}].push_back(static_cast<int>(j));
+        }
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int s = 0; s < static_cast<int>(g.sq.size()); ++s)
+            for (const auto& grp : bySec[static_cast<std::size_t>(s)]) {
+                const double weight = (g.sq[static_cast<std::size_t>(s)].two_sz + 1.0) / (grp.first.second + 1.0);
+                for (const int ja : grp.second)
+                    for (const int jb : grp.second) {
+                        const DenseMatrix& wa = w[static_cast<std::size_t>(ja)];
+                        const DenseMatrix& wb = w[static_cast<std::size_t>(jb)];
+                        const CoupledEntry& ea = cb.e[static_cast<std::size_t>(jobs[static_cast<std::size_t>(ja)].out)];
+                        const CoupledEntry& eb = cb.e[static_cast<std::size_t>(jobs[static_cast<std::size_t>(jb)].out)];
+                        const DenseMatrix P = sysSide ? matmul(wa, transpose(wb)) : matmul(transpose(wa), wb);
+                        for (int x = 0; x < P.rows(); ++x)
+                            for (int y = 0; y < P.cols(); ++y)
+                                nB[static_cast<std::size_t>(s)](g.pos[ea.start + x * ea.stride],
+                                                                g.pos[eb.start + y * eb.stride]) += weight * P(x, y);
+                    }
+            }
+    }
+    return nB;
+}
+
 // The noise of the weighted ensemble of the roots, Σ_i w_i Σ_O ρ(OΨ_i), mixed into ρ.
 void mix_noise_density(const RunContext& run,
                        std::vector<DenseMatrix>& rhoB,
@@ -909,16 +1015,20 @@ void mix_noise_density(const RunContext& run,
                        const std::vector<double>& w,
                        const QnGroups& g,
                        const std::vector<int>& owner,
-                       const DotLayout& lay,
+                       const CoupledBasis& cb,
                        const NoiseSource& noise) {
     const SymmetryRules& rules = run.sym;
-    std::vector<DenseMatrix> nB = noise_density(run, *roots[0], g, lay, noise);
+    auto density = [&](const DotBlockVec& psi) {
+        return rules.spin_adapted() ? noise_density_su2(run, psi, g, cb, noise)
+                                    : noise_density(run, psi, g, cb.lay, noise);
+    };
+    std::vector<DenseMatrix> nB = density(*roots[0]);
     if (roots.size() > 1) {
         for (DenseMatrix& m : nB)
             for (double& x : m.data())
                 x *= w[0];
         for (std::size_t i = 1; i < roots.size(); ++i) {
-            const std::vector<DenseMatrix> nBi = noise_density(run, *roots[i], g, lay, noise);
+            const std::vector<DenseMatrix> nBi = density(*roots[i]);
             for (std::size_t s = 0; s < nB.size(); ++s)
                 for (std::size_t e = 0; e < nB[s].data().size(); ++e)
                     nB[s].data()[e] += w[i] * nBi[s].data()[e];
@@ -1214,10 +1324,8 @@ BlockC decimate_side(const RunContext& run,
     }
     g_dec_rho = cprof_now() - t_rho0;
     if (noise && noise->lambda > 0.0 && noise->secs) { // collective when active (rank-uniform λ)
-        if (rules.spin_adapted())
-            throw std::logic_error("decimate: the noise density of SU(2) tensor operators is not available");
         CProfScope _n("dec/noise");
-        mix_noise_density(run, rhoB, roots, w, g, owner, cb.lay, *noise);
+        mix_noise_density(run, rhoB, roots, w, g, owner, cb, *noise);
     }
     return decimate_core(run, rhoB, g, cb, blockSecs, M, rank_tol, owner, dw);
 }

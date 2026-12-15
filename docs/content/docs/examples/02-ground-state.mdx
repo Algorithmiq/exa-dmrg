@@ -58,13 +58,13 @@ energy, dw = s.compute(max_bond=250, n_sweeps=30, e_conv=1e-8)
 s.cleanup()
 ```
 
-Two points differ from the U(1) calculation:
+Two points to note against the U(1) calculation:
 
 - **Bond dimension:** `max_bond` counts multiplets. A multiplet of spin $S$ stands for
   $2S + 1$ states, so that a spin-adapted calculation reaches the accuracy of a U(1)
   calculation with a smaller `max_bond`.
-- **Noise:** The noise schedule is not available with spin adaptation. A calculation with
-  `sym="su2"` refuses a `noise` schedule.
+- **Noise:** The noise schedule works as in U(1). Its density is formed between multiplets,
+  so the noisy sweeps keep the total spin.
 
 The spin-adapted calculation takes restricted orbitals, that is, one set of integrals for
 both spins.

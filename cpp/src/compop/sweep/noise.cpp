@@ -94,10 +94,42 @@ std::string NoiseSchedule::label(int sweep, int n_sweeps, bool fwd, double lam, 
     return label;
 }
 
-void noise_channels(const RenormBlock& X, const Distribution& dist, NoiseSource& ns, double lam) {
+void noise_channels(const SymmetryRules& rules,
+                    const RenormBlock& X,
+                    const Distribution& dist,
+                    NoiseSource& ns,
+                    double lam) {
     ns.secs = &X.secs;
     ns.lambda = lam;
     const int rank = dist.rank();
+    if (rules.spin_adapted()) {
+        // Tensor operators: a† and its adjoint ã of rank 1/2 per orbital (slot 0), S of rank 1/2,
+        // the pairs A and B of rank k with the doubled rank in their key's first slot, H scalar.
+        auto add = [&](const BlockSparseOp* op, int two_k) {
+            ns.ops.push_back(op);
+            ns.two_k.push_back(two_k);
+        };
+        for (std::size_t a2 = 0; a2 < X.cre.size(); ++a2) {
+            const BlockSparseOp& cre = X.cre[a2][0];
+            if (dist.s_key_owner(X.e.orbs[a2], 0) != rank || cre.shell() || cre.nblocks() == 0)
+                continue;
+            add(&cre, 1);
+            ns.adjoints.push_back(bs_adjoint(rules, cre, 1, X.secs));
+            add(&ns.adjoints.back(), 1);
+        }
+        for (const auto& kv : X.S.m)
+            if (dist.s_key_owner(kv.first[0], kv.first[1]) == rank)
+                add(&kv.second, 1);
+        for (const auto& kv : X.A.m)
+            if (dist.pair_key_owner(kv.first) == rank)
+                add(&kv.second, kv.first[2]);
+        for (const auto& kv : X.B.m)
+            if (dist.pair_key_owner(kv.first) == rank)
+                add(&kv.second, kv.first[2]);
+        if (dist.replicated_owner() == rank)
+            add(&X.H, 0);
+        return;
+    }
     for (std::size_t a2 = 0; a2 < X.cre.size(); ++a2)
         for (int sp = 0; sp < 2; ++sp) {
             if (dist.s_key_owner(X.e.orbs[a2], sp) != rank)

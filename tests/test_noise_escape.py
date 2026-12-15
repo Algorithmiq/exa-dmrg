@@ -31,6 +31,9 @@ Two trapped cells gate the `noise` schedule on `Dmrg.compute()`:
 - On the OH band, only the guess jitter escapes: with `noise_jitter = 0` the density
   enrichment alone leaves the run where it is.
 
+- In SU(2) mode the OH doublet traps the same way at 10 to 16 multiplets, and the O2 triplet sits
+  on its excited eigenstate at 8: the schedule reaches CASCI in both.
+
 A truncated cell is no gate for the schedule: noise is not bound to beat a noiseless run that
 is not trapped, and which of two truncated fixed points a run reaches follows the integral
 bytes. The OH band pins determinism too: the same schedule twice must give the same
@@ -164,6 +167,72 @@ class O2ExcitedStateTrap(unittest.TestCase):
         msg = _where(e_noise, s2_noise, e_casci)
         self.assertLess(e_noise - e_casci, 0.01, msg)
         self.assertAlmostEqual(s2_noise, 2.0, delta=0.01, msg=msg)
+
+
+@requires_engine
+class SpinAdaptedTraps(unittest.TestCase):
+    """The same traps in SU(2) mode, where the noise density is formed between multiplets.
+
+    The OH doublet traps at 2.641 mHa above CASCI at 10, 12 and 16 multiplets, a lossless basis
+    as in U(1), and only the guess offsets escape. The O2 triplet at 8 multiplets sits on the
+    excited eigenstate 221 mHa up; there the density part alone already leaves it.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.oh = _cas_ints("O 0 0 0; H 0 0 .97", "6-31G", 1, 6, 7)
+
+    def _run(self, ints, nelec, two_s, bd, noise, tuning=None):
+        from exa_dmrg import _core as q
+
+        h1e, g2e, ecore, _ = ints
+        d = q.Dmrg(
+            h1e,
+            g2e,
+            ecore,
+            nelec,
+            two_s,
+            sym="su2",
+            gpu=True,
+            n_threads=1,
+            tuning=tuning,
+        )
+        try:
+            return d.compute(bd, 30, e_conv=1e-10, noise=noise)[0]
+        finally:
+            d.cleanup()
+
+    def test_oh_noise_reaches_casci(self):
+        e_casci = self.oh[3]
+        for bd in (10, 16):
+            with self.subTest(bd=bd):
+                trapped = self._run(self.oh, 7, 1, bd, [])
+                if trapped - e_casci < 1e-3:
+                    self.skipTest("bd %d did not trap in this process" % bd)
+                e = self._run(self.oh, 7, 1, bd, NOISE)
+                self.assertLess(abs(e - e_casci), 1e-8)
+
+    def test_oh_escape_is_the_offsets_and_deterministic(self):
+        e_casci = self.oh[3]
+        trapped = self._run(self.oh, 7, 1, 12, [])
+        if trapped - e_casci < 1e-3:
+            self.skipTest("bd 12 did not trap in this process")
+        rho_only = self._run(self.oh, 7, 1, 12, NOISE, {"noise_jitter": 0})
+        self.assertAlmostEqual(rho_only, trapped, delta=1e-6)
+        both = self._run(self.oh, 7, 1, 12, NOISE)
+        self.assertLess(abs(both - e_casci), 1e-8)
+        self.assertEqual(both, self._run(self.oh, 7, 1, 12, NOISE))
+
+    def test_o2_noise_leaves_the_excited_state(self):
+        o2 = _cas_ints("O 0 0 0; O 0 0 1.21", "sto-3g", 2, 6, 8)
+        e_casci = o2[3]
+        plain = self._run(o2, 8, 2, 8, [])
+        if plain - e_casci < 0.1:
+            self.skipTest("bd 8 did not trap in this process")
+        for tuning in (None, {"noise_jitter": 0}):
+            with self.subTest(tuning=tuning):
+                e = self._run(o2, 8, 2, 8, NOISE, tuning)
+                self.assertLess(abs(e - e_casci), 1e-8)
 
 
 @requires_engine

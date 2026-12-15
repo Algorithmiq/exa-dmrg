@@ -31,12 +31,9 @@ struct SweepCaps {
     bool checkpoints = true;    // the isometries saved after every half
 };
 
-// The features of the sweep of `sym`: all of them in the Abelian modes, no noise in SU(2) mode.
-inline SweepCaps sweep_caps(SymMode sym) {
-    SweepCaps c;
-    if (sym == SymMode::SU2)
-        c = SweepCaps{false, true, true, true};
-    return c;
+// The features of the sweep of `sym`: every mode has all of them.
+inline SweepCaps sweep_caps(SymMode) {
+    return SweepCaps{};
 }
 
 // Throws unless the sweep of `sym` supports what the run asks for.

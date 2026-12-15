@@ -28,9 +28,9 @@ something else raises, as do nb > na and UHF orbitals. An integer ``nelec`` (a d
 
 Most gates run on the CPU, so they need the extension but no device; the device and out-of-core
 gates compare against the CPU run. Orbital reordering is a relabelling of the spatial orbitals
-and works as in U(1). The features the mode does not have (perturbative noise, CI trial chains)
-must refuse rather than silently run the Abelian solve. The exported state is the uncoupled
-2Sz = 2S member.
+and works as in U(1), and so does the noise schedule. The feature the mode does not have (CI
+trial chains) must refuse rather than silently run the Abelian solve. The exported state is the
+uncoupled 2Sz = 2S member.
 """
 
 import unittest
@@ -344,12 +344,20 @@ class TestSpinAdaptedGuards(unittest.TestCase):
         with self.assertRaises(ValueError):
             _ = s.spin_adapted
 
-    def test_unavailable_features_refuse(self):
+    def test_ci_guess_refuses(self):
         h1, eri, ecore = cas_integrals()
         s = solver(0)
-        s.noise = [1e-4, 0.0]
+        s.ci_guess = "cisd"
         with self.assertRaises(NotImplementedError):
             s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)
+
+    def test_noise_schedule_reaches_the_ground_state(self):
+        e_ref, _ = exact((3, 3))
+        h1, eri, ecore = cas_integrals()
+        s = solver(0, n_sweeps=10)
+        s.noise = [1e-3] * 2 + [1e-4] * 2
+        e = s.kernel(h1, eri, NCAS, NELECAS, ecore=ecore)[0]
+        self.assertAlmostEqual(e, e_ref, places=8)
 
     def test_device_bond_solve_matches_host(self):
         # gpu=True is accepted in this mode: the bond solve runs on the device (the spin-adapted
