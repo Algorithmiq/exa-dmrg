@@ -65,6 +65,7 @@ struct SolvePlan {
     bool release_cd = false;  // the Davidson takes the cre/des region where nothing reads it
     bool rehydrate = false;   // the grow hydrates its source's cre/des region again
     long rows = 0;            // the Davidson's vector length
+    long parts = 0;           // a rank's rows of a windowed matvec's windows (0: none)
     std::size_t dav_free = 0; // device bytes for the Davidson once the executor is built (bytes)
     int kcap = 1;             // the columns one apply takes (several roots)
 };

@@ -20,15 +20,21 @@
 // 1D P/Q reduce-scatter onto the owners) agrees with the 1D forming at roundoff on the lossless
 // system and on a nearly lossless one, and within the band on a truncated one, also with the
 // forming's slabs forced small and, for the comp-S, with every key split. The matvec by cells
-// agrees with 1D the same way, with whole sectors and with the sectors in row ranges.
+// agrees with 1D the same way, with whole sectors and with the sectors in row ranges, also when its
+// forming is cut by volume and the completed rows are handed to the cells' columns. The row exchanges
+// of the forming in rounds give the same run bit for bit at every round budget and agree with one slab
+// per exchange to roundoff. The cells' cut holds every row of every sector in exactly one column, also
+// a sector whose weight is zero or not finite.
 //
 // Usage: test_compop_dist2d <fcidump> <fci_energy> [<second fcidump>]
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -62,8 +68,15 @@ RunResult solve(const FCIDUMP& fd,
                 long chunk = 0,
                 int s_split = -1,
                 int ranges = 1,
-                int comps = 1) {
+                int comps = 1,
+                long round = -1,
+                int cells_cut = 0,
+                int weights_device = 1) {
     RunOptions o = RunOptions::from_env();
+    o.cfg.pq_pack_device = weights_device;
+    o.cfg.pq_round_doubles = round;
+    o.cfg.pq_cells_cut = cells_cut;
+    o.cfg.pq_weights_device = weights_device;
     o.gpu = true; // the device path where there is one, the host one otherwise
     o.sym = sym;
     o.cfg.dist2d = dist2d;
@@ -89,7 +102,7 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
     struct Cell {
         int dist2d, cols, scatter;
         const char* name;
-        int ranges = 1, comps = 1;
+        int ranges = 1, comps = 1, cut = 0;
     };
     std::vector<Cell> cells = {{1, 0, 0, "2D, default columns"},
                                {1, 0, 0, "2D, default columns, comp-S directed", 1, 0},
@@ -98,17 +111,19 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
                                {2, 0, 0, "2D cells, default columns, comp-S directed", 1, 0},
                                {2, 0, 0, "2D cells, default columns, whole sectors", 0},
                                {2, 0, 0, "2D cells, default columns, every sector in ranges", 2},
-                               {2, 1, 0, "2D cells, one column"}};
+                               {2, 1, 0, "2D cells, one column"},
+                               {2, 0, 0, "2D cells, default columns, forming cut by volume", 1, 1, 1}};
     if (np % 2 == 0) {
         cells.push_back({1, 2, 0, "2D, two columns"});
         cells.push_back({2, 2, 0, "2D cells, two columns"});
         cells.push_back({2, 2, 0, "2D cells, two columns, every sector in ranges", 2});
+        cells.push_back({2, 2, 0, "2D cells, two columns, forming cut by volume", 1, 1, 1});
     }
     for (const long chunk : {0L, 2048L}) {
         const RunResult ref = solve(fd, max_bond, 0, 0, SymMode::U1, 0, chunk);
         for (const Cell& c : cells) {
             const RunResult r =
-                solve(fd, max_bond, c.dist2d, c.cols, SymMode::U1, c.scatter, chunk, -1, c.ranges, c.comps);
+                solve(fd, max_bond, c.dist2d, c.cols, SymMode::U1, c.scatter, chunk, -1, c.ranges, c.comps, -1, c.cut);
             const double de = r.energy - ref.energy;
             check(std::fabs(de) <= tol,
                   std::string(what) + ", " + c.name + (chunk ? ", small slabs" : "") + ": dE vs 1D "
@@ -120,6 +135,40 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
                             chunk ? ", small slabs" : "",
                             r.energy,
                             de);
+            std::fflush(stdout);
+        }
+    }
+}
+
+// The row exchanges of the forming by columns in rounds, on the nearly lossless system with small
+// slabs: one round for a whole group (the default budget) and rounds of a few slabs give the same run
+// bit for bit, and so do the weights and the pack on the host instead of on the device; one slab per
+// exchange (budget 0) lays its buffers out unpadded, which moves the GEMMs' operands and so their
+// sums, and agrees to roundoff.
+void pq_rounds(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
+    const int np = compop_mpi().size;
+    std::vector<std::array<int, 2>> grids = {{2, 0}, {1, 0}};
+    if (np % 2 == 0)
+        grids.push_back({2, 2});
+    const long chunk = 2048;
+    for (const std::array<int, 2>& g : grids) {
+        const RunResult ref = solve(fd, max_bond, g[0], g[1], SymMode::U1, 0, chunk, -1, 1, 1, -1);
+        // the budget of the rounds and whether the weights and the pack run on the device
+        for (const std::array<long, 2>& v : {std::array<long, 2>{4096, 1}, {1L << 20, 1}, {-1, 0}, {0, 1}}) {
+            const RunResult r =
+                solve(fd, max_bond, g[0], g[1], SymMode::U1, 0, chunk, -1, 1, 1, v[0], 0, static_cast<int>(v[1]));
+            const bool same =
+                r.energy == ref.energy && r.sweep_energies == ref.sweep_energies && r.discarded == ref.discarded;
+            const double de = r.energy - ref.energy;
+            const std::string tag = std::string(what) + ", dist2d " + std::to_string(g[0]) + " cols "
+                                    + std::to_string(g[1]) + ", rounds of " + std::to_string(v[0])
+                                    + (v[1] ? "" : ", weights and pack on the host");
+            if (v[0] != 0)
+                check(same, tag + ": differs from the default rounds");
+            else
+                check(std::fabs(de) <= tol, tag + ": dE vs the default rounds " + std::to_string(de));
+            if (compop_mpi().root())
+                std::printf("  %s: %s (dE %.1e)\n", tag.c_str(), same ? "bitwise" : "differs", de);
             std::fflush(stdout);
         }
     }
@@ -151,10 +200,41 @@ void s_split_columns(const FCIDUMP& fd, int max_bond, double tol, const char* wh
     }
 }
 
+// Whether the columns of `cut` hold every row of every sector of `rows` in exactly one column, as one run
+// of ascending ranges, and a sector of no rows in none (the cells terms apply the rows of the cut only).
+bool cut_holds_every_row_once(const CellCut& cut, const std::vector<int>& rows) {
+    std::vector<std::vector<RowRange>> by_sec(rows.size());
+    for (const std::vector<RowRange>& col : cut)
+        for (const RowRange& rr : col) {
+            if (rr.sector < 0 || static_cast<std::size_t>(rr.sector) >= rows.size())
+                return false;
+            by_sec[static_cast<std::size_t>(rr.sector)].push_back(rr);
+        }
+    for (std::size_t s = 0; s < rows.size(); ++s) {
+        std::vector<RowRange>& v = by_sec[s];
+        if (rows[s] <= 0) {
+            if (!v.empty())
+                return false;
+            continue;
+        }
+        std::sort(v.begin(), v.end(), [](const RowRange& a, const RowRange& b) { return a.lo < b.lo; });
+        int at = 0;
+        for (const RowRange& rr : v) {
+            if (rr.lo != at || rr.hi <= rr.lo)
+                return false;
+            at = rr.hi;
+        }
+        if (at != rows[s])
+            return false;
+    }
+    return true;
+}
+
 // The cells' cut of a block: every sector of rows in one contiguous run of ranges over the columns, at
 // most one range per column, the columns' ranges ascending; whole sectors with ranges 0, every sector
 // of at least `cols` rows in `cols` ranges with ranges 2, and with ranges 1 the heaviest column
-// within 5 % of the share where whole sectors cannot be.
+// within 5 % of the share where whole sectors cannot be. A sector of rows without weight is still in
+// the cut, whole (the cells terms apply the rows of the cut only).
 void cut_checks() {
     const std::vector<int> rows = {10, 100, 5, 30, 0, 7};
     const std::vector<double> w = {1.0, 1.0, 1.0, 2.0, 1.0, 0.0};
@@ -177,8 +257,8 @@ void cut_checks() {
             }
         for (std::size_t s = 0; s < rows.size(); ++s) {
             const std::vector<RowRange>& v = by_sec[s];
-            if (rows[s] <= 0 || w[s] <= 0.0) {
-                check(v.empty(), tag + ": a sector of no work has a column");
+            if (rows[s] <= 0) {
+                check(v.empty(), tag + ": a sector of no rows has a column");
                 continue;
             }
             int at = 0;
@@ -187,11 +267,12 @@ void cut_checks() {
                 at = rr.hi;
             }
             check(at == rows[s], tag + ": the ranges do not cover the sector");
-            if (ranges == 0)
+            if (ranges == 0 || w[s] <= 0.0)
                 check(v.size() == 1, tag + ": a sector is cut");
-            if (ranges == 2 && rows[s] >= cols)
+            if (ranges == 2 && rows[s] >= cols && w[s] > 0.0)
                 check(v.size() == static_cast<std::size_t>(cols), tag + ": a sector is not in every column");
         }
+        check(cut_holds_every_row_once(cut, rows), tag + ": a row is in no column or in two");
         const double lmax = *std::max_element(load.begin(), load.end());
         if (ranges == 0)
             whole_max = lmax;
@@ -199,6 +280,40 @@ void cut_checks() {
             check(lmax <= 1.05 * total / cols && lmax < whole_max,
                   tag + ": the heaviest column " + std::to_string(lmax));
     }
+}
+
+// The weights of a cut are counts from a bond's last visit: a sector can weigh nothing (no work counted
+// then) or have no finite weight and still hold rows whose terms the cells must apply. Every such
+// sector is in the cut, whole, beside the weighed ones.
+void zero_weight_checks() {
+    const std::vector<int> rows = {40, 12, 0, 25, 3, 60, 9};
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<std::vector<double>> weights = {
+        {1.0, 0.0, 1.0, 2.0, 0.0, 1.5, 0.0},
+        {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0},
+        {1.0, nan, 1.0, -1.0, std::numeric_limits<double>::infinity(), 1.0, 1.0},
+    };
+    for (const std::vector<double>& w : weights)
+        for (const int cols : {1, 2, 4})
+            for (const int ranges : {0, 1, 2}) {
+                const std::string tag =
+                    "zero weights, cols " + std::to_string(cols) + ", ranges " + std::to_string(ranges);
+                const CellCut cut = cell_cut(rows, w, cols, ranges);
+                std::vector<int> held(rows.size(), 0);
+                for (const std::vector<RowRange>& col : cut)
+                    for (const RowRange& rr : col)
+                        held[static_cast<std::size_t>(rr.sector)] += rr.hi - rr.lo;
+                for (std::size_t s = 0; s < rows.size(); ++s)
+                    check(held[s] == rows[s],
+                          tag + ": sector " + std::to_string(s) + " holds " + std::to_string(held[s]) + " of "
+                              + std::to_string(rows[s]) + " rows");
+                check(cut_holds_every_row_once(cut, rows), tag + ": a row is in no column or in two");
+            }
+    // the check itself: a cut without sector 1, and one with a row of sector 0 in two columns
+    const CellCut missing = {{{0, 0, 40}}, {{3, 0, 25}, {4, 0, 3}, {5, 0, 60}, {6, 0, 9}}};
+    const CellCut twice = {{{0, 0, 30}, {1, 0, 12}}, {{0, 29, 40}, {3, 0, 25}, {4, 0, 3}, {5, 0, 60}, {6, 0, 9}}};
+    check(!cut_holds_every_row_once(missing, rows), "the coverage check takes a cut that misses rows");
+    check(!cut_holds_every_row_once(twice, rows), "the coverage check takes a cut that doubles rows");
 }
 
 // The run stops on every rank, and the reason names `want`.
@@ -287,6 +402,7 @@ int main(int argc, char** argv) {
     const bool root = compop_mpi().root();
 
     cut_checks();
+    zero_weight_checks();
 
     // A setting the grid cannot honour.
     expect_stop(fd, 1, np + 1, SymMode::U1, "is not a multiple of");
@@ -335,6 +451,8 @@ int main(int argc, char** argv) {
         s_split_columns(fd, 64, 1e-12, "lossless");
     if (argc > 3) {
         const FCIDUMP tr = read_fcidump(argv[3]);
+        if (np > 1)
+            pq_rounds(tr, 160, 1e-11, "N2 M=160");
         pq_columns(tr, 160, 1e-11, "N2 M=160");
         pq_columns(tr, 64, 1e-3, "N2 M=64");
         if (np > 1)

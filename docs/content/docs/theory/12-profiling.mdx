@@ -164,6 +164,14 @@ sector pairs with such a block would hold. The figure shows how much of the exch
 [chapter 11](/theory/11-mpi#sec-mpi-forming) carries zeros. It costs one more reduction on the
 host per forming.
 
+The forming by columns of the 2D grid also reports its **balance over the columns**
+(`[colbal]`, from level 1): the volume the column completions carry under the chain of its steps
+(the sum over the steps of the heaviest column's slab), of the heaviest column alone and of the
+mean column, with the steps, the column slabs and the row exchanges. The first over the second is
+what the coupling of the columns at every row exchange costs, the second over the third what the
+uneven cut of the rows over the columns costs, since every column completes at the rate of its
+own link.
+
 ## The stored operators per rank [#sec-prof-capacity]
 
 The line on the stored operators is the practical tool for planning a larger calculation.
@@ -339,6 +347,7 @@ the line of a warm-up step.
 | stored operators per rank | @eq-capacity-dist, @eq-capacity-repl: `renorm_doubles`, `StorePeaks`, `store_peaks_note` | `cpp/src/compop/sweep/sweep_prof.cpp`, `cpp/include/compop/util/profiler.hpp` |
 | lines of a parallel run | `arrival_mark`, `arrival_report_and_reset`, `comm_ledger_report` | `cpp/src/compop/sweep/sweep_prof.cpp`, `cpp/src/compop/comm/commledger.cpp` |
 | `[solve]`, `[growload]` | `solve_probe_begin`, `solve_probe_end`, `prof_emit_summary` | `cpp/src/compop/sweep/sweep_prof.cpp` |
+| `[colbal]` | `col_balance`, `prof_emit_summary` | `cpp/src/compop/algebra/comp_pq_forming.cpp`, `cpp/src/compop/sweep/sweep_prof.cpp` |
 | `[fill]` | the forming of $P$, $Q$ and $S$, sums in `prof_emit_summary` | `cpp/src/compop/algebra/comp_pq_forming.cpp`, `cpp/src/compop/heff/comp_s.cpp`, `cpp/src/compop/sweep/sweep_prof.cpp` |
 | waiting probe | `comm_skew_probe` | `cpp/src/compop/comm/commledger.cpp` |
 | GEMM dump and replay | `GemmDump`, `compop_gemm_replay` | `cpp/include/compop/matvec/gemm_dump.hpp`, `cpp/src/compop/matvec/gemm_dump.cpp`, `tools/gemm_replay/gemm_replay.cpp` |

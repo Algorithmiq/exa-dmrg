@@ -17,6 +17,7 @@
 #include <algorithm>
 
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -28,6 +29,7 @@ namespace compop {
 
 class LinearOperator;
 class VectorSpace;
+struct VecWindows;
 
 // Collective-safe device-Davidson bail-out: the device space throws this type only at points where
 // all MPI ranks throw together (the resource votes at subspace setup), so the caller can fall back
@@ -47,12 +49,18 @@ struct DavidsonOptions {
     int fit = -1;              // the subspace the ranks agreed on (< 0: the space fits itself)
     bool release_cd = false;   // with `fit`: the device space takes the cre/des region first
     int kcap = 0;              // the block solve's columns per operator apply (<= 0: the operator's max_cols)
+    // The guess in and the solution out are this rank's row slices (the space's rows() per vector)
+    // instead of whole vectors; the diagonal stays whole.
+    bool sliced = false;
+    // The diagonal by ranges (VectorSpace::load_diag_by) instead of a whole host vector, which is
+    // then null.
+    std::function<void(long, long, double*)> diag_range;
 };
 
 // The lowest eigenpair of op by Davidson iteration in the space: diag and psi are whole packed host
 // vectors (the preconditioner diagonal, and the guess in and the converged vector out; a zero
-// guess is seeded from the lowest diagonal entry). Per iteration one application of op, the k × k
-// projection Vᵀ·W by one GEMM whose eigenproblem is solved on the host, the residual, the
+// guess is seeded from the lowest diagonal entry); diag is null when the options give it by ranges. Per iteration one
+// application of op, the k × k projection Vᵀ·W by one GEMM whose eigenproblem is solved on the host, the residual, the
 // diagonal preconditioner and classical Gram-Schmidt twice (CGS2). Above one rank the space holds
 // row slices: the sums over the rows are completed by small all-reduces and the authority's
 // values decide (norms, the projection, the coefficients), and every restart is voted. Converges
@@ -99,11 +107,17 @@ DavidsonRoots davidson_block(LinearOperator& op,
 // the matvec's σ completed by a device reduce-scatter and the next input assembled by a device
 // all-gather. Its fit clamps the subspace to the free device memory (all ranks agree on the
 // minimum). Throws without a device.
-std::unique_ptr<VectorSpace> make_device_space(int n, const Distribution& dist);
+std::unique_ptr<VectorSpace> make_device_space(long n, const Distribution& dist);
+// The device space over the windows of a windowed matvec (VecWindows, above one rank): every vector
+// is held as this rank's parts of the windows, and the operator gathers and completes the windows
+// itself (LinearOperator::apply_parts_device), so the space holds no whole-length vector. Its
+// interface keeps the row slices: guesses, solutions and the diagonal move between the slices and
+// the parts by one all-to-all.
+std::unique_ptr<VectorSpace> make_device_space(long n, const Distribution& dist, const VecWindows& windows);
 // The host space of an n-vector problem: the same row slices in host memory, the projection and
 // the combinations by BLAS GEMMs, σ completed by a host reduce-scatter and the next input
 // assembled by a host all-gather. It holds any subspace it is asked for.
-std::unique_ptr<VectorSpace> make_host_space(int n, const Distribution& dist);
+std::unique_ptr<VectorSpace> make_host_space(long n, const Distribution& dist);
 
 // The device Davidson's hard minimum subspace: below this it falls back to the host (see the
 // fit of the device space). The plan reserves VRAM for exactly this many Krylov
@@ -130,39 +144,47 @@ constexpr std::size_t kDavVramMarginBytes = std::size_t{1} << 30;
 // Above one rank the solver additionally holds two full vectors: the matvec reads a whole input
 // and writes a whole partial output. At one rank there is no slicing and no full pair (the
 // Krylov columns are passed to the matvec directly).
-inline std::size_t dav_slice_len(int n, int np) {
+inline std::size_t dav_slice_len(long n, int np) {
     return row_slice_len(n, np);
+}
+// With a windowed matvec (VecWindows) the rows of a rank are its parts of the windows (`parts`, the
+// same on every rank) and the executor holds the windows instead of the whole-length pair. These
+// are the rows of each vector, and the doubles of the whole-length pair of kcap columns.
+inline std::size_t dav_rows(long n, int np, std::size_t parts) {
+    return parts > 0 ? parts : dav_slice_len(n, np);
+}
+inline std::size_t dav_full(long n, int np, int kcap, std::size_t parts) {
+    return np <= 1 || parts > 0
+               ? std::size_t{0}
+               : 2 * static_cast<std::size_t>(kcap) * dav_slice_len(n, np) * static_cast<std::size_t>(np);
 }
 // Working-set bytes of a `dim`-vector subspace of k roots: V+W slices, the 3k + 3 work vectors on
 // the slice, the operator's whole input and output of kcap columns above one rank, and the library
 // margin. The plan reserves this for the minimum subspace and the solver's fit rule inverts it —
 // one formula, so a plan that promises residency always leaves the solve room to live in.
-inline std::size_t dav_working_bytes(int dim, int n, int np, int k = 1, int kcap = 1) {
-    const std::size_t nl = dav_slice_len(n, np);
-    const std::size_t full =
-        np <= 1 ? std::size_t{0} : 2 * static_cast<std::size_t>(kcap) * nl * static_cast<std::size_t>(np);
+inline std::size_t dav_working_bytes(int dim, long n, int np, int k = 1, int kcap = 1, std::size_t parts = 0) {
+    const std::size_t nl = dav_rows(n, np, parts);
+    const std::size_t full = dav_full(n, np, kcap, parts);
     return ((2 * static_cast<std::size_t>(dim) + 3 * static_cast<std::size_t>(k) + 3) * nl + full) * sizeof(double)
            + kDavVramMarginBytes;
 }
 // What the device Davidson allocates at most for a subspace of `maxdim` columns and k roots: V and
 // W slices, X, A·X and R of k columns and the diagonal, the coefficients and the projected matrix,
 // and the operator's whole input and output of kcap columns above one rank.
-inline std::size_t dav_device_bytes(int maxdim, int n, int np, int k = 1, int kcap = 1) {
-    const std::size_t nl = dav_slice_len(n, np), d = static_cast<std::size_t>(maxdim);
+inline std::size_t dav_device_bytes(int maxdim, long n, int np, int k = 1, int kcap = 1, std::size_t parts = 0) {
+    const std::size_t nl = dav_rows(n, np, parts), d = static_cast<std::size_t>(maxdim);
     const std::size_t kk = static_cast<std::size_t>(k);
-    const std::size_t full =
-        np <= 1 ? std::size_t{0} : 2 * static_cast<std::size_t>(kcap) * nl * static_cast<std::size_t>(np);
+    const std::size_t full = dav_full(n, np, kcap, parts);
     return ((2 * d + 3 * kk + 1) * nl + d * kk + d * d + full) * sizeof(double);
 }
 // The most the device Davidson holds at once for a subspace of up to `maxdim` columns and k roots:
 // the work vectors, the coefficients and the projected matrix, the whole input and output above one
 // rank, and V and W while the last of their doublings from the first columns copies W into a
 // buffer twice as large.
-inline std::size_t dav_peak_bytes(int maxdim, int n, int np, int k = 1, int kcap = 1) {
-    const std::size_t nl = dav_slice_len(n, np), d = static_cast<std::size_t>(maxdim);
+inline std::size_t dav_peak_bytes(int maxdim, long n, int np, int k = 1, int kcap = 1, std::size_t parts = 0) {
+    const std::size_t nl = dav_rows(n, np, parts), d = static_cast<std::size_t>(maxdim);
     const std::size_t kk = static_cast<std::size_t>(k);
-    const std::size_t full =
-        np <= 1 ? std::size_t{0} : 2 * static_cast<std::size_t>(kcap) * nl * static_cast<std::size_t>(np);
+    const std::size_t full = dav_full(n, np, kcap, parts);
     std::size_t cap = static_cast<std::size_t>(dav_first_cols(maxdim, k)), vw = 2 * cap;
     while (cap < d) {
         const std::size_t next = cap * 2 < d ? cap * 2 : d;
@@ -172,11 +194,11 @@ inline std::size_t dav_peak_bytes(int maxdim, int n, int np, int k = 1, int kcap
     return (vw * nl + (3 * kk + 1) * nl + d * kk + d * d + full) * sizeof(double);
 }
 // Largest subspace dimension whose working set fits `free_bytes` (0 when even one does not).
-inline long dav_fit_dim(std::size_t free_bytes, int n, int np, int k = 1, int kcap = 1) {
-    const std::size_t base = dav_working_bytes(0, n, np, k, kcap);
+inline long dav_fit_dim(std::size_t free_bytes, long n, int np, int k = 1, int kcap = 1, std::size_t parts = 0) {
+    const std::size_t base = dav_working_bytes(0, n, np, k, kcap, parts);
     if (free_bytes <= base)
         return 0;
-    return static_cast<long>((free_bytes - base) / (2 * dav_slice_len(n, np) * sizeof(double)));
+    return static_cast<long>((free_bytes - base) / (2 * dav_rows(n, np, parts) * sizeof(double)));
 }
 
 } // namespace compop

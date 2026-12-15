@@ -361,6 +361,8 @@ EnvDotOps build_env_dotblocks(const RunContext& run,
 // stash_cap: the doubles the A/B stash may take (the grown A/B stay on the device when they fit).
 // ab_sink: takes the A/B the stash does not hold, each operator once the projection has completed
 // it; the returned map keeps its stub.
+// with_s = false (U(1)): no complementary S is formed or projected (the caller takes it from the
+// matvec's S', project_kept_s).
 // Device-resident S/H completion of the grow (multi-rank): the projected S and H output blocks
 // are accumulated into rank-uniform device regions (slabs of whole keys, laid out from the
 // output basis by Δq), completed with a device allreduce, and only this rank's owned S keys
@@ -374,7 +376,35 @@ struct ShDevice {
     std::map<std::array<int, 2>, BlockSparseOp> S;
     BlockSparseOp H;
     bool used = false;
+    // Complete H only: the caller fills S (project_kept_s).
+    bool h_only = false;
 };
+
+// The completed complementary S' of one dot-extended half of a bond, as the matvec built it, kept
+// through the solve for the grow of that half (U(1), above one rank). S: per key (i, s) the factors
+// this rank holds, on the block's sectors: the whole key on its S-key owner, or with the S split the
+// rows of this rank's parts (split, the bond's parts of the half's keys). Other keys are empty.
+struct KeptS {
+    std::map<std::array<int, 2>, DotOp> S;
+    SSplit split;
+    bool valid = false;
+};
+
+// The grown block's complementary S from the kept S' of its half: every rank projects the factor rows
+// it holds with C (Σ_dot C_aᵀ·S'_ab·C_b on the device), the ranks of a split key's parts send their
+// partial projections to the key's S-key owner, which sums them. Returns S(i, s) for every external i
+// and channel s: on the S-key owner every Δq-allowed sector pair of out_secs (zeros included), on the
+// other ranks the structural stub of the same blocks — the layout the device S/H completion returns.
+// secs: the block's sectors (the factors' basis). Collective.
+std::map<std::array<int, 2>, BlockSparseOp> project_kept_s(const RunContext& run,
+                                                           const KeptS& kept,
+                                                           const std::vector<SecRange>& secs,
+                                                           const BlockC& C,
+                                                           const std::vector<SecRange>& out_secs,
+                                                           const std::vector<int>& externals);
+// The doubles of the S(i, s) region over out_secs: every sector pair the annihilation of channel s
+// allows.
+long kept_s_key_doubles(const SymmetryRules& rules, const std::vector<SecRange>& out_secs, int s);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const RunContext& run,
     const RenormBlock& X,
@@ -387,7 +417,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
-    const AbSink* ab_sink = nullptr);
+    const AbSink* ab_sink = nullptr,
+    bool with_s = true);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RunContext& run,
     const RenormBlock& X,
@@ -400,7 +431,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
-    const AbSink* ab_sink = nullptr);
+    const AbSink* ab_sink = nullptr,
+    bool with_s = true);
 
 // The projection GEMM flops of the device grows so far on this rank, by output family (cre, A, B,
 // S, H, P, Q), counted with profiling or debug output on.

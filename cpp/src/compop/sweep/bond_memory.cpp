@@ -248,10 +248,10 @@ void forecast_bond_blocks(const RunContext& run,
     f.add(MemTag::StackScratch, stack, MemPhase::Matvec, MemPhase::Matvec, MemFigure::Cap);
 }
 
-void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k, int kcap) {
+void forecast_davidson(int maxdim, long n, int np, MemForecast& f, int k, int kcap, std::size_t parts) {
     f.drop(MemTag::Davidson);
     f.add(MemTag::Davidson,
-          dav_peak_bytes(maxdim, n, np, k, kcap),
+          dav_peak_bytes(maxdim, n, np, k, kcap, parts),
           MemPhase::Davidson,
           MemPhase::Davidson,
           MemFigure::Cap);
@@ -298,9 +298,30 @@ void forecast_grow(const RunContext& run,
     std::size_t ident = 0; // the block's identity and parity per sector
     for (const SecRange& r : X.secs)
         ident += 2 * static_cast<std::size_t>(r.len) * r.len;
+    // With the grown S from the matvec's S' the projection reads X's S only for the coupling of H.
+    const std::size_t iso = isometry_doubles(run.sym, X, Y);
     const std::size_t ctx =
-        (in.cd_region ? 0 : x.cd) + x.S + x.H + (in.stash_in ? 0 : x.A + x.B) + isometry_doubles(run.sym, X, Y) + ident;
+        (in.cd_region ? 0 : x.cd) + (in.s_from_mv ? 0 : x.S) + x.H + (in.stash_in ? 0 : x.A + x.B) + iso + ident;
     f.add(MemTag::BondCtx, ctx * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+    if (in.s_from_mv) {
+        // The matvec's S' of this half on the host from the matvec through the grow. Its projection
+        // runs after the other families', in a context of its own (S' and the isometry): the larger
+        // of the two contexts. On the host the projected keys this rank holds, the sums of its owned
+        // keys, their copy into the block and, with the split, the parts sent to and received from
+        // the other holders (about four parts per rank).
+        const std::size_t sctx = in.kept_s + iso;
+        if (sctx > ctx)
+            f.add(MemTag::BondCtx, (sctx - ctx) * kD, MemPhase::Grow, MemPhase::Grow, MemFigure::Bound);
+        long klen = 0;
+        for (int sp = 0; sp < n_one_channels(run.sym); ++sp)
+            klen = std::max(klen, kept_s_key_doubles(run.sym, Y.secs, sp));
+        f.add_named(MemSpace::Host, "kept S'", in.kept_s * kD, MemPhase::Matvec, MemPhase::Grow);
+        f.add_named(MemSpace::Host,
+                    "projected S",
+                    (2 * y.S + (in.s_split ? 8 * static_cast<std::size_t>(klen) : 0)) * kD,
+                    MemPhase::Grow,
+                    MemPhase::Grow);
+    }
     // Its executor pool (the results and the outputs of a chunk), held into the next bond's
     // hydration, and above one rank the S/H completion's two slab slots.
     f.add(MemTag::ExecPool,
@@ -310,7 +331,8 @@ void forecast_grow(const RunContext& run,
           MemFigure::Cap);
     if (in.np > 1) {
         long slab = 0;
-        for (long s : estimate_sh_slabs(run.sym, Y, ext_y, std::max(in.comps_slab, 1L)))
+        for (long s :
+             estimate_sh_slabs(run.sym, Y, in.s_from_mv ? std::vector<int>() : ext_y, std::max(in.comps_slab, 1L)))
             slab = std::max(slab, s);
         f.add(MemTag::RegionScratch,
               2 * std::max(in.scratch_hwm, static_cast<std::size_t>(slab) * kD),
@@ -368,16 +390,33 @@ void forecast_warmup_grow(const RunContext& run,
             f.add(s.tag == MemTag::Stash ? MemTag::BondCtx : s.tag, s.bytes, w, w, s.fig, s.kind);
 }
 
-void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f, int k) {
+void forecast_host(std::size_t base,
+                   std::size_t blocks,
+                   std::size_t psi,
+                   MemForecast& f,
+                   int k,
+                   int parts,
+                   std::size_t diag) {
     f.add_named(MemSpace::Host, "process", base, MemPhase::Hydrate, MemPhase::Predict);
     f.add_named(MemSpace::Host, "blocks", blocks, MemPhase::Hydrate, MemPhase::Predict);
-    // the guesses, the diagonal, the states and the residual of the solve
-    f.add_named(MemSpace::Host,
-                "psi",
-                (2 * static_cast<std::size_t>(k) + 2) * psi * kD,
-                MemPhase::Davidson,
-                MemPhase::Predict);
+    const std::size_t kk = static_cast<std::size_t>(k);
+    // the diagonal and its packed form, whole, or the window buffers of a windowed solve
+    const std::size_t dg = diag > 0 ? diag : 2 * psi;
+    if (parts <= 1) {
+        // the guesses, the diagonal, the states and the residual of the solve
+        f.add_named(MemSpace::Host, "psi", (2 * kk * psi + dg) * kD, MemPhase::Davidson, MemPhase::Predict);
+    }
+    else {
+        // the diagonal; per root a share of the ranks: the guess part, its row slices, the regroup's
+        // send and receive buffers and the part of the state
+        const std::size_t share = (psi + static_cast<std::size_t>(parts) - 1) / static_cast<std::size_t>(parts);
+        f.add_named(MemSpace::Host, "psi", (dg + 5 * kk * share) * kD, MemPhase::Davidson, MemPhase::Predict);
+    }
     f.set_host_complete(true);
+}
+
+bool psi_parts_at(const RunContext& run, int b, int K, bool frozen) {
+    return run.cfg.psi_dist != 0 && !run.sym.spin_adapted() && run.dist.distributed() && !frozen && b > 0 && b < K - 2;
 }
 
 bool cd_region_leaves(const RunContext& run, const BlockShape& L, const BlockShape& R, int np, std::size_t total) {

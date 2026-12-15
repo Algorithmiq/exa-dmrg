@@ -283,6 +283,22 @@ block is complete.
 (in a spin-adapted run every rank holds all creation operators), and the complementary $S$
 and $H^X$ are completed across the ranks ([chapter 11](/theory/11-mpi#sec-mpi-grow)).
 
+**The complementary $S$ is the projection of the matrix–vector product's $S'$.** The
+matrix–vector product of the bond forms the complementary $S'$ of both dot-extended halves
+([chapter 5](/theory/05-complementary-operators)). For the half that grows next it uses the same
+recipe as the growth: the same block, the same added site and the same external orbitals. Its
+$S'$ is therefore the operator whose projection the growth needs,
+
+$$
+S_{i\sigma}^{Y} = \sum_{a,b} C_a^{\mathsf T}\, S'_{i\sigma,ab}\, C_b ,
+$$
+
+with $S'_{i\sigma,ab}$ its dot-transfer blocks. Above one rank (in U(1), on the GPU) the
+growth takes this route with `grow_s_mv` = 1: the completed $S'$ stays on the ranks that hold
+it through the solve, every rank projects the $S'$ it holds, and the growth forms and
+completes only $H^X$. The $S$ work of the growth per rank then falls with the number of ranks
+instead of being repeated on every rank ([chapter 11](/theory/11-mpi#sec-mpi-grow)).
+
 Without a GPU the same recipes are evaluated on the host, operator by operator.
 
 <Callout title="In the code">
@@ -291,6 +307,9 @@ Without a GPU the same recipes are evaluated on the host, operator by operator.
 GPU, `grow_renorm_bs` and `grow_renorm_left_bs` on the host, and `grow_renorm` and
 `grow_renorm_left` are the dense reference
 ([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
+The $S'$ of the growing half is held in `KeptS`, handed over by `CompMatvec::take_kept_s`
+([`cpp/src/compop/heff/comp.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/heff/comp.cpp))
+and projected by `project_kept_s`.
 On the GPU `form_project_all_sys_gpu` / `form_project_all_env_gpu` build the recipe, call
 `gpu_bs_release_matvec_buffers` and run `form_and_project_facs_gpu`
 ([`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)),

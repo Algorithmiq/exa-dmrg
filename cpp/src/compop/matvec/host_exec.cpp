@@ -288,11 +288,12 @@ void HostExecutor::build_red_tasks() {
             const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
             const double work = static_cast<double>(run.len) * (run.hi - run.lo);
             int n = target > 0 ? std::max(1, static_cast<int>(std::ceil(work / target))) : 1;
-            n = std::max(1, std::min(n, run.len / kMinTileElems));
+            n = static_cast<int>(std::max(1L, std::min<long>(n, run.len / kMinTileElems)));
             for (int t = 0; t < n; ++t) {
-                const int e0 = static_cast<int>(static_cast<long>(run.len) * t / n);
-                const int e1 = static_cast<int>(static_cast<long>(run.len) * (t + 1) / n);
-                red_tasks_.push_back({g, e0, e1, work * (e1 - e0) / std::max(run.len, 1)});
+                const long e0 = run.len * t / n;
+                const long e1 = run.len * (t + 1) / n;
+                red_tasks_.push_back(
+                    {g, e0, e1, work * static_cast<double>(e1 - e0) / static_cast<double>(std::max(run.len, 1L))});
             }
         }
         std::stable_sort(red_tasks_.begin() + first, red_tasks_.end(), [](const auto& x, const auto& y) {
@@ -519,8 +520,8 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                 const double* src = (r.from_u ? U : V) + r.v_off * wa;
                 double* dst = S + r.s_off * wa;
                 if (run.cols > 0) { // the run's rectangle of the block, where the entry's window holds it
-                    for (int e = task.e0; e < task.e1; ++e) {
-                        const int i = run.r0 + e / rw, j = run.c0 + e % rw;
+                    for (long e = task.e0; e < task.e1; ++e) {
+                        const int i = run.r0 + static_cast<int>(e / rw), j = run.c0 + static_cast<int>(e % rw);
                         if (i < r.r0 || i >= r.r0 + r.rows || j < r.c0 || j >= r.c0 + r.cols)
                             continue;
                         dst[static_cast<long>(i) * run.cols + j] +=
@@ -528,8 +529,8 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                     }
                     continue;
                 }
-                const long i1 = static_cast<long>(task.e1) * wa;
-                for (long i = static_cast<long>(task.e0) * wa; i < i1; ++i)
+                const long i1 = task.e1 * wa;
+                for (long i = task.e0 * wa; i < i1; ++i)
                     dst[i] += r.zeta * src[i];
             }
         }
@@ -581,10 +582,10 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
             const MatvecPlan::Red& r = plan.red[ri];
             const double* Vp = (r.from_u ? U.data() : V.data()) + r.v_off;
             double* Sp = S.data() + r.s_off;
-            const int ld = r.s_rows > 0 ? r.s_cols : r.cols;
+            const long ld = r.s_rows > 0 ? r.s_cols : r.cols;
             for (int i = 0; i < r.rows; ++i)
                 for (int j = 0; j < r.cols; ++j)
-                    Sp[(r.r0 + i) * ld + r.c0 + j] += r.zeta * Vp[i * r.cols + j];
+                    Sp[(r.r0 + i) * ld + r.c0 + j] += r.zeta * Vp[static_cast<long>(i) * r.cols + j];
         }
     }
     return S;

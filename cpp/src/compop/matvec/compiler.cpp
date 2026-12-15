@@ -23,6 +23,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
 #include <utility>
 
@@ -322,7 +323,41 @@ PlanCompiler::PlanCompiler(const CompilePolicy& policy, const CompileOperands& o
       operands_(operands),
       forming_(forming) {}
 
-MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb, CompileStats* stats) const {
+namespace {
+
+// Every chain of window k reads Ψ inside the window's input set and writes σ inside the window.
+void check_window_reads(const MatvecPlan& p) {
+    const VecWindows& w = p.vw;
+    for (int k = 0; k < w.count(); ++k)
+        for (int c = p.win_chunk[static_cast<std::size_t>(k)]; c < p.win_chunk[static_cast<std::size_t>(k) + 1]; ++c) {
+            const MatvecPlan::Chunk& ck = p.chunks[static_cast<std::size_t>(c)];
+            const auto bad = [&](const char* what, long off) {
+                throw std::logic_error(std::string("compop: window ") + std::to_string(k) + " " + what + " at "
+                                       + std::to_string(off) + " outside its windows");
+            };
+            for (int i = ck.g1_lo; i < ck.g1_hi; ++i)
+                if (!w.reads(k, w.window_of(p.g1[static_cast<std::size_t>(i)].a_off)))
+                    bad("reads Ψ", p.g1[static_cast<std::size_t>(i)].a_off);
+            for (int i = ck.g2_lo; i < ck.g2_hi; ++i) {
+                const MatvecPlan::G2& e = p.g2[static_cast<std::size_t>(i)];
+                if (e.b_psi && !w.reads(k, w.window_of(e.b_off)))
+                    bad("reads Ψ", e.b_off);
+            }
+            const VecWindows::Win& x = w.win[static_cast<std::size_t>(k)];
+            for (int i = ck.red_lo; i < ck.red_hi; ++i) {
+                const long so = p.red[static_cast<std::size_t>(i)].s_off;
+                if (so < x.lo || so >= x.hi)
+                    bad("writes σ", so);
+            }
+        }
+}
+
+} // namespace
+
+MatvecPlan PlanCompiler::compile(const ChainExpander& src,
+                                 const PlanBudget& pb,
+                                 CompileStats* stats,
+                                 const VecWindows* windows) const {
     MatvecPlan p;
     p.psi = src.layout();
     p.total_psi = p.total_sig = p.psi.total;
@@ -387,147 +422,176 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     // the next. The merge carries its state across passes, so the plan does not depend on the pass
     // size. One pass runs even without units.
     const long budget = pb.uv_budget;
-    for (long u0 = 0; u0 == 0 || u0 < n; u0 += step) {
-        const long u1 = std::min(u0 + step, n);
-        const long nb = u1 - u0;
-        std::vector<UnitChains> tps(static_cast<std::size_t>(nb));
-        const int grain = policy_.grain > 0 ? policy_.grain : 1;
-        const double t_expand = timed ? bsprof_now() : 0.0;
-#pragma omp parallel for schedule(dynamic, grain)
-        for (long u = u0; u < u1; ++u) {
-            src.expand(u, tps[static_cast<std::size_t>(u - u0)]);
-            prune_chains(tps[static_cast<std::size_t>(u - u0)]);
-            order_chains(tps[static_cast<std::size_t>(u - u0)]);
-        }
-        if (timed)
-            st.expand += bsprof_now() - t_expand;
-        // Reserve the entries once, extrapolated from the first pass: a reallocation near the
-        // final size would itself be the peak.
-        if (u0 == 0 && policy_.reserve > 0.0 && nb > 0) {
-            std::size_t b1 = 0, b2 = 0, br = 0;
-            for (const UnitChains& tp : tps) {
-                b1 += tp.g1.size();
-                b2 += tp.g2.size();
-                br += tp.red.size();
-            }
-            const double scale = policy_.reserve * static_cast<double>(n) / static_cast<double>(nb);
-            p.g1.reserve(static_cast<std::size_t>(b1 * scale));
-            p.g2.reserve(static_cast<std::size_t>(b2 * scale));
-            p.red.reserve(static_cast<std::size_t>(br * scale));
-        }
-        const double t_place = timed ? bsprof_now() : 0.0;
-        // The operand table of the pass, in unit order: gflat[gmoff[k] + i] is the slot of
-        // operand i of unit k.
-        std::vector<long> gmoff(static_cast<std::size_t>(nb));
-        std::vector<int> gflat;
-        for (long k = 0; k < nb; ++k) {
-            gmoff[k] = static_cast<long>(gflat.size());
-            for (const OperandHandle& oh : tps[k].ops) {
-                if (audit)
-                    audit_operand(src, u0 + k, oh, operands_.family);
-                gflat.push_back(table.add(oh));
-            }
-        }
-        // Placement (sequential): each unit's chunk, its U/V bases and its entry offsets. A chunk
-        // is open once it holds any entry or extent: a unit with the identity on the R block writes
-        // no U, and a run of them must still close the chunk on its V extent and window; a unit
-        // whose stage-1 entries were all pruned keeps its U extent.
-        std::vector<long> baseU(static_cast<std::size_t>(nb)), baseV(static_cast<std::size_t>(nb));
-        std::vector<long> o1(static_cast<std::size_t>(nb)), o2(static_cast<std::size_t>(nb)),
-            orr(static_cast<std::size_t>(nb));
-        for (long k = 0; k < nb; ++k) {
-            const UnitChains& tp = tps[k];
-            if (policy_.skip_empty && tp.empty())
-                continue;
-            const int* gm = gflat.data() + gmoff[k];
-            long newf = 0; // the unit's formed blocks not yet in the chunk window
-            if (track_window)
-                for (const OperandHandle& oh : tp.ops)
-                    if (!cseen.count(oh.host) && forming_.formed(oh.host))
-                        newf += oh.size;
-            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || uoff > 0 || voff > 0;
-            if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
-                close_chunk();
-            baseU[k] = uoff;
-            baseV[k] = voff;
-            uoff += tp.uloc;
-            voff += tp.vloc;
-            if (track_window)
-                for (std::size_t i = 0; i < tp.ops.size(); ++i)
-                    if (forming_.formed(tp.ops[i].host) && cseen.insert(tp.ops[i].host).second) {
-                        cw_op.push_back(gm[i]); // the first use in this chunk assigns the window offset
-                        cw_off.push_back(cw);
-                        cw += tp.ops[i].size;
-                    }
-            if (cost) {
-                double f = 0.0;
-                for (const auto& g : tp.g1)
-                    f += 2.0 * g.rows * g.cols * g.k;
-                for (const auto& g : tp.g2)
-                    f += 2.0 * g.rows * g.cols * g.k;
-                const int key = src.cost_key(u0 + k);
-                if (p.key_flops.empty() || p.key_flops.back().first != key)
-                    p.key_flops.push_back({key, 0.0});
-                p.key_flops.back().second += f;
-            }
-            p.sub_blocks = p.sub_blocks || tp.sub_blocks;
-            o1[k] = g1cnt;
-            o2[k] = g2cnt;
-            orr[k] = redcnt;
-            if (units)
-                p.units.push_back({g1cnt, g2cnt, redcnt});
-            g1cnt += static_cast<long>(tp.g1.size());
-            g2cnt += static_cast<long>(tp.g2.size());
-            redcnt += static_cast<long>(tp.red.size());
-        }
-        if (timed)
-            st.place += bsprof_now() - t_place;
-        // Write (parallel): every unit's entries, remapped to the chunk's U/V and the table's slots,
-        // into its disjoint range. resize default-constructs the slots, each overwritten here.
-        p.g1.resize(static_cast<std::size_t>(g1cnt));
-        p.g2.resize(static_cast<std::size_t>(g2cnt));
-        p.red.resize(static_cast<std::size_t>(redcnt));
-        const double t_write = timed ? bsprof_now() : 0.0;
-#pragma omp parallel for schedule(dynamic, 16)
-        for (long k = 0; k < nb; ++k) {
-            const UnitChains& tp = tps[k];
-            if (tp.empty())
-                continue;
-            const long bU = baseU[k], bV = baseV[k];
-            const int* gm = gflat.data() + gmoff[k];
-            long w = o1[k];
-            for (MatvecPlan::G1 e : tp.g1) {
-                e.u_off += bU;
-                e.b_op = gm[e.b_op];
-                p.g1[w++] = e;
-            }
-            w = o2[k];
-            for (MatvecPlan::G2 e : tp.g2) {
-                if (!e.b_psi)
-                    e.b_off += bU; // chunk-local U (Ψ offsets are global)
-                e.v_off += bV;
-                e.a_op = gm[e.a_op];
-                p.g2[w++] = e;
-            }
-            w = orr[k];
-            for (MatvecPlan::Red e : tp.red) {
-                // the source is V, or U for an identity on the L block; σ offsets stay global
-                e.v_off += e.from_u ? bU : bV;
-                p.red[w++] = e;
-            }
-        }
-        if (timed)
-            st.write += bsprof_now() - t_write;
-        if (dbg) {
-            std::size_t b = 0;
-            for (const UnitChains& tp : tps)
-                b += tp.g1.size() * sizeof(MatvecPlan::G1) + tp.g2.size() * sizeof(MatvecPlan::G2)
-                     + tp.red.size() * sizeof(MatvecPlan::Red) + tp.ops.size() * sizeof(OperandHandle);
-            st.pass_peak_bytes = std::max(st.pass_peak_bytes, b);
-        }
+    // A windowed plan runs the passes once per window, each unit restricted to the window's chains.
+    const bool windowed = windows && !windows->empty();
+    const int nwin = windowed ? windows->count() : 1;
+    if (windowed) {
+        p.vw = *windows;
+        p.win_chunk.assign(1, 0);
     }
-    if (g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo)
-        close_chunk(); // the last chunk (it may hold no U: identity-R units only)
+    for (int wk = 0; wk < nwin; ++wk) {
+        const VecWindows::Win* win = windowed ? &windows->win[static_cast<std::size_t>(wk)] : nullptr;
+        for (long u0 = 0; u0 == 0 || u0 < n; u0 += step) {
+            const long u1 = std::min(u0 + step, n);
+            const long nb = u1 - u0;
+            std::vector<UnitChains> tps(static_cast<std::size_t>(nb));
+            const int grain = policy_.grain > 0 ? policy_.grain : 1;
+            const double t_expand = timed ? bsprof_now() : 0.0;
+#pragma omp parallel for schedule(dynamic, grain)
+            for (long u = u0; u < u1; ++u) {
+                UnitChains& tp = tps[static_cast<std::size_t>(u - u0)];
+                if (win) {
+                    src.expand_window(u, *win, tp);
+                    window_chains(tp, win->lo, win->hi);
+                    if (tp.empty()) { // nothing of the unit in this window
+                        tp = UnitChains{};
+                        continue;
+                    }
+                }
+                else {
+                    src.expand(u, tp);
+                }
+                prune_chains(tp);
+                order_chains(tp);
+            }
+            if (timed)
+                st.expand += bsprof_now() - t_expand;
+            // Reserve the entries once, extrapolated from the first pass: a reallocation near the
+            // final size would itself be the peak. The first window holds its share of σ.
+            if (wk == 0 && u0 == 0 && policy_.reserve > 0.0 && nb > 0) {
+                std::size_t b1 = 0, b2 = 0, br = 0;
+                for (const UnitChains& tp : tps) {
+                    b1 += tp.g1.size();
+                    b2 += tp.g2.size();
+                    br += tp.red.size();
+                }
+                const double share = win && p.psi.total > 0
+                                         ? static_cast<double>(win->hi - win->lo) / static_cast<double>(p.psi.total)
+                                         : 1.0;
+                const double scale =
+                    policy_.reserve * static_cast<double>(n) / static_cast<double>(nb) / std::max(share, 1e-3);
+                p.g1.reserve(static_cast<std::size_t>(b1 * scale));
+                p.g2.reserve(static_cast<std::size_t>(b2 * scale));
+                p.red.reserve(static_cast<std::size_t>(br * scale));
+            }
+            const double t_place = timed ? bsprof_now() : 0.0;
+            // The operand table of the pass, in unit order: gflat[gmoff[k] + i] is the slot of
+            // operand i of unit k.
+            std::vector<long> gmoff(static_cast<std::size_t>(nb));
+            std::vector<int> gflat;
+            for (long k = 0; k < nb; ++k) {
+                gmoff[k] = static_cast<long>(gflat.size());
+                for (const OperandHandle& oh : tps[k].ops) {
+                    if (audit)
+                        audit_operand(src, u0 + k, oh, operands_.family);
+                    gflat.push_back(table.add(oh));
+                }
+            }
+            // Placement (sequential): each unit's chunk, its U/V bases and its entry offsets. A chunk
+            // is open once it holds any entry or extent: a unit with the identity on the R block writes
+            // no U, and a run of them must still close the chunk on its V extent and window; a unit
+            // whose stage-1 entries were all pruned keeps its U extent.
+            std::vector<long> baseU(static_cast<std::size_t>(nb)), baseV(static_cast<std::size_t>(nb));
+            std::vector<long> o1(static_cast<std::size_t>(nb)), o2(static_cast<std::size_t>(nb)),
+                orr(static_cast<std::size_t>(nb));
+            for (long k = 0; k < nb; ++k) {
+                const UnitChains& tp = tps[k];
+                if (policy_.skip_empty && tp.empty())
+                    continue;
+                const int* gm = gflat.data() + gmoff[k];
+                long newf = 0; // the unit's formed blocks not yet in the chunk window
+                if (track_window)
+                    for (const OperandHandle& oh : tp.ops)
+                        if (!cseen.count(oh.host) && forming_.formed(oh.host))
+                            newf += oh.size;
+                const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || uoff > 0 || voff > 0;
+                if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
+                    close_chunk();
+                baseU[k] = uoff;
+                baseV[k] = voff;
+                uoff += tp.uloc;
+                voff += tp.vloc;
+                if (track_window)
+                    for (std::size_t i = 0; i < tp.ops.size(); ++i)
+                        if (forming_.formed(tp.ops[i].host) && cseen.insert(tp.ops[i].host).second) {
+                            cw_op.push_back(gm[i]); // the first use in this chunk assigns the window offset
+                            cw_off.push_back(cw);
+                            cw += tp.ops[i].size;
+                        }
+                if (cost) {
+                    double f = 0.0;
+                    for (const auto& g : tp.g1)
+                        f += 2.0 * g.rows * g.cols * g.k;
+                    for (const auto& g : tp.g2)
+                        f += 2.0 * g.rows * g.cols * g.k;
+                    const int key = src.cost_key(u0 + k);
+                    if (p.key_flops.empty() || p.key_flops.back().first != key)
+                        p.key_flops.push_back({key, 0.0});
+                    p.key_flops.back().second += f;
+                }
+                p.sub_blocks = p.sub_blocks || tp.sub_blocks;
+                o1[k] = g1cnt;
+                o2[k] = g2cnt;
+                orr[k] = redcnt;
+                if (units)
+                    p.units.push_back({g1cnt, g2cnt, redcnt});
+                g1cnt += static_cast<long>(tp.g1.size());
+                g2cnt += static_cast<long>(tp.g2.size());
+                redcnt += static_cast<long>(tp.red.size());
+            }
+            if (timed)
+                st.place += bsprof_now() - t_place;
+            // Write (parallel): every unit's entries, remapped to the chunk's U/V and the table's slots,
+            // into its disjoint range. resize default-constructs the slots, each overwritten here.
+            p.g1.resize(static_cast<std::size_t>(g1cnt));
+            p.g2.resize(static_cast<std::size_t>(g2cnt));
+            p.red.resize(static_cast<std::size_t>(redcnt));
+            const double t_write = timed ? bsprof_now() : 0.0;
+#pragma omp parallel for schedule(dynamic, 16)
+            for (long k = 0; k < nb; ++k) {
+                const UnitChains& tp = tps[k];
+                if (tp.empty())
+                    continue;
+                const long bU = baseU[k], bV = baseV[k];
+                const int* gm = gflat.data() + gmoff[k];
+                long w = o1[k];
+                for (MatvecPlan::G1 e : tp.g1) {
+                    e.u_off += bU;
+                    e.b_op = gm[e.b_op];
+                    p.g1[w++] = e;
+                }
+                w = o2[k];
+                for (MatvecPlan::G2 e : tp.g2) {
+                    if (!e.b_psi)
+                        e.b_off += bU; // chunk-local U (Ψ offsets are global)
+                    e.v_off += bV;
+                    e.a_op = gm[e.a_op];
+                    p.g2[w++] = e;
+                }
+                w = orr[k];
+                for (MatvecPlan::Red e : tp.red) {
+                    // the source is V, or U for an identity on the L block; σ offsets stay global
+                    e.v_off += e.from_u ? bU : bV;
+                    p.red[w++] = e;
+                }
+            }
+            if (timed)
+                st.write += bsprof_now() - t_write;
+            if (dbg) {
+                std::size_t b = 0;
+                for (const UnitChains& tp : tps)
+                    b += tp.g1.size() * sizeof(MatvecPlan::G1) + tp.g2.size() * sizeof(MatvecPlan::G2)
+                         + tp.red.size() * sizeof(MatvecPlan::Red) + tp.ops.size() * sizeof(OperandHandle);
+                st.pass_peak_bytes = std::max(st.pass_peak_bytes, b);
+            }
+        }
+        if (g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo)
+            close_chunk(); // the last chunk (it may hold no U: identity-R units only)
+        if (windowed)
+            p.win_chunk.push_back(static_cast<int>(p.chunks.size()));
+    }
+    if (windowed)
+        check_window_reads(p);
 
     const double t_forming = timed ? bsprof_now() : 0.0;
     if (has_entries) {

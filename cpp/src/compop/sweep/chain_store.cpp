@@ -125,7 +125,61 @@ void ChainStore::enable_ooc(const std::string& scratch_dir) {
 }
 
 ChainStore::~ChainStore() {
+    wait_part_save(); // records an error, never throws
+    wait_iso_save();
     compop_ab_ctx_set(nullptr);
+}
+
+namespace {
+// The entry name of a part of a warm start: P and the direction of the whole entry's tag (Gf → Pf).
+std::string part_name(const std::string& tag) {
+    return "P" + tag.substr(1);
+}
+// The entry of root i under a tag.
+std::string root_name(const std::string& tag, int i) {
+    return i == 0 ? tag : tag + ("r" + std::to_string(i));
+}
+} // namespace
+
+void ChainStore::take_bg(std::future<void>& f) {
+    if (!f.valid())
+        return;
+    try {
+        f.get();
+    }
+    catch (const std::exception& e) {
+        if (bg_error_.empty())
+            bg_error_ = e.what();
+    }
+}
+
+void ChainStore::bg_vote() {
+    int ok = bg_error_.empty() ? 1 : 0;
+    if (ctx_.comm.size > 1)
+        compop_allreduce_min(ok, ctx_.comm);
+    if (!ok)
+        throw std::runtime_error("a background write of the out-of-core store failed"
+                                 + (bg_error_.empty() ? std::string(" on another rank") : ": " + bg_error_));
+}
+
+void ChainStore::wait_part_save() {
+    take_bg(part_save_);
+}
+
+void ChainStore::save_part(const char* tag, int b, StateBlock&& v) {
+    wait_part_save();
+    if (ctx_.comm.root())
+        for (int i = 0; i < kMaxRoots; ++i)
+            if (pager->has(root_name(tag, i), b))
+                pager->remove(root_name(tag, i), b);
+    const BlockPager* pg = pager.get();
+    part_save_ = std::async(std::launch::async, [pg, name = part_name(tag), b, s = std::move(v)] {
+        for (int i = 0; i < s.nroots(); ++i)
+            pg->save_dotvec(root_name(name, i), b, s.root(i));
+        for (int i = s.nroots(); i < kMaxRoots; ++i)
+            if (pg->has(root_name(name, i), b))
+                pg->remove(root_name(name, i), b);
+    });
 }
 
 void ChainStore::adopt_chains(RetainedState& keep, bool trial, bool sys) {
@@ -224,16 +278,44 @@ void ChainStore::drop(char side, int i) {
     pager->remove(side, i);
 }
 
+void ChainStore::wait_iso_save() {
+    take_bg(iso_save_);
+    iso_save_b_ = -1;
+}
+
+// The write of one isometry, in the background with Config::iso_async (it takes c over).
+void ChainStore::save_iso(const char* tag, int b, BlockC& c) {
+    const double t = prof_ ? steady_now() : 0;
+    wait_iso_save();
+    if (ctx_.cfg.iso_async != 0) {
+        const BlockPager* pg = pager.get();
+        iso_save_tag_ = tag;
+        iso_save_b_ = b;
+        iso_save_ = std::async(std::launch::async,
+                               [pg, tag = std::string(tag), b, iso = std::move(c)] { pg->save_blockc(tag, b, iso); });
+    }
+    else {
+        pager->save_blockc(tag, b, c);
+    }
+    if (prof_ && sweep_phase_)
+        tim_.ooc_save += steady_now() - t;
+    c = BlockC();
+}
+
+void ChainStore::iso_saves_done() {
+    if (!use_ooc_)
+        return;
+    CProfScope _w("ooc/iso-wait");
+    wait_iso_save();
+    bg_vote(); // also the rendezvous after which every rank's writes are on disk
+}
+
 void ChainStore::save_free_cs(int b) {
     if (!use_ooc_)
         return;
     if (iso_ahead_.valid() && iso_ahead_sys_ && iso_ahead_b_ == b)
         iso_ahead_.wait(); // a read ahead of this file finishes before it is rewritten
-    const double t = prof_ ? steady_now() : 0;
-    pager->save_blockc("Cs", b, CsysBc[b]);
-    if (prof_ && sweep_phase_)
-        tim_.ooc_save += steady_now() - t;
-    CsysBc[b] = BlockC();
+    save_iso("Cs", b, CsysBc[b]);
 }
 
 void ChainStore::save_free_ce(int b) {
@@ -241,16 +323,14 @@ void ChainStore::save_free_ce(int b) {
         return;
     if (iso_ahead_.valid() && !iso_ahead_sys_ && iso_ahead_b_ == b)
         iso_ahead_.wait(); // a read ahead of this file finishes before it is rewritten
-    const double t = prof_ ? steady_now() : 0;
-    pager->save_blockc("Ce", b, CenvBc[b]);
-    if (prof_ && sweep_phase_)
-        tim_.ooc_save += steady_now() - t;
-    CenvBc[b] = BlockC();
+    save_iso("Ce", b, CenvBc[b]);
 }
 
 void ChainStore::prefetch_iso(bool sys, int b) {
     if (!use_ooc_)
         return;
+    if (iso_save_b_ == b && iso_save_tag_ == (sys ? "Cs" : "Ce"))
+        wait_iso_save(); // the file is still being written
     if (iso_ahead_.valid())
         iso_ahead_.wait(); // one read at a time
     iso_ahead_sys_ = sys;
@@ -262,6 +342,8 @@ void ChainStore::prefetch_iso(bool sys, int b) {
 }
 
 BlockC ChainStore::take_iso(bool sys, int b) {
+    if (iso_save_b_ == b && iso_save_tag_ == (sys ? "Cs" : "Ce"))
+        wait_iso_save(); // the file is still being written
     if (iso_ahead_.valid() && iso_ahead_sys_ == sys && iso_ahead_b_ == b) {
         iso_ahead_b_ = -1;
         return iso_ahead_.get();
@@ -295,6 +377,14 @@ BlockC ChainStore::isometry(bool sys, int k) {
 }
 
 void ChainStore::save_guess(const char* tag, int b, const StateBlock& v) {
+    if (v.part && v.held) {
+        save_part(tag, b, StateBlock(v));
+        return;
+    }
+    wait_part_save();
+    for (int i = 0; i < kMaxRoots; ++i) // the other form of the entry, on every rank
+        if (pager->has(root_name(part_name(tag), i), b))
+            pager->remove(root_name(part_name(tag), i), b);
     if (!ctx_.comm.root())
         return;
     // Root 0 always has an entry (empty without a state); an absent other root has none and loads
@@ -311,18 +401,38 @@ void ChainStore::save_guess(const char* tag, int b, const StateBlock& v) {
 }
 
 void ChainStore::drop_guesses_from(int root) {
-    if (!use_ooc_ || !pager || !ctx_.comm.root())
+    if (!use_ooc_ || !pager)
         return;
+    wait_part_save();
     for (const char* tag : {"Gf", "Gb"})
-        for (int i = std::max(root, 1); i < kMaxRoots; ++i) {
-            const std::string name = tag + ("r" + std::to_string(i));
-            for (int b = 0; b < K_; ++b)
-                if (pager->has(name, b))
-                    pager->remove(name, b);
-        }
+        for (int i = std::max(root, 1); i < kMaxRoots; ++i)
+            for (const std::string& name : {root_name(tag, i), root_name(part_name(tag), i)}) {
+                if (name[0] == 'G' && !ctx_.comm.root())
+                    continue; // rank 0 keeps the whole entries
+                for (int b = 0; b < K_; ++b)
+                    if (pager->has(name, b))
+                        pager->remove(name, b);
+            }
 }
 
 bool ChainStore::load_guess(const char* tag, int b, StateBlock& out) {
+    wait_part_save();
+    bg_vote();
+    int part = pager->has(part_name(tag), b) ? 1 : 0;
+    if (ctx_.comm.size > 1)
+        compop_allreduce_min(part);
+    if (part && ctx_.comm.size > 1) { // every rank reads its own part
+        StateBlock s;
+        s.roots.resize(weights_.size());
+        s.weights = weights_;
+        for (int i = 0; i < s.nroots(); ++i)
+            if (pager->has(root_name(part_name(tag), i), b))
+                s.root(i) = pager->load_dotvec(root_name(part_name(tag), i), b);
+        s.part = true;
+        s.held = true;
+        out = std::move(s);
+        return true;
+    }
     DotBlockVec first;
     if (!load_entry(tag, b, first))
         return false; // out stays as it was
@@ -380,7 +490,9 @@ void ChainStore::save_free_warm(bool fwd, int b) {
         return;
     }
     const double t = prof_ ? steady_now() : 0;
-    if (keep)
+    if (keep && g[b].part && g[b].held)
+        save_part(fwd ? "Gf" : "Gb", b, std::move(g[b])); // every rank its own part, in the background
+    else if (keep)
         save_guess(fwd ? "Gf" : "Gb", b, g[b]);
     if (prof_)
         tim_.ooc_save += steady_now() - t;
@@ -501,7 +613,7 @@ double ChainStore::scratch_mb() const {
 
 void ChainStore::scratch_kind_bytes(std::size_t (&bytes)[kScratchKinds]) const {
     // The renormalized blocks (blk_*), their spilled A/B (ab_*), the isometries (Cs/Ce) and the warm
-    // starts (Gf/Gb, Gfr<i>/Gbr<i> for root i).
+    // starts (Gf/Gb, Gfr<i>/Gbr<i> for root i, and the parts Pf/Pb, Pfr<i>/Pbr<i>).
     for (std::size_t& b : bytes)
         b = 0;
     if (!use_ooc_ || !pager)
@@ -515,7 +627,8 @@ void ChainStore::scratch_kind_bytes(std::size_t (&bytes)[kScratchKinds]) const {
             f.rfind("blk_", 0) == 0                              ? 0
             : f.rfind("ab_", 0) == 0                             ? 1
             : (f.rfind("Cs_", 0) == 0 || f.rfind("Ce_", 0) == 0) ? 2
-            : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0 || f.rfind("Gfr", 0) == 0 || f.rfind("Gbr", 0) == 0)
+            : (f.rfind("Gf_", 0) == 0 || f.rfind("Gb_", 0) == 0 || f.rfind("Gfr", 0) == 0 || f.rfind("Gbr", 0) == 0
+               || f.rfind("Pf_", 0) == 0 || f.rfind("Pb_", 0) == 0 || f.rfind("Pfr", 0) == 0 || f.rfind("Pbr", 0) == 0)
                 ? 3
                 : 4;
         const std::uintmax_t n = it->file_size(ec);
@@ -557,6 +670,8 @@ void ChainStore::scratch_by_kind(bool root) const {
 void ChainStore::release(RetainedState& keep, bool psi_fwd, int psi_bond) {
     if (iso_ahead_.valid())
         iso_ahead_.wait(); // the pager moves on below
+    wait_part_save();
+    wait_iso_save();
     // Several roots keep warm starts at the half-start bonds only: the state at the retained bond is
     // then the hand-off copy the opposite half starts from. The entry of the half's own direction
     // at that bond is not written by such a run, and one left by an earlier one-root run is stale.

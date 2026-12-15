@@ -15,6 +15,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <vector>
 
 #include "compop/core/blocksparse.hpp"
@@ -69,10 +70,12 @@ struct NoiseSource {
 
 // The doubles the density build of decimate_sys_bs (sys) or decimate_env_bs holds on the device
 // for this rank's sectors: Ψ's blocks it reads and the sector densities, 0 when it runs on the host.
+// parts: psi is this rank's part (the pieces of every sector whose blocks it holds).
 std::size_t rho_dense_doubles(const RunContext& run,
                               const DotBlockVec& psi,
                               const std::vector<SecRange>& blockSecs,
-                              bool sys);
+                              bool sys,
+                              bool parts = false);
 
 // Block-sparse decimation of the system (sys) or environment (env) side of the two-site state psi:
 // the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and diagonalized per sector of the
@@ -106,8 +109,9 @@ BlockC decimate_env_bs(const RunContext& run,
                        double rank_tol = 0.0);
 // The same over the roots of psi: ρ = Σ_i w_i ρ_i in root order, the noise that of the weighted
 // ensemble, Σ_i w_i Σ_O ρ(O Ψ_i), and dw from the averaged ρ. One root of weight 1 decimates
-// bit-identically to the one-state call. Throws std::invalid_argument on weights psi.validate()
-// refuses.
+// bit-identically to the one-state call. A part (StateBlock::part) builds the pieces of the sectors
+// whose blocks this rank holds, and the pieces add on the sectors' owners. Throws
+// std::invalid_argument on weights psi.validate() refuses.
 BlockC decimate_sys_bs(const RunContext& run,
                        const StateBlock& psi,
                        const std::vector<SecRange>& blockSecs,
@@ -122,6 +126,12 @@ BlockC decimate_env_bs(const RunContext& run,
                        double* dw = nullptr,
                        const NoiseSource* noise = nullptr,
                        double rank_tol = 0.0);
+
+// The rank that decimates each sector of the dot-extended basis over blockSecs (sys or env side), by
+// the sector's label: the map decimate_sys_bs / decimate_env_bs deal the sectors with (eigensolver
+// cost d³, the largest first to the least loaded rank). A rank holding the q-groups of its sectors
+// (q = the label on the sys side, target − label on the env side) decimates them alone.
+std::map<SZ, int> decimate_label_owners(const RunContext& run, const std::vector<SecRange>& blockSecs, bool sys);
 
 // Block-sparse White wavefunction prediction (no dense Ψ) of the next bond's state from psi and the
 // BlockC dot-slices of the two isometries:
@@ -144,6 +154,9 @@ DotBlockVec predict_backward_bs(const RunContext& run,
                                 const BlockC& Cenv,
                                 const SZ& target);
 // Every root of psi, its weights kept, completed across the ranks in one reduction over all roots.
+// A part (StateBlock::part) predicts its own q-groups (every unit reads one input group) and sends
+// each output block to the rank of its group in the next bond (groups balanced by size), where the
+// contributions add in rank order: the result is a part of the next bond's state.
 StateBlock predict_forward_bs(const RunContext& run,
                               const StateBlock& psi,
                               const BlockC& Csys,

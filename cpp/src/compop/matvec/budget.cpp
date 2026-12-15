@@ -70,7 +70,9 @@ PlanBudget plan_budget(const OperandCensus& c,
     std::size_t up_doubles = c.up_doubles, ref_doubles = c.ref_doubles;
     std::size_t ext = m.external;
     const std::size_t cols = static_cast<std::size_t>(r.cols < 1 ? 1 : r.cols);
-    const std::size_t psi_sig = (static_cast<std::size_t>(total_psi) + static_cast<std::size_t>(total_sig)) * cols;
+    const std::size_t psi_sig =
+        r.parts > 0 ? (static_cast<std::size_t>(r.win_psi) + static_cast<std::size_t>(r.win_sig)) * cols
+                    : (static_cast<std::size_t>(total_psi) + static_cast<std::size_t>(total_sig)) * cols;
     // Davidson reserve: the device Davidson holds V/W (2 × maxdim × n) next to d_op + U/V.
     // Without it the adaptive budget hands all remaining VRAM to U/V and the device Davidson
     // falls back to the host at exactly the most expensive bonds.
@@ -87,11 +89,15 @@ PlanBudget plan_budget(const OperandCensus& c,
                                            : r.dav_maxdim;
     // Exactly what the device space's fit rule demands for dav_rsv_dim (one shared formula:
     // sliced V/W + work vectors + the full pair the matvec needs + the library margin).
-    const std::size_t dav_reserve =
-        r.device_davidson
-            ? dav_working_bytes(dav_rsv_dim, static_cast<int>(total_psi), r.ranks, r.roots, static_cast<int>(cols))
-                  / sizeof(double)
-            : 0;
+    const std::size_t dav_reserve = r.device_davidson
+                                        ? dav_working_bytes(dav_rsv_dim,
+                                                            total_psi,
+                                                            r.ranks,
+                                                            r.roots,
+                                                            static_cast<int>(cols),
+                                                            static_cast<std::size_t>(std::max(r.parts, 0L)))
+                                              / sizeof(double)
+                                        : 0;
     // Rolling window budget (doubles).
     long fb = 128L << 20;
     if (compop_cfg().form_chunk_doubles > 0)
@@ -226,11 +232,12 @@ PlanBudget plan_budget(const OperandCensus& c,
         const std::size_t cf = (tight ? mem_device_free() : clean) / sizeof(double);
         if (cf) {
             const std::size_t usable = cf - cf / 8;
-            const std::size_t need = up_doubles + dav_reserve
-                                     + (static_cast<std::size_t>(p.total_psi) + p.total_sig
-                                        + static_cast<std::size_t>(p.total_U) + p.total_V)
-                                           * cols
-                                     + static_cast<std::size_t>(p.window_doubles) + (tight ? 0 : ext / sizeof(double));
+            const std::size_t need =
+                up_doubles + dav_reserve
+                + (static_cast<std::size_t>(p.psi_buffer()) + p.sig_buffer() + static_cast<std::size_t>(p.total_U)
+                   + p.total_V + (p.windowed() && cols > 1 ? static_cast<std::size_t>(p.vw.sig_doubles) : 0))
+                      * cols
+                + static_cast<std::size_t>(p.window_doubles) + (tight ? 0 : ext / sizeof(double));
             if (usable > need)
                 persist = static_cast<long>(usable - need);
         }

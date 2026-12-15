@@ -64,13 +64,15 @@ U1ChainExpander::U1ChainExpander(const SymmetryRules& rules,
                                  std::vector<SecRange> Ls,
                                  std::vector<SecRange> Rs,
                                  int ML,
-                                 int MR)
+                                 int MR,
+                                 PsiOrder order)
     : rules_(rules),
       target_(target),
       Ls_(std::move(Ls)),
       Rs_(std::move(Rs)),
       ML_(ML),
-      MR_(MR) {
+      MR_(MR),
+      order_(order) {
     // The two-stage contraction (U summed over the contracted env sector, then O^L) is exact only
     // while the per-term weight is constant over that sum. The SU(2) scalar of a (l, r) → (l', r')
     // chain depends on the contracted sector (SymmetryRules::term), so that mode has its own expansion.
@@ -136,17 +138,46 @@ void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
 void U1ChainExpander::prepare() {
     if (prepared_)
         return;
-    layout_ = psi_layout_u1(target_, Ls_, Rs_);
+    layout_ = psi_layout_u1(target_, Ls_, Rs_, order_);
     // coff_[(cc·nL+li)·nR+rj] = packed offset (−1 if not allowed) for the reduction lookup;
     // cohort_[cc] = the canonical input blocks of dot pair cc, so stage 1 iterates ~S blocks per
-    // unit instead of nL·nR (the dominant plan-enumeration cost at large nterm).
+    // unit instead of nL·nR (the dominant plan-enumeration cost at large nterm). The cohorts keep
+    // the canonical order whatever the packed order, so the chains come out in the same order.
     const int nL = static_cast<int>(Ls_.size()), nR = static_cast<int>(Rs_.size());
-    coff_.assign(static_cast<std::size_t>(16) * nL * nR, -1);
+    coff_.assign(static_cast<std::size_t>(16) * nL * nR, -1L);
     cohort_.assign(16, {});
-    for (const PsiLayout::Blk& b : layout_.blk) {
+    for (std::size_t i = 0; i < layout_.blk.size(); ++i) {
+        const PsiLayout::Blk& b = layout_.blk[static_cast<std::size_t>(layout_.canonical(i))];
         coff_[static_cast<std::size_t>((b.cc * nL + b.li) * nR + b.rj)] = b.off;
         cohort_[static_cast<std::size_t>(b.cc)].push_back({b.li, b.rj, b.off});
     }
+    // the cohorts are in (li, rj) order: the first block of every L sector in each
+    cohort_lo_.assign(16, {});
+    for (int cc = 0; cc < 16; ++cc) {
+        const std::vector<Cb>& co = cohort_[static_cast<std::size_t>(cc)];
+        std::vector<int>& lo = cohort_lo_[static_cast<std::size_t>(cc)];
+        lo.assign(static_cast<std::size_t>(nL) + 1, static_cast<int>(co.size()));
+        if (!std::is_sorted(co.begin(), co.end(), [](const Cb& a, const Cb& b) { return a.li < b.li; }))
+            throw std::logic_error("U1ChainExpander: a cohort out of L-sector order");
+        for (int i = static_cast<int>(co.size()) - 1; i >= 0; --i)
+            lo[static_cast<std::size_t>(co[static_cast<std::size_t>(i)].li)] = i;
+        for (int li = nL - 1; li >= 0; --li)
+            lo[static_cast<std::size_t>(li)] =
+                std::min(lo[static_cast<std::size_t>(li)], lo[static_cast<std::size_t>(li) + 1]);
+    }
+    // the q-group of every (first dot state, L sector); the groups are in label order
+    const int nd = rules_.n_dot_states;
+    lgrp_.assign(static_cast<std::size_t>(nd) * nL, -1);
+    for (int c = 0; c < nd; ++c)
+        for (int li = 0; li < nL; ++li) {
+            const SZ q = Ls_[static_cast<std::size_t>(li)].q + rules_.dot_qn(c);
+            const auto it =
+                std::lower_bound(layout_.grp.begin(), layout_.grp.end(), q, [](const PsiLayout::Group& a, const SZ& b) {
+                    return a.q < b;
+                });
+            if (it != layout_.grp.end() && it->q == q)
+                lgrp_[static_cast<std::size_t>(c * nL + li)] = static_cast<int>(it - layout_.grp.begin());
+        }
     prepared_ = true;
 }
 
@@ -156,6 +187,8 @@ void U1ChainExpander::release_units() {
     layout_ = {};
     coff_ = {};
     cohort_ = {};
+    cohort_lo_ = {};
+    lgrp_ = {};
     prepared_ = false;
 }
 
@@ -183,11 +216,34 @@ std::string U1ChainExpander::describe(long u) const {
 // columns) and an h.c. term contracts the Ψ columns [lo, hi) into the whole U slot; on the L side a
 // plain term writes the rows [lo, hi) of its V slot's sector (a window on σ's rows) and an h.c.
 // term reads the Ψ rows [lo, hi) into its U slot and contracts them into the whole V slot.
-void U1ChainExpander::expand(long u, UnitChains& tp) const {
+void U1ChainExpander::expand_in(long u, const VecWindows::Win* win, UnitChains& tp) const {
     const std::vector<SecRange>& Ls = Ls_;
     const std::vector<SecRange>& Rs = Rs_;
     const int nL = static_cast<int>(Ls.size()), nR = static_cast<int>(Rs.size());
     const Unit& tm = unit(u);
+    // In a window: whether the output L sector l' (first dot state c1') lies in the window's
+    // q-groups, and per input L sector whether the left operator takes it to one that does.
+    const auto in_win = [&](int lp) {
+        if (!win)
+            return true;
+        const int g = lgrp_[static_cast<std::size_t>(tm.c1p * nL + lp)];
+        return g >= win->g_lo && g < win->g_hi;
+    };
+    std::vector<char> lok;
+    if (win) {
+        lok.assign(static_cast<std::size_t>(nL), 0);
+        if (!tm.OL)
+            for (int li = 0; li < nL; ++li)
+                lok[static_cast<std::size_t>(li)] = in_win(li) ? 1 : 0;
+        else
+            for (int o = 0; o < tm.OL->nblocks(); ++o) {
+                const int ket = tm.OL->ket[o], bra = tm.OL->bra[o];
+                if (!tm.hc && in_win(bra))
+                    lok[static_cast<std::size_t>(ket)] = 1;
+                else if (tm.hc && in_win(ket))
+                    lok[static_cast<std::size_t>(bra)] = 1;
+            }
+    }
     const int cc = rules_.dot_pair(tm.c1, tm.c2), ccp = rules_.dot_pair(tm.c1p, tm.c2p);
     const bool negIn = tm.odd && !tm.hc;
     // The rows of the L sector a U slot holds (an h.c. L-side range) and the columns of the R sector
@@ -222,7 +278,7 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
             return it->second;
         const long o = tp.uloc;
         uslot[{li, rj2}] = o;
-        tp.uloc += rows * cols;
+        tp.uloc += static_cast<long>(rows) * cols;
         return o;
     };
     auto getV = [&](int li2, int rj2, int rows, int cols) {
@@ -231,11 +287,23 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
             return it->second;
         const long o = tp.vloc;
         vslot[{li2, rj2}] = o;
-        tp.vloc += rows * cols;
+        tp.vloc += static_cast<long>(rows) * cols;
         return o;
     };
     // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
-    for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
+    // in a window only the blocks of the L sectors with an output there, in the same order
+    const std::vector<Cb>& cohort = cohort_[static_cast<std::size_t>(cc)];
+    std::vector<int> pick;
+    if (win) {
+        const std::vector<int>& lo = cohort_lo_[static_cast<std::size_t>(cc)];
+        for (int li = 0; li < nL; ++li)
+            if (lok[static_cast<std::size_t>(li)])
+                for (int i = lo[static_cast<std::size_t>(li)]; i < lo[static_cast<std::size_t>(li) + 1]; ++i)
+                    pick.push_back(i);
+    }
+    const std::size_t n_in = win ? pick.size() : cohort.size();
+    for (std::size_t q = 0; q < n_in; ++q) {
+        const Cb& cb = cohort[win ? static_cast<std::size_t>(pick[q]) : q];
         const int li = cb.li, rj = cb.rj, Rrj = Rs[rj].len;
         const auto [l0, l1] = u_rows(li);
         if (l0 >= l1)
@@ -310,13 +378,13 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
                 continue;
             if (q1 - q0 < Ls[O.bra[o]].len)
                 tp.sub_blocks = true;
-            if (!tm.hc && O.ket[o] == li) {
+            if (!tm.hc && O.ket[o] == li && in_win(O.bra[o])) {
                 const int lpr = O.bra[o], Lb = q1 - q0;
                 const long v = getV(lpr, rj2, Lb, Rc);
                 tp.g2.push_back(
                     {colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi, false, q0});
             }
-            else if (tm.hc && O.bra[o] == li) {
+            else if (tm.hc && O.bra[o] == li && in_win(O.ket[o])) {
                 const int lpr = O.ket[o], Lk = Ls[lpr].len;
                 const long v = getV(lpr, rj2, Lk, Rc);
                 const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
@@ -328,7 +396,7 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
     // Reduction: σ[ccp](l'-sec, r'-sec) += ζ · SRC (V, or U for an identity-O^L unit); a slot over
     // a row range of its L sector or a column range of its R sector adds to that window of σ.
     for (const auto& [key, v] : vslot) {
-        const int so = coff_[static_cast<std::size_t>((ccp * nL + key.first) * nR + key.second)];
+        const long so = coff_[static_cast<std::size_t>((ccp * nL + key.first) * nR + key.second)];
         if (so < 0)
             continue;
         const bool fu = v < 0;
@@ -457,6 +525,133 @@ DotBlockVec U1ChainExpander::diagonal() const {
         }
     }
     return dv;
+}
+
+} // namespace compop
+
+namespace compop {
+
+namespace {
+// m (rows of ld doubles) += w · dl ⊗ dr over the rows [i0, i1) and columns [j0, j1) (add_outer on a
+// packed block).
+void add_outer_packed(double* m, int ld, double w, const double* dl, const double* dr, int i0, int i1, int j0, int j1) {
+    for (int i = i0; i < i1; ++i) {
+        const double wl = w * dl[i];
+        if (wl == 0.0)
+            continue;
+        double* row = m + static_cast<long>(i) * ld;
+        for (int j = j0; j < j1; ++j)
+            row[j] += wl * dr[j];
+    }
+}
+} // namespace
+
+std::unique_ptr<DiagonalPlan> U1ChainExpander::diagonal_plan() const {
+    auto dp = std::make_unique<DiagonalPlan>();
+    dp->layout = layout_;
+    dp->Ls = Ls_;
+    dp->Rs = Rs_;
+    // the operator diagonals as diagonal() reads them, each (with its kept rows) copied once
+    OpDiagonals Ld(Ls_, ML_), Rd(Rs_, MR_);
+    auto parity = [this](bool par) {
+        return [this, par](int s) { return (par && (Ls_[static_cast<std::size_t>(s)].q.n & 1)) ? -1.0 : 1.0; };
+    };
+    auto one = [](int) { return 1.0; };
+    std::map<std::pair<const std::vector<double>*, const KeepRows*>,
+             int,
+             PointerPairLess<const std::vector<double>*, const KeepRows*>>
+        at;
+    auto index = [&](const std::vector<double>* d, const KeepRows* keep, const std::vector<SecRange>& secs) {
+        const auto [it, fresh] = at.try_emplace({d, keep}, static_cast<int>(dp->diag.size()));
+        if (fresh) {
+            std::vector<double> m = *d;
+            if (keep)
+                for (std::size_t s = 0; s < secs.size(); ++s) {
+                    const auto [lo, hi] = KeepRows::of(keep, static_cast<int>(s), secs[s].len);
+                    const auto first = m.begin() + secs[s].start;
+                    std::fill(first, first + std::max(lo, 0), 0.0);
+                    std::fill(first + std::min(std::max(hi, lo), secs[s].len), first + secs[s].len, 0.0);
+                }
+            dp->diag.push_back(std::move(m));
+        }
+        return it->second;
+    };
+    for (long ti = lo_; ti < hi_; ++ti) {
+        const Unit& t = units_[static_cast<std::size_t>(ti)];
+        if (t.c1 != t.c1p || t.c2 != t.c2p)
+            continue; // only diagonal dot transitions
+        const bool par = t.hc && t.odd && t.OL;
+        DiagonalPlan::Unit u;
+        u.w = t.w;
+        u.dl = index(&Ld.get(t.OL, par ? 1 : 0, parity(par)), t.keep_side == 0 ? t.keep.get() : nullptr, Ls_);
+        u.dr = index(&Rd.get(t.OR, 0, one), t.keep_side == 1 ? t.keep.get() : nullptr, Rs_);
+        u.side = t.keep_side;
+        u.keep = t.keep;
+        dp->units[static_cast<std::size_t>(rules_.dot_pair(t.c1, t.c2))].push_back(std::move(u));
+    }
+    return dp;
+}
+
+void DiagonalPlan::eval(long lo, long hi, double* out) const {
+    const auto first = std::lower_bound(layout.blk.begin(), layout.blk.end(), lo, [](const PsiLayout::Blk& b, long x) {
+        return b.off < x;
+    });
+    const auto last = std::lower_bound(layout.blk.begin(), layout.blk.end(), hi, [](const PsiLayout::Blk& b, long x) {
+        return b.off < x;
+    });
+    if ((first == layout.blk.end() ? layout.total : first->off) != lo
+        || (last == layout.blk.end() ? layout.total : last->off) != hi)
+        throw std::logic_error("DiagonalPlan: a range that cuts a block");
+    const long b0 = first - layout.blk.begin(), nb = last - first;
+    // block by block in parallel, the units of each element in unit order (diagonal()'s sums)
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long q = 0; q < nb; ++q) {
+        const PsiLayout::Blk& k = layout.blk[static_cast<std::size_t>(b0 + q)];
+        double* m = out + (k.off - lo);
+        const int rows = k.rows, cols = k.cols;
+        std::fill(m, m + k.size(), 0.0);
+        const std::vector<Unit>& tl = units[static_cast<std::size_t>(k.cc)];
+        if (tl.empty())
+            continue;
+        const int band = cols > 0 ? std::max(1, 32768 / cols) : 1;
+        const int r0 = Ls[static_cast<std::size_t>(k.li)].start, c0 = Rs[static_cast<std::size_t>(k.rj)].start;
+        for (int a0 = 0; a0 < rows; a0 += band) {
+            const int a1 = std::min(rows, a0 + band);
+            const KeepRows* seen = nullptr;
+            int seen_side = -1, klo = 0, khi = 0;
+            for (const Unit& t : tl) {
+                const double* dl = diag[static_cast<std::size_t>(t.dl)].data() + r0;
+                const double* dr = diag[static_cast<std::size_t>(t.dr)].data() + c0;
+                if (!t.keep) {
+                    add_outer_packed(m, cols, t.w, dl, dr, a0, a1, 0, cols);
+                    continue;
+                }
+                if (t.keep.get() != seen || t.side != seen_side) {
+                    const std::size_t s = static_cast<std::size_t>(t.side == 0 ? k.li : k.rj);
+                    seen = t.keep.get();
+                    seen_side = t.side;
+                    klo = t.keep->lo[s];
+                    khi = t.keep->hi[s];
+                }
+                if (klo >= khi)
+                    continue;
+                if (t.side == 0) {
+                    const int i0 = std::max(klo, a0), i1 = std::min(khi, a1);
+                    if (i0 < i1)
+                        add_outer_packed(m, cols, t.w, dl, dr, i0, i1, 0, cols);
+                }
+                else {
+                    add_outer_packed(m, cols, t.w, dl, dr, a0, a1, klo, khi);
+                }
+            }
+        }
+    }
+}
+
+std::vector<double> DiagonalPlan::whole() const {
+    std::vector<double> v(static_cast<std::size_t>(layout.total));
+    eval(0, layout.total, v.data());
+    return v;
 }
 
 } // namespace compop

@@ -132,15 +132,18 @@ int compop_node_ranks_sharing(unsigned long long mask);
 // Sum n_loc·size doubles across the communicator and keep only this rank's block: rank r gets
 // Σ_ranks send[r·n_loc … (r+1)·n_loc) in recv[0 … n_loc). The distributed Davidson completes its σ
 // this way — each rank only ever needs its own slice, so the received volume is 1/size of an
-// all-reduce. Collective. Throws when n_loc exceeds INT_MAX.
+// all-reduce. A block above the MPI count goes in pieces. Collective.
 void compop_reduce_scatter_doubles(const double* send,
                                    double* recv,
                                    std::size_t n_loc,
                                    const Comm& comm = compop_mpi());
 // Assemble the concatenation of every rank's n_loc doubles: recv[r·n_loc … ) = rank r's send.
 // The inverse of the above — how the distributed Davidson rebuilds a full Krylov vector for the
-// matvec, which needs the whole input. Collective. Throws when n_loc exceeds INT_MAX.
+// matvec, which needs the whole input. A block above the MPI count goes in pieces. Collective.
 void compop_allgather_doubles(const double* send, double* recv, std::size_t n_loc, const Comm& comm = compop_mpi());
+// The largest count one call of the block collectives above and of compop_alltoallv_doubles_large
+// passes to MPI (0: INT_MAX, the default). Tests lower it to run the pieces on small vectors.
+void compop_set_mpi_count_max(std::size_t n);
 // Every rank sends send_n[p] doubles at send + send_off[p] to rank p and receives recv_n[p] doubles
 // from it at recv + recv_off[p] (host pointers, or device pointers under a GPU-aware MPI).
 // Collective. Throws when a count or offset exceeds INT_MAX.
@@ -151,6 +154,15 @@ void compop_alltoallv_doubles(const double* send,
                               const std::vector<std::size_t>& recv_off,
                               const std::vector<std::size_t>& recv_n,
                               const Comm& comm = compop_mpi());
+// The same for counts and offsets of any size: when one on any rank passes the MPI count (a vote, one
+// small all-reduce), every pair's doubles go point to point in pieces. Collective.
+void compop_alltoallv_doubles_large(const double* send,
+                                    const std::vector<std::size_t>& send_off,
+                                    const std::vector<std::size_t>& send_n,
+                                    double* recv,
+                                    const std::vector<std::size_t>& recv_off,
+                                    const std::vector<std::size_t>& recv_n,
+                                    const Comm& comm = compop_mpi());
 // Replace v by its minimum (compop_allreduce_max: maximum) over the ranks: a vote that gives every
 // rank the same decision. Collective.
 void compop_allreduce_min(int& v, const Comm& comm = compop_mpi());

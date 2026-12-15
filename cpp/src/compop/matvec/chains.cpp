@@ -62,6 +62,34 @@ void prune_chains(UnitChains& tp) {
         e.a_op = id[static_cast<std::size_t>(e.a_op)];
 }
 
+bool window_chains(UnitChains& tp, long lo, long hi) {
+    const auto outside = [lo, hi](const MatvecPlan::Red& r) { return r.s_off < lo || r.s_off >= hi; };
+    if (std::none_of(tp.red.begin(), tp.red.end(), outside))
+        return false;
+    std::erase_if(tp.red, outside);
+    std::vector<long> read;
+    for (const MatvecPlan::Red& r : tp.red)
+        if (!r.from_u)
+            read.push_back(r.v_off);
+    std::sort(read.begin(), read.end());
+    std::erase_if(tp.g2,
+                  [&read](const MatvecPlan::G2& e) { return !std::binary_search(read.begin(), read.end(), e.v_off); });
+    std::unordered_map<long, long> moved; // old V slot → new offset, in entry order
+    long vloc = 0;
+    for (MatvecPlan::G2& e : tp.g2) {
+        const auto [it, fresh] = moved.try_emplace(e.v_off, vloc);
+        if (fresh)
+            vloc += static_cast<long>(e.rows) * e.cols;
+        e.v_off = it->second;
+    }
+    for (MatvecPlan::Red& r : tp.red)
+        if (!r.from_u)
+            r.v_off = moved.at(r.v_off);
+    tp.vloc = vloc;
+    prune_chains(tp);
+    return true;
+}
+
 namespace {
 
 double flops(int m, int n, int k) {

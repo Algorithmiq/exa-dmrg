@@ -4,6 +4,8 @@ target_sources(
     bond_solve.cpp
     davidson.cpp
     davidson_host.cpp
+    psi_dist.cpp
+    vec_parts.cpp
 )
 
 target_sources(

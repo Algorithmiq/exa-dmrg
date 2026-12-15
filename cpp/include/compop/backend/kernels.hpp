@@ -32,6 +32,27 @@ namespace compop {
 double* gpu_stack_scratch(std::size_t doubles);
 void gpu_stack_scratch_release();
 void gpu_stack_gather(const std::vector<const double*>& src, double* dst, const std::vector<std::array<long, 4>>& segs);
+// One row slice of a device block for gpu_copy_row_slices: rows [r0, r0 + nr) of op(src), a block of
+// rows × cols (op the transpose when tr: src then holds cols × rows), times w, written at dst + at.
+struct RowCopy {
+    const double* src;
+    long at, r0, nr, rows, cols;
+    int tr;
+    double w;
+};
+// The row slices written into dst by one kernel.
+void gpu_copy_row_slices(double* dst, const std::vector<RowCopy>& copies);
+
+// The weights of the P/Q forming's stacked GEMMs gathered on the device from the row's weight rows:
+// for every entry e = {v, n, b} and output k < outs.size(), v_dev[v + i + k·n] = w_dev[base[b + i] +
+// outs[k]] for i < n. The index arrays are uploaded into `scratch` (base, outs and the entries' three
+// fields, as longs).
+void gpu_gather_weights(const double* w_dev,
+                        const std::vector<long>& base,
+                        const std::vector<long>& outs,
+                        const std::vector<std::array<long, 3>>& entries,
+                        double* v_dev,
+                        long* scratch);
 void gpu_stack_gemm(int elems,
                     int nkeys,
                     int nc,

@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <deque>
 #include <memory>
 #include <unordered_map>
@@ -84,6 +85,11 @@ struct CompH {
     // reductions read besides the stored ops. release_host_operands frees both.
     std::map<const double*, std::vector<FormEntry>> comp_forms;
     std::vector<std::shared_ptr<BSBlock>> keep;
+    // The comp-S of both halves came from the device region above one rank (U(1)): sys.S and env.S
+    // hold owned factors (no borrowed store blocks) on the ranks that hold them. s_parts: the S split
+    // of the sys (0) and env (1) keys, empty without the split.
+    bool s_region = false;
+    std::array<SSplit, 2> s_parts;
 };
 
 // Build the four-operator term list for the bond with left block Lb (renormalized,
@@ -163,6 +169,10 @@ public:
     // default.
     void set_chunk_budget(long doubles) { chunk_budget_ = doubles; }
     void set_plan_batch(int n) { plan_batch_ = n; }
+    // Keep the completed comp-S of one half (0 = sys, 1 = env) for the grow of that half when the
+    // operator data go: take_kept_s hands it over (KeptS::valid only when h.s_region).
+    void keep_s(int side) { keep_side_ = side; }
+    std::unique_ptr<KeptS> take_kept_s();
     // Device-resident operator context holding the sys/env block's just-grown operators
     // (cre/des/A/B/S/H). When set, the GpuExecutor ctor references these blocks instead of
     // re-uploading them (op_ctx->device(host_ptr) resolves the resident device address) — the
@@ -172,6 +182,7 @@ public:
     // Block-sparse diagonal of H_eff: the Davidson preconditioner directly as a DotBlockVec over the
     // canonical target structure — no dense matrix is formed. This rank's units only.
     DotBlockVec diagonal() const override;
+    std::unique_ptr<DiagonalPlan> diagonal_plan() const override;
     bool diagonal_partial() const override { return true; }
     // Device-hydrated cre/des have no host values.
     bool host_capable() const override;
@@ -186,13 +197,23 @@ protected:
     void release_host_operands() override;
 
 private:
-    // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length).
-    PlanBudget plan_budget_for(bool tight, long n) const;
+    // The bond's plan budget (operand census, device memory, request; n = the packed Ψ length; the
+    // windows of a windowed plan).
+    PlanBudget plan_budget_for(bool tight, long n, const VecWindows& windows) const;
     // The plan of this rank's units under the budget pb: content dedup against the bond's operator
-    // context, the operand families and tags of h and the forming entries h.comp_forms.
-    MatvecPlan compile_plan(const PlanBudget& pb) const;
+    // context, the operand families and tags of h and the forming entries h.comp_forms; windowed
+    // when windows is set.
+    MatvecPlan compile_plan(const PlanBudget& pb, const VecWindows* windows = nullptr) const;
+    // The windows of the device plan (Config::mv_windows): above one rank, in U(1) with the q-group
+    // order and the device Davidson; empty otherwise. The same on every rank.
+    VecWindows device_windows() const;
 
-    std::unique_ptr<ChainExpander> ex_;  // this rank's units (set by build; released after the upload)
+    // Moves the kept half's S' and split out of h (at most once).
+    void move_kept_s();
+
+    std::unique_ptr<ChainExpander> ex_; // this rank's units (set by build; released after the upload)
+    int keep_side_ = -1;                // the half whose comp-S the grow takes (keep_s), -1: none
+    std::unique_ptr<KeptS> kept_;
     const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson
     long chunk_budget_ = 0;              // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
     int plan_batch_ = 0;                 // units per compile pass;    <=0 → env (COMPOP_PLAN_BATCH) / 32768

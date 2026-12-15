@@ -15,4 +15,5 @@ target_sources(
         psi_layout.hpp
         schedule.hpp
         term_cost.hpp
+        windows.hpp
 )

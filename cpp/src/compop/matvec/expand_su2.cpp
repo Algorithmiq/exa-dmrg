@@ -59,7 +59,7 @@ void SU2ChainExpander::prepare() {
     const CompH& h = h_;
     layout_ = psi_layout_su2(h);
     // (o1, o2) → packed σ offset (−1 outside the layout), as a table
-    sig_off_.assign(h.cbL.e.size() * h.cbR.e.size(), -1);
+    sig_off_.assign(h.cbL.e.size() * h.cbR.e.size(), -1L);
     for (const PsiLayout::Blk& b : layout_.blk)
         sig_off_[static_cast<std::size_t>(b.li) * h.cbR.e.size() + static_cast<std::size_t>(b.rj)] = b.off;
     // the identity on the L block, for the terms whose both blocks are the identity
@@ -182,7 +182,7 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
                         }
                         else {
                             uo = tp.uloc;
-                            tp.uloc += rows * colsU;
+                            tp.uloc += static_cast<long>(rows) * colsU;
                             uslot[{pi, R.bra}] = uo;
                             // op(B) = (effective R block)ᵀ: the stored block untransposed when the
                             // effective block is its transpose, transposed otherwise
@@ -191,7 +191,7 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
                         }
                         const bool upsi = uo < 0;
                         const long boff = upsi ? ~uo : uo;
-                        const int soff = sig_off_[static_cast<std::size_t>(o1i) * nER + o2i];
+                        const long soff = sig_off_[static_cast<std::size_t>(o1i) * nER + o2i];
                         if (!L.m) {
                             // identity L: the reduction reads the stage-1 slot (never Ψ-backed — a
                             // both-identity term carries the explicit identity operand)
@@ -206,7 +206,7 @@ void SU2ChainExpander::expand(long u, UnitChains& tp) const {
                             v = vi->second;
                         else {
                             v = tp.vloc;
-                            tp.vloc += o1.len * colsU;
+                            tp.vloc += static_cast<long>(o1.len) * colsU;
                             vslot[vkey] = v;
                             tp.g2.push_back(
                                 {colorV[v]++, o1.len, colsU, rows, opid(L), L.cols, L.tr, boff, v, 1.0, upsi});

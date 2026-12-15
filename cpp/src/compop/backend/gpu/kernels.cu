@@ -544,6 +544,79 @@ double gpu_span_seconds() {
     return s;
 }
 
+namespace {
+__global__ void copy_row_slices_kernel(double* dst, const RowCopy* c, long n) {
+    for (long k = blockIdx.y; k < n; k += gridDim.y) {
+        const RowCopy r = c[k];
+        const long elems = r.nr * r.cols;
+        for (long e = blockIdx.x * static_cast<long>(blockDim.x) + threadIdx.x; e < elems;
+             e += static_cast<long>(gridDim.x) * blockDim.x) {
+            const long i = r.r0 + e / r.cols, j = e % r.cols;
+            dst[r.at + e] = r.w * (r.tr ? r.src[j * r.rows + i] : r.src[i * r.cols + j]);
+        }
+    }
+}
+
+__global__ void gather_weights_kernel(const double* w,
+                                      const long* base,
+                                      const long* outs,
+                                      const long* ent,
+                                      long nent,
+                                      long nsel,
+                                      double* v) {
+    for (long e = blockIdx.y; e < nent; e += gridDim.y) {
+        const long off = ent[3 * e], n = ent[3 * e + 1], b = ent[3 * e + 2];
+        for (long k = blockIdx.x; k < nsel; k += gridDim.x) {
+            const long o = outs[k];
+            for (long i = threadIdx.x; i < n; i += blockDim.x)
+                v[off + i + k * n] = w[base[b + i] + o];
+        }
+    }
+}
+} // namespace
+
+// Contract in kernels.hpp.
+void gpu_copy_row_slices(double* dst, const std::vector<RowCopy>& copies) {
+    if (copies.empty())
+        return;
+    long most = 0;
+    for (const RowCopy& c : copies)
+        most = std::max(most, c.nr * c.cols);
+    if (most == 0)
+        return;
+    auto* d = static_cast<RowCopy*>(res_get(10, copies.size() * sizeof(RowCopy)));
+    check_gpu(cudaMemcpy(d, copies.data(), copies.size() * sizeof(RowCopy), cudaMemcpyHostToDevice), "row slices h2d");
+    const long n = static_cast<long>(copies.size());
+    const dim3 grid(static_cast<unsigned>(std::min<long>((most + 255) / 256, 1024)),
+                    static_cast<unsigned>(std::min<long>(n, 65535)));
+    copy_row_slices_kernel<<<grid, 256>>>(dst, d, n);
+    check_gpu(cudaGetLastError(), "copy row slices");
+}
+
+// Contract in kernels.hpp.
+void gpu_gather_weights(const double* w_dev,
+                        const std::vector<long>& base,
+                        const std::vector<long>& outs,
+                        const std::vector<std::array<long, 3>>& entries,
+                        double* v_dev,
+                        long* scratch) {
+    if (entries.empty() || outs.empty())
+        return;
+    long* d_base = scratch;
+    long* d_outs = d_base + base.size();
+    long* d_ent = d_outs + outs.size();
+    if (!base.empty())
+        check_gpu(cudaMemcpy(d_base, base.data(), base.size() * sizeof(long), cudaMemcpyHostToDevice), "weights base");
+    check_gpu(cudaMemcpy(d_outs, outs.data(), outs.size() * sizeof(long), cudaMemcpyHostToDevice), "weights outs");
+    check_gpu(cudaMemcpy(d_ent, entries.data(), entries.size() * 3 * sizeof(long), cudaMemcpyHostToDevice),
+              "weights entries");
+    const long nent = static_cast<long>(entries.size()), nsel = static_cast<long>(outs.size());
+    const dim3 grid(static_cast<unsigned>(std::min<long>(nsel, 4096)),
+                    static_cast<unsigned>(std::min<long>(nent, 65535)));
+    gather_weights_kernel<<<grid, 64>>>(w_dev, d_base, d_outs, d_ent, nent, nsel, v_dev);
+    check_gpu(cudaGetLastError(), "gather weights");
+}
+
 // Contract in kernels.hpp: one accumulating column-major DGEMM (beta = 1 — the slab region is
 // pre-zeroed and every run adds into it in a fixed order; cuBLAS DGEMM is run-to-run
 // deterministic for fixed shapes).

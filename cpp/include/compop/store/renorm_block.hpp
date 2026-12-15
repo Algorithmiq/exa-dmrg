@@ -492,6 +492,7 @@ struct GrowAb {
     std::size_t stash_cap = kStashByBudget; // doubles the device stash may take
     const AbSink* sink = nullptr;           // the A/B the stash does not hold, streamed
 };
+struct KeptS; // algebra/dotblocks.hpp
 
 // The growth of X by site p on the device (grow_renorm_bs_gpu: X ⊗ p, grow_renorm_left_bs_gpu: p ⊗ X),
 // projected with C: the result of grow_renorm_bs / grow_renorm_left_bs up to roundoff. All families
@@ -511,6 +512,9 @@ struct GrowAb {
 // ab: the cap of the stash in doubles (the default applies plan_stash_budget) and a sink that takes the
 // A/B the stash does not hold, operator by operator as the projection completes them. The block then
 // keeps stubs (Y.ab_stub).
+// s_kept: the matvec's completed S' of this half (KeptS). Above one rank with grow_s_mv = 1 the grown
+// S is its projection (project_kept_s) and the grow forms and completes H only; with grow_s_mv = 2 the
+// grow takes the old path and compares ([grow-s-check]). Ignored when absent or not valid.
 // Above one rank only the owned A/B are formed, S and H are completed across the ranks, and the cre,
 // des and S of other ranks are left as stubs where the stores are distributed. Collective.
 RenormBlock grow_renorm_bs_gpu(const RunContext& run,
@@ -524,7 +528,8 @@ RenormBlock grow_renorm_bs_gpu(const RunContext& run,
                                const std::function<void()>& on_sources_done = {},
                                bool form_pq = true,
                                AbOps* ab_spill = nullptr,
-                               const GrowAb& ab = {});
+                               const GrowAb& ab = {},
+                               const KeptS* s_kept = nullptr);
 RenormBlock grow_renorm_left_bs_gpu(const RunContext& run,
                                     const RenormBlock& X,
                                     int p,
@@ -536,7 +541,8 @@ RenormBlock grow_renorm_left_bs_gpu(const RunContext& run,
                                     const std::function<void()>& on_sources_done = {},
                                     bool form_pq = true,
                                     AbOps* ab_spill = nullptr,
-                                    const GrowAb& ab = {});
+                                    const GrowAb& ab = {},
+                                    const KeptS* s_kept = nullptr);
 
 // Apply a truncation C (dim x M) to every operator of an already-built block:
 // O -> Cᵀ O C, through dense matrices. An empty C (rows == 0) returns the block unchanged.

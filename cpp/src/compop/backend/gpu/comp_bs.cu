@@ -17,10 +17,12 @@
 #include "compop/matvec/schedule.hpp"
 
 #include "compop/backend/device.hpp"
+#include "compop/backend/gpu/lane.cuh"
 #include "compop/backend/gpu/util.hpp"
 #include "compop/backend/gpu_runtime.hpp" // gpu_available()
 #include "compop/backend/kernels.hpp"
 #include "compop/backend/transfer.hpp"
+#include "compop/comm/commledger.hpp"
 #include "compop/comm/mpi.hpp" // compop_mpi / compop_node_local_size — rank id and ranks per host
 #include "compop/store/residency.hpp"
 #include "compop/util/bsprof.hpp"
@@ -34,6 +36,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -66,7 +69,12 @@ namespace {
 // group — a fixed grid per group would give the longest block the same threads as the shortest and
 // leave the device idle on it. All threads of a block stay in one group (coalesced), and each
 // element keeps exactly one owner, so the accumulation order is unchanged (deterministic).
-constexpr int kRedChunk = 1024;
+// A chunk holds one element per thread: a thread's ζ-sum runs over every entry of its group
+// (thousands on a large bond), so the kernel is bound by the latency of that chain, and more
+// elements per thread would only lengthen it while the device has room for more blocks. The entry
+// loop is unrolled to keep several loads in flight; the sum stays in entry order.
+constexpr int kRedThreads = 128;
+constexpr int kRedChunk = kRedThreads;
 // With a columns every offset and length scales by a (the wide layout), in 64-bit arithmetic, and a
 // work chunk covers a times the elements. With windows (one column per apply) a group of
 // g_rect[4g] > 0 is a rectangle of its σ block (ReduceRun: the block's columns, the rectangle's first
@@ -75,19 +83,19 @@ constexpr int kRedChunk = 1024;
 __global__ void red_gather_kernel(const double* V,
                                   const double* U,
                                   double* sig,
-                                  const int* g_soff,
-                                  const int* g_len,
+                                  const long* g_soff,
+                                  const long* g_len,
                                   const int* g_elo,
                                   const int* g_ehi,
-                                  const int* g_cpre,
-                                  const int* voff,
+                                  const long* g_cpre,
+                                  const long* voff,
                                   const double* zeta,
                                   const int* g_rect,
                                   const int* win,
                                   int ng,
                                   long nchunk,
                                   long a) {
-    const int cbase = g_cpre[0]; // the descriptors are a slice of the run's global arrays
+    const long cbase = g_cpre[0]; // the descriptors are a slice of the run's global arrays
     for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
         int blo = 0, bhi = ng - 1;
         while (blo < bhi) {
@@ -107,7 +115,7 @@ __global__ void red_gather_kernel(const double* V,
         if (gr && gr[0] > 0) {
             const int ld = gr[0], every = gr[3] < 0, w = every ? ld : gr[3];
             for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x) {
-                const int ei = static_cast<int>(e), r = gr[1] + ei / w, c = gr[2] + ei % w;
+                const int r = gr[1] + static_cast<int>(e / w), c = gr[2] + static_cast<int>(e % w);
                 double* p = s + static_cast<long>(r) * ld + c;
                 double acc = *p;
                 for (int j = lo; j < hi; ++j) {
@@ -115,8 +123,8 @@ __global__ void red_gather_kernel(const double* V,
                     if (every && (r < wj[0] || r >= wj[0] + wj[2] || c < wj[1] || c >= wj[1] + wj[3]))
                         continue;
                     const long x = static_cast<long>(r - wj[0]) * wj[3] + (c - wj[1]);
-                    const int o = voff[j];
-                    acc += zeta[j] * (o >= 0 ? V[o + x] : U[static_cast<long>(~o) + x]);
+                    const long o = voff[j];
+                    acc += zeta[j] * (o >= 0 ? V[o + x] : U[~o + x]);
                 }
                 *p = acc;
             }
@@ -124,9 +132,10 @@ __global__ void red_gather_kernel(const double* V,
         }
         for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x) {
             double acc = s[e];
+#pragma unroll 4
             for (int j = lo; j < hi; ++j) {
-                const int o = voff[j];
-                acc += zeta[j] * (o >= 0 ? V[a * o + e] : U[a * static_cast<long>(~o) + e]);
+                const long o = voff[j];
+                acc += zeta[j] * (o >= 0 ? V[a * o + e] : U[a * ~o + e]);
             }
             s[e] = acc;
         }
@@ -158,7 +167,7 @@ __global__ void widen_ptr_kernel(const double* const* one,
 // widths). to_wide: X → wide, else wide → X.
 __global__ void wide_copy_kernel(double* X,
                                  double* wide,
-                                 const int* blk_off,
+                                 const long* blk_off,
                                  const int* blk_cols,
                                  int n_blk,
                                  long a,
@@ -185,6 +194,42 @@ __global__ void wide_copy_kernel(double* X,
             wide[w] = X[x];
         else
             X[x] = wide[w];
+    }
+}
+
+// Between a columns of one window in packed order (column i at stage + i · stride, the window's
+// element j at j) and the window in the wide layout (blk_off: the window's n_blk block offsets and
+// the packed offset after them, base the window's first; blk_cols: their widths). to_wide: stage →
+// wide, else wide → stage.
+__global__ void win_wide_kernel(double* stage,
+                                double* wide,
+                                const long* blk_off,
+                                const int* blk_cols,
+                                int n_blk,
+                                long base,
+                                long a,
+                                long stride,
+                                int to_wide) {
+    const long total = a * (blk_off[n_blk] - base);
+    for (long w = blockIdx.x * static_cast<long>(blockDim.x) + threadIdx.x; w < total;
+         w += static_cast<long>(gridDim.x) * blockDim.x) {
+        int lo = 0, hi = n_blk - 1;
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) / 2;
+            if (a * (blk_off[mid] - base) <= w)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        const long cols = blk_cols[lo];
+        const long local = w - a * (blk_off[lo] - base);
+        const long r = local / (a * cols), rem = local - r * a * cols;
+        const long i = rem / cols, c = rem - i * cols;
+        const long x = i * stride + (blk_off[lo] - base) + r * cols + c;
+        if (to_wide)
+            wide[w] = stage[x];
+        else
+            stage[x] = wide[w];
     }
 }
 
@@ -337,14 +382,16 @@ GemmStreams g_gs;
 
 // Device-buffer pool of the matvec. One GpuExecutor is alive at a time, so the buffers are
 // process-global and reused across bonds; the executor borrows the pointers and frees nothing.
-// Slots: 0 d_op, 1 Ψ, 2 U, 3 V, 4 σ, 5-7 reduction descriptors, 8-11 pointer arrays of the wide
-// layout, 12 the block table of the wide layout, 13-15 unused, 16-18 and 19-21 the stage-1 and
-// stage-2 pointer arrays, 22 the rolling window, 23-27 forming descriptors, 28 the zero list.
+// Slots: 0 d_op, 1 Ψ, 2 U, 3 V, 4 σ, 5-7 and 13 and 15 reduction descriptors, 8-11 pointer arrays of
+// the wide layout, 12 and 14 the block table of the wide layout, 16-18 and 19-21 the stage-1 and
+// stage-2 pointer arrays, 22 the rolling window, 23-27 forming descriptors, 28 the zero list, 29 the
+// staging of a windowed apply's columns. A windowed plan holds its input slots in slot 1 and its two
+// σ window buffers in slot 4.
 struct PoolSlot {
     void* p = nullptr;
     std::size_t cap = 0;
 };
-PoolSlot g_pool[29];
+PoolSlot g_pool[30];
 // Cumulative operand bytes uploaded by the executor constructors.
 double g_comp_upload = 0.0;
 // Persistent pinned staging pair for the d_op upload (process lifetime, like the pool): fill
@@ -445,9 +492,16 @@ double* pool_doubles(int slot, std::size_t n) {
 int* pool_ints(int slot, std::size_t n) {
     return static_cast<int*>(pool_get(slot, n * sizeof(int)));
 }
+long* pool_longs(int slot, std::size_t n) {
+    return static_cast<long*>(pool_get(slot, n * sizeof(long)));
+}
 void upload_ints(int* d, const std::vector<int>& v) {
     if (!v.empty())
         check_gpu(cudaMemcpy(d, v.data(), v.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D int");
+}
+void upload_longs(long* d, const std::vector<long>& v) {
+    if (!v.empty())
+        check_gpu(cudaMemcpy(d, v.data(), v.size() * sizeof(long), cudaMemcpyHostToDevice), "H2D long");
 }
 void upload_doubles(double* d, const std::vector<double>& v) {
     if (!v.empty())
@@ -668,8 +722,25 @@ struct OperandRoutes {
 } // namespace
 
 struct GpuExecutor::Impl {
-    int total_psi = 0, total_sig = 0;
+    long total_psi = 0, total_sig = 0;
     long total_U = 0, total_V = 0;
+    // The doubles of one column of the Ψ and the σ buffer: the vectors, or a windowed plan's input
+    // slots and its two σ window buffers.
+    long psi_len = 0, sig_len = 0;
+    // A windowed plan (MatvecPlan::vw): the windows, the chunks of each, the staging of one
+    // window's columns (several columns per apply) and the events of the windowed apply.
+    VecWindows vw;
+    std::vector<int> win_chunk;
+    double* d_stage = nullptr;
+    std::vector<cudaEvent_t> wev;
+    // The events of the windowed apply, at least n of them.
+    void ensure_events(std::size_t n) {
+        while (wev.size() < n) {
+            cudaEvent_t e = nullptr;
+            check_gpu(cudaEventCreate(&e), "create window event");
+            wev.push_back(e);
+        }
+    }
     // Pinned-host copy of the rolling window (config form_cache_bytes). The formed comp-op set is
     // a function of the bond only — it does not depend on Ψ — so re-forming it inside every apply
     // is repeated work. The first apply keeps each chunk's window in host memory and the later
@@ -701,9 +772,11 @@ struct GpuExecutor::Impl {
     }
     const double **d_A1w = nullptr, **d_B2w = nullptr;
     double **d_C1w = nullptr, **d_C2w = nullptr;
-    int* d_blk = nullptr; // the packed blocks: offsets (and the length after them), then widths
+    long* d_blk_off = nullptr; // the packed blocks: offsets and the length after them
+    int* d_blk_cols = nullptr; // their widths
     int n_blk = 0;
-    std::vector<int> h_blk_off, h_blk_cols; // the same on the host (block applies from the host)
+    std::vector<long> h_blk_off; // the same on the host (block applies from the host)
+    std::vector<int> h_blk_cols;
     int n_g1 = 0, n_g2 = 0;
 
     double* d_op = nullptr;
@@ -714,17 +787,17 @@ struct GpuExecutor::Impl {
     // ζ-reduction in gather form: per-entry (v_off, ζ) permuted into group order (v_off < 0 =
     // U-backed, ~offset); per group (= one σ block per chunk) the packed
     // [σ-offset | len | entry-lo | entry-hi] descriptors.
-    int* d_red_voff = nullptr;
+    long* d_red_voff = nullptr;
     double* d_red_zeta = nullptr;
-    int* d_rg_soff = nullptr;
-    int* d_rg_len = nullptr;
-    int* d_rg_cpre = nullptr; // per-group chunk prefix (the reduction kernel's work map)
+    long* d_rg_soff = nullptr;
+    long* d_rg_len = nullptr;
+    long* d_rg_cpre = nullptr; // per-group chunk prefix (the reduction kernel's work map)
     // Per group its rectangle of the σ block (ReduceRun: cols, r0, c0, rc).
     int* d_rg_rect = nullptr;
     // Per entry its σ window (first row, first column, rows, cols).
     int* d_red_win = nullptr;
     std::vector<MatvecPlan::G2> dbg_g2; // nan_check audit: V-NaN back-mapping
-    std::vector<int> h_rg_cpre;         // host copy — the launch needs the chunk count of its range
+    std::vector<long> h_rg_cpre;        // host copy — the launch needs the chunk count of its range
     // Σ over the reduction runs of elements × entries (one apply).
     double red_pairs = 0.0;
     // nan_check audit: every operand's device address and size, its class and family, the stage
@@ -790,6 +863,8 @@ struct GpuExecutor::Impl {
     // Buffers are borrowed from g_pool (reused across bonds). The pinned window cache is this
     // executor's own.
     ~Impl() {
+        for (cudaEvent_t e : wev)
+            cudaEventDestroy(e);
         if (h_cache)
             gpu_free_host(h_cache);
         g_cd_referenced = false;
@@ -913,6 +988,10 @@ void GpuExecutor::Impl::init(const MatvecPlan& plan) {
     im.total_U = plan.total_U;
     im.total_V = plan.total_V;
     im.total_sig = plan.total_sig;
+    im.psi_len = plan.psi_buffer();
+    im.sig_len = plan.sig_buffer();
+    im.vw = plan.vw;
+    im.win_chunk = plan.win_chunk;
     // The reduction descriptors hold 32-bit offsets into U, V and σ: a longer buffer would wrap
     // into out-of-bounds device writes.
     if (plan.total_U > std::numeric_limits<int>::max() || plan.total_V > std::numeric_limits<int>::max())
@@ -1105,7 +1184,7 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
     const std::size_t clean_free = clean_free_bytes();
     const std::size_t floor_uv = 2u * (16u << 20) * sizeof(double); // 2 × 16M-double floor buffers
     const std::size_t fixed =
-        op_bytes + win_bytes + (static_cast<std::size_t>(im.total_psi) + im.total_sig) * sizeof(double) + floor_uv;
+        op_bytes + win_bytes + (static_cast<std::size_t>(im.psi_len) + im.sig_len) * sizeof(double) + floor_uv;
     bool managed_op = clean_free && (fixed + clean_free / 16 > clean_free); // can't fit even plain
     if (compop_cfg().gpu_managed >= 0)
         managed_op = compop_cfg().gpu_managed != 0;
@@ -1141,7 +1220,7 @@ void GpuExecutor::Impl::upload(const MatvecPlan& plan, OperandRoutes& r) {
                      win_bytes / 1048576.0,
                      form_res_b / 1048576.0,
                      (static_cast<std::size_t>(im.total_U) + im.total_V) * sizeof(double) / 1048576.0,
-                     (static_cast<std::size_t>(im.total_psi) + im.total_sig) * sizeof(double) / 1048576.0,
+                     (static_cast<std::size_t>(im.psi_len) + im.sig_len) * sizeof(double) / 1048576.0,
                      g_pool_peak / 1048576.0,
                      clean_free / 1048576.0,
                      cf / 1048576.0,
@@ -1509,13 +1588,15 @@ void GpuExecutor::Impl::release_regions(const MatvecPlan& plan, const OperandRou
 void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule& sched) {
     Impl& im = *this;
     const std::size_t kc = static_cast<std::size_t>(im.kcap);
-    im.d_psi = pool_doubles(1, static_cast<std::size_t>(im.total_psi) * kc);
+    im.d_psi = pool_doubles(1, static_cast<std::size_t>(im.psi_len) * kc);
     // U/V use the exact-fit allocator (shrink as well as grow): the reserve-aware budget reserves the
     // grow-only d_op slot, so as d_op grows over the sweeps the U/V budget shrinks and these buffers
     // must shrink too, else a retained U/V peak + the grown d_op overruns VRAM.
     im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * kc * sizeof(double)));
     im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * kc * sizeof(double)));
-    im.d_sig = pool_doubles(4, static_cast<std::size_t>(im.total_sig) * kc);
+    im.d_sig = pool_doubles(4, static_cast<std::size_t>(im.sig_len) * kc);
+    im.d_stage =
+        plan.windowed() && im.kcap > 1 ? pool_doubles(29, static_cast<std::size_t>(im.vw.sig_doubles) * kc) : nullptr;
     if (im.kcap > 1) { // the packed blocks, for the gather into and the scatter out of the wide layout
         im.n_blk = static_cast<int>(plan.psi.blk.size());
         im.h_blk_off.resize(static_cast<std::size_t>(im.n_blk) + 1);
@@ -1525,10 +1606,10 @@ void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule
             im.h_blk_cols[static_cast<std::size_t>(b)] = plan.psi.blk[static_cast<std::size_t>(b)].cols;
         }
         im.h_blk_off[static_cast<std::size_t>(im.n_blk)] = plan.psi.total;
-        std::vector<int> both(im.h_blk_off);
-        both.insert(both.end(), im.h_blk_cols.begin(), im.h_blk_cols.end());
-        im.d_blk = pool_ints(12, both.size());
-        upload_ints(im.d_blk, both);
+        im.d_blk_off = pool_longs(12, im.h_blk_off.size());
+        upload_longs(im.d_blk_off, im.h_blk_off);
+        im.d_blk_cols = pool_ints(14, im.h_blk_cols.size());
+        upload_ints(im.d_blk_cols, im.h_blk_cols);
     }
 
     // Pinned-host cache of the rolling window, chunk by chunk while the budget lasts: the formed
@@ -1588,38 +1669,48 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
     // Every σ element accumulates its contributions in plan order (the deterministic gather kernel).
     {
         const std::size_t ne = sched.red_order.size(), ng = sched.red.size();
-        std::vector<int> voff(ne), gs(ng), gl(ng), ge0(ng), ge1(ng);
+        std::vector<long> voff(ne), gs(ng), gl(ng);
+        std::vector<int> ge0(ng), ge1(ng);
         std::vector<double> zeta(ne);
         for (std::size_t q = 0; q < ne; ++q) {
             const MatvecPlan::Red& e = plan.red[static_cast<std::size_t>(sched.red_order[q])];
-            voff[q] = static_cast<int>(e.from_u ? ~e.v_off : e.v_off); // <0 = U-backed (kernel decode)
+            voff[q] = e.from_u ? ~e.v_off : e.v_off; // <0 = U-backed (kernel decode)
             zeta[q] = e.zeta;
         }
         for (std::size_t g = 0; g < ng; ++g) {
             const ReduceRun& run = sched.red[g];
-            gs[g] = static_cast<int>(run.s_off);
+            gs[g] = run.s_off;
             gl[g] = run.len;
             ge0[g] = run.lo;
             ge1[g] = run.hi;
         }
-        im.d_red_voff = pool_ints(5, voff.size());
+        // a windowed plan reduces into its window's buffer: σ offsets from the window's start
+        for (int k = 0; k < im.vw.count(); ++k)
+            for (int c = im.win_chunk[static_cast<std::size_t>(k)]; c < im.win_chunk[static_cast<std::size_t>(k) + 1];
+                 ++c) {
+                const ExecChunk& ck = sched.chunks[static_cast<std::size_t>(c)];
+                for (int g = ck.red_lo; g < ck.red_hi; ++g)
+                    gs[static_cast<std::size_t>(g)] -= im.vw.win[static_cast<std::size_t>(k)].lo;
+            }
+        im.d_red_voff = pool_longs(5, voff.size());
         im.d_red_zeta = pool_doubles(6, zeta.size());
         // Chunk prefix over all groups (the kernel's work map; a chunk range slices it like the
         // other descriptors).
-        std::vector<int> gcp(ng + 1, 0);
+        std::vector<long> gcp(ng + 1, 0);
         long acc_ch = 0;
         for (std::size_t g = 0; g < ng; ++g) {
-            gcp[g] = static_cast<int>(acc_ch);
+            gcp[g] = acc_ch;
             acc_ch += (gl[g] + kRedChunk - 1) / kRedChunk;
         }
-        gcp[ng] = static_cast<int>(acc_ch);
-        int* gi4 = pool_ints(7, 5 * ng + 1); // [σ-offsets | lens | entry-lo | entry-hi | chunk-prefix]
-        im.d_rg_soff = gi4;
-        im.d_rg_len = gi4 + ng;
-        im.d_rg_elo = gi4 + 2 * ng;
-        im.d_rg_ehi = gi4 + 3 * ng;
-        im.d_rg_cpre = gi4 + 4 * ng;
-        upload_ints(im.d_red_voff, voff);
+        gcp[ng] = acc_ch;
+        long* gl3 = pool_longs(7, 3 * ng + 1); // [σ-offsets | lens | chunk-prefix]
+        im.d_rg_soff = gl3;
+        im.d_rg_len = gl3 + ng;
+        im.d_rg_cpre = gl3 + 2 * ng;
+        int* gi2 = pool_ints(15, 2 * ng); // [entry-lo | entry-hi]
+        im.d_rg_elo = gi2;
+        im.d_rg_ehi = gi2 + ng;
+        upload_longs(im.d_red_voff, voff);
         upload_doubles(im.d_red_zeta, zeta);
         // the windows of a plan over row ranges of its blocks
         im.d_rg_rect = nullptr;
@@ -1650,17 +1741,24 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
             im.d_rg_rect = d;
             im.d_red_win = d + 4 * ng;
         }
-        upload_ints(im.d_rg_soff, gs);
-        upload_ints(im.d_rg_len, gl);
+        upload_longs(im.d_rg_soff, gs);
+        upload_longs(im.d_rg_len, gl);
         upload_ints(im.d_rg_elo, ge0);
         upload_ints(im.d_rg_ehi, ge1);
-        upload_ints(im.d_rg_cpre, gcp);
+        upload_longs(im.d_rg_cpre, gcp);
         im.h_rg_cpre = gcp;
         im.red_pairs = 0.0;
         for (std::size_t g = 0; g < ng; ++g)
             im.red_pairs += static_cast<double>(gl[g]) * (ge1[g] - ge0[g]);
     }
 
+    // Ψ at packed offset x: the input buffer, or a windowed plan's slot of the window holding x.
+    const auto psi_at = [&im](long x) -> double* {
+        if (im.vw.empty())
+            return im.d_psi + x;
+        const VecWindows::Win& w = im.vw.win[static_cast<std::size_t>(im.vw.window_of(x))];
+        return im.d_psi + w.pos + (x - w.lo);
+    };
     // A stage's device pointer arrays, in run order: Ψ / the stored operand / U at stage 1, the
     // stored operand / U or Ψ / V at stage 2, whatever order an entry's chain runs in (the issue
     // swaps the factors of an op_left run at stage 1 and of an op_right one at stage 2). Rolling
@@ -1700,14 +1798,14 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                 auto rows_from = [&](int op, int row, int ld) { return opres(op) + static_cast<long>(row) * ld; };
                 if (!stage2) {
                     const MatvecPlan::G1& e = plan.g1[i];
-                    hA[q] = im.d_psi + e.a_off;
+                    hA[q] = psi_at(e.a_off);
                     hB[q] = rows_from(e.b_op, e.b_row, e.b_ld);
                     hC[q] = im.d_U + e.u_off;
                 }
                 else {
                     const MatvecPlan::G2& e = plan.g2[i];
                     hA[q] = rows_from(e.a_op, e.a_row, e.a_ld);
-                    hB[q] = (e.b_psi ? im.d_psi : im.d_U) + e.b_off;
+                    hB[q] = e.b_psi ? psi_at(e.b_off) : im.d_U + e.b_off;
                     hC[q] = im.d_V + e.v_off;
                 }
             }
@@ -1752,15 +1850,26 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
     im.run_schedule = std::move(sched);
 }
 
-void GpuExecutor::stream_slice(const double* dev, std::size_t lo, std::size_t hi) {
+std::vector<std::size_t> GpuExecutor::stream_reads(bool forming) const {
+    const Impl& im = *impl_;
+    std::vector<std::size_t> offs;
+    if (forming)
+        for (const Impl::StreamForm& f : im.s_form)
+            offs.push_back(f.off);
+    else
+        for (const Impl::StreamCopy& c : im.s_copy)
+            offs.push_back(c.off);
+    std::sort(offs.begin(), offs.end());
+    offs.erase(std::unique(offs.begin(), offs.end()), offs.end());
+    return offs;
+}
+
+void GpuExecutor::stream_slice(const CdSlice& slice) {
     Impl& im = *impl_;
-    const auto in = [lo, hi](std::size_t off) { return off >= lo && off < hi; };
-    std::vector<std::array<long, 3>> segs;
     for (const Impl::StreamCopy& c : im.s_copy)
-        if (in(c.off))
-            segs.push_back({static_cast<long>(c.dst), static_cast<long>(c.off - lo), static_cast<long>(c.n)});
-    if (!segs.empty())
-        gpu_region_copy(im.d_op, dev, segs);
+        if (const double* src = slice.find(c.off))
+            check_gpu(cudaMemcpy(im.d_op + c.dst, src, c.n * sizeof(double), cudaMemcpyDeviceToDevice),
+                      "stream copy D2D");
     // Grouped contributions, one group per formed block (its entries are contiguous): they add to
     // what the constructor and the earlier slices formed.
     std::vector<const double*> hs;
@@ -1769,7 +1878,8 @@ void GpuExecutor::stream_slice(const double* dev, std::size_t lo, std::size_t hi
     std::vector<double*> gd;
     int max_rows = 1;
     for (const Impl::StreamForm& f : im.s_form) {
-        if (!in(f.off))
+        const double* src = slice.find(f.off);
+        if (!src)
             continue;
         if (gd.empty() || gd.back() != f.dst) {
             gd.push_back(f.dst);
@@ -1780,7 +1890,7 @@ void GpuExecutor::stream_slice(const double* dev, std::size_t lo, std::size_t hi
             ghi.push_back(0);
             max_rows = std::max(max_rows, f.rows);
         }
-        hs.push_back(dev + (f.off - lo));
+        hs.push_back(src);
         hw.push_back(f.w);
         htr.push_back(f.tr);
         ghi.back() = static_cast<int>(hs.size());
@@ -1875,15 +1985,27 @@ void GpuExecutor::bind_cols(int a) {
             if (n > 0)
                 widen_ptr_kernel<<<std::min((n + 255) / 256, 4096), 256>>>(one, wide, n, base, len, base2, a);
         };
-    widen(im.d_A1, const_cast<double**>(im.d_A1w), im.n_g1, im.d_psi, im.total_psi, nullptr, a);
+    widen(im.d_A1, const_cast<double**>(im.d_A1w), im.n_g1, im.d_psi, im.psi_len, nullptr, a);
     widen(im.d_C1, im.d_C1w, im.n_g1, im.d_U, im.total_U, nullptr, a);
-    widen(im.d_B2, const_cast<double**>(im.d_B2w), im.n_g2, im.d_psi, im.total_psi, im.d_U, a);
+    widen(im.d_B2, const_cast<double**>(im.d_B2w), im.n_g2, im.d_psi, im.psi_len, im.d_U, a);
     widen(im.d_C2, im.d_C2w, im.n_g2, im.d_V, im.total_V, nullptr, a);
     check_gpu(cudaGetLastError(), "widen pointers");
     im.bound_a = a;
 }
 
-void GpuExecutor::pipeline(int a) {
+// One apply's pass over the plan: its columns, the stage pointer arrays of that many columns, the
+// GEMM lanes and graphs, and the profiling clock.
+struct GpuExecutor::Pass {
+    int a = 1;
+    const double** A1 = nullptr;
+    double** C1 = nullptr;
+    const double** B2 = nullptr;
+    double** C2 = nullptr;
+    bool multi = false, graphs = false, use_graphs = false, prof = false, dump = false;
+    double graph_s = 0.0, tp = 0.0, t_apply0 = 0.0;
+};
+
+void GpuExecutor::pass_begin(int a, Pass& ps) {
     Impl& im = *impl_;
     g_comp_flops += im.plan_flops * a;
     g_comp_counts[0] += static_cast<double>(im.n_g1 + im.n_g2) * a;
@@ -1894,16 +2016,16 @@ void GpuExecutor::pipeline(int a) {
         g_comp_fam_flops[i] += im.fam_flops[i] * a;
     for (const auto& kf : im.key_flops)
         g_comp_key_flops[kf.first] += kf.second * a;
-    const double one = 1.0, zero = 0.0;
-    const long wa = a;
     if (a > 1)
         bind_cols(a);
-    const double** A1 = a > 1 ? im.d_A1w : im.d_A1;
-    double** C1 = a > 1 ? im.d_C1w : im.d_C1;
-    const double** B2 = a > 1 ? im.d_B2w : im.d_B2;
-    double** C2 = a > 1 ? im.d_C2w : im.d_C2;
+    ps.a = a;
+    ps.A1 = a > 1 ? im.d_A1w : im.d_A1;
+    ps.C1 = a > 1 ? im.d_C1w : im.d_C1;
+    ps.B2 = a > 1 ? im.d_B2w : im.d_B2;
+    ps.C2 = a > 1 ? im.d_C2w : im.d_C2;
 
     const bool multi = g_gs.ensure();
+    ps.multi = multi;
     // CUDA graphs: an executor of one column captures each multi-run stage at its first apply and
     // launches the graphs from then on. With more columns the first apply of a column count issues
     // the stages directly and the second captures them, so the alternating counts of a block apply
@@ -1917,8 +2039,30 @@ void GpuExecutor::pipeline(int a) {
     }
     if (graphs)
         im.graphs.resize(2 * im.run_schedule.chunks.size(), nullptr);
-    const bool use_graphs = graphs && (im.graph_applies > 0 || first);
+    ps.graphs = graphs;
+    ps.use_graphs = graphs && (im.graph_applies > 0 || first);
     im.applied = true;
+    ps.prof = bsprof_on();
+    ps.dump = !im.dump_path.empty();
+    if (ps.dump) {
+        ++im.dump_meas.applies;
+        im.dump_meas.cols += a;
+    }
+    ps.tp = ps.prof ? bsprof_now() : 0.0;
+    ps.t_apply0 = ps.tp;
+}
+
+void GpuExecutor::run_chunks(int c_lo, int c_hi, double* sig, Pass& ps) {
+    Impl& im = *impl_;
+    const double one = 1.0, zero = 0.0;
+    const int a = ps.a;
+    const long wa = a;
+    const double** A1 = ps.A1;
+    double** C1 = ps.C1;
+    const double** B2 = ps.B2;
+    double** C2 = ps.C2;
+    const bool multi = ps.multi;
+    const bool use_graphs = ps.use_graphs;
     // One GEMM stage's runs of a chunk, one batched GEMM each, issued on the schedule's lanes (the
     // concurrent streams; fork from / join back into the default stream, so the kernels around the
     // stage stay ordered). Same-color runs write disjoint C slots; colour 0 is every slot's first
@@ -1930,8 +2074,8 @@ void GpuExecutor::pipeline(int a) {
     // graph: null = direct calls; else the stage's graph slot, captured when empty, then launched.
     // graph_s: the host seconds of the stage's capture and instantiation (profiling), which the
     // GEMM bucket leaves out.
-    const bool gprof = bsprof_on();
-    double graph_s = 0.0;
+    const bool gprof = ps.prof;
+    double& graph_s = ps.graph_s;
     auto run_stage = [&](const std::vector<GemmRun>& runs,
                          int lo,
                          int hi,
@@ -2046,12 +2190,8 @@ void GpuExecutor::pipeline(int a) {
     // Per-phase timing (profiling on): a sync-then-clock so each region's wall-clock is its real
     // GPU execution, not just the async launch. The syncs serialize the (already non-overlapped)
     // pipeline — profiling-mode only; correctness/result unchanged.
-    const bool prof = bsprof_on();
-    const bool dump = !im.dump_path.empty();
-    if (dump) {
-        ++im.dump_meas.applies;
-        im.dump_meas.cols += a;
-    }
+    const bool prof = ps.prof;
+    const bool dump = ps.dump;
     // The label names the preceding async phase — an illegal-access fault surfacing at this sync
     // then identifies the faulting kernel (async errors are reported at the next sync point).
     auto mark = [&](const char* phase) -> double {
@@ -2059,16 +2199,12 @@ void GpuExecutor::pipeline(int a) {
             check_gpu(cudaStreamSynchronize(0), phase);
         return prof ? bsprof_now() : 0.0;
     };
-    double tp = prof ? bsprof_now() : 0.0;
-    const double t_apply0 = tp;
-
-    // σ accumulates across chunks → zero it once, up front.
-    check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * wa * sizeof(double)), "memset sig");
+    double& tp = ps.tp;
 
     // Process terms chunk-by-chunk, reusing the bounded U/V buffers: per chunk, zero
     // U/V, run the chunk's identity copies + colored GEMMs (stage 1 → U, stage 2 → V), then
     // accumulate ζ·V into σ. Equivalent to an all-terms pass, but VRAM ~ one chunk, not nterm.
-    for (std::size_t kc = 0; kc < im.run_schedule.chunks.size(); ++kc) {
+    for (std::size_t kc = static_cast<std::size_t>(c_lo); kc < static_cast<std::size_t>(c_hi); ++kc) {
         const ExecChunk& c = im.run_schedule.chunks[kc];
         double* const ub = im.d_U;
         double* const vb = im.d_V;
@@ -2183,10 +2319,10 @@ void GpuExecutor::pipeline(int a) {
             // (each element is still owned by exactly one thread).
             const long nchunk = im.h_rg_cpre[c.red_hi] - im.h_rg_cpre[c.red_lo];
             const int blocks = static_cast<int>(std::min<long>(nchunk > 0 ? nchunk : 1, 131072));
-            red_gather_kernel<<<blocks, 128, 0, cudaStream_t{0}>>>(
+            red_gather_kernel<<<blocks, kRedThreads, 0, cudaStream_t{0}>>>(
                 vb,
                 ub,
-                im.d_sig,
+                sig,
                 im.d_rg_soff + c.red_lo,
                 im.d_rg_len + c.red_lo,
                 im.d_rg_elo + c.red_lo,
@@ -2218,12 +2354,16 @@ void GpuExecutor::pipeline(int a) {
                 ++g_mv_cnt[3];
         }
     }
-    if (graphs)
+}
+
+void GpuExecutor::pass_end(Pass& ps) {
+    Impl& im = *impl_;
+    if (ps.graphs)
         ++im.graph_applies;
-    if (prof)
+    if (ps.prof)
         ++g_mv_cnt[0];
-    if (prof && dump)
-        im.dump_meas.apply_s += tp - t_apply0;
+    if (ps.prof && ps.dump)
+        im.dump_meas.apply_s += ps.tp - ps.t_apply0;
     // The window copies are queued on stream 0 ahead of the next apply's reads, so the ordering
     // holds without an extra fence. From here on the cached chunks are served from host memory.
     if (!im.cache_off.empty())
@@ -2231,7 +2371,316 @@ void GpuExecutor::pipeline(int a) {
     check_gpu(cudaGetLastError(), "bs kernel launch");
 }
 
-int GpuExecutor::size() const {
+void GpuExecutor::pipeline(int a) {
+    Impl& im = *impl_;
+    Pass ps;
+    pass_begin(a, ps);
+    // σ accumulates across chunks → zero it once, up front.
+    check_gpu(cudaMemset(im.d_sig, 0, im.total_sig * static_cast<long>(a) * sizeof(double)), "memset sig");
+    run_chunks(0, static_cast<int>(im.run_schedule.chunks.size()), im.d_sig, ps);
+    pass_end(ps);
+}
+
+// The window-by-window apply of a windowed plan on whole vectors, one column, without collectives:
+// before window k the input windows it reads first are copied into their slots, after it its σ
+// window is copied out (host or device pointers).
+void GpuExecutor::apply_windows(const double* psi, double* sig, bool host) {
+    Impl& im = *impl_;
+    const VecWindows& w = im.vw;
+    const cudaMemcpyKind in = host ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToDevice;
+    const cudaMemcpyKind out = host ? cudaMemcpyDeviceToHost : cudaMemcpyDeviceToDevice;
+    Pass ps;
+    pass_begin(1, ps);
+    for (int k = 0; k < w.count(); ++k) {
+        for (const VecWindows::Win& j : w.win)
+            if (j.first == k)
+                check_gpu(cudaMemcpy(im.d_psi + j.pos,
+                                     psi + j.lo,
+                                     static_cast<std::size_t>(j.hi - j.lo) * sizeof(double),
+                                     in),
+                          "copy input window");
+        const VecWindows::Win& x = w.win[static_cast<std::size_t>(k)];
+        double* sg = im.d_sig + x.spos;
+        check_gpu(cudaMemset(sg, 0, static_cast<std::size_t>(x.hi - x.lo) * sizeof(double)), "memset sig window");
+        run_chunks(im.win_chunk[static_cast<std::size_t>(k)], im.win_chunk[static_cast<std::size_t>(k) + 1], sg, ps);
+        if (compop_cfg().nan_check)
+            audit_apply(sg, x.hi - x.lo);
+        check_gpu(cudaMemcpy(sig + x.lo, sg, static_cast<std::size_t>(x.hi - x.lo) * sizeof(double), out),
+                  "copy sigma window");
+    }
+    pass_end(ps);
+}
+
+const VecWindows* GpuExecutor::vec_windows() const {
+    return impl_->vw.empty() ? nullptr : &impl_->vw;
+}
+
+// The windowed apply above one rank. Per step k: the input windows step k + 1 reads first are
+// all-gathered on the collective lane (their slots belong to windows read for the last time before
+// step k, so the lane waits for compute k − 1 only), window k runs on the default stream once its
+// own input has landed, and its σ window is reduce-scattered into the parts of Y on the lane after
+// it. The lane runs G(k + 1) and RS(k − 1) beside compute k; G(k) follows RS(k − 2) on the lane, so
+// the wait for G(k) also frees the σ buffer that window k reuses. Without NCCL the collectives
+// block at the same points. Several columns go through the staging buffer: gathered columns into
+// the wide layout of their slot, the wide σ window into columns.
+double GpuExecutor::apply_parts_device(const double* X, double* Y, int a, std::size_t ld, const Comm& comm) {
+    Impl& im = *impl_;
+    const VecWindows& w = im.vw;
+    if (w.empty())
+        throw std::logic_error("GpuExecutor: a parts apply on a plan without windows");
+    if (a < 1 || a > im.kcap)
+        throw std::logic_error("GpuExecutor: " + std::to_string(a) + " columns in one parts apply, at most "
+                               + std::to_string(im.kcap));
+    const int m = w.count();
+    const cudaStream_t lane = detail::win_lane(comm);
+    // the collectives beside the GEMMs on the windowed communicator (one window overlaps nothing)
+    const bool own = m > 1;
+    const bool timed = cprof_on();
+    const long wa = a;
+    // the events: entry, per step in / comp / rs, and with timing the brackets of the lane's
+    // gathers and reduce-scatters and of the default stream's waits
+    const std::size_t E_IN = 1, E_CO = E_IN + m, E_RS = E_CO + m, E_T = E_RS + m;
+    const std::size_t T_G0 = E_T, T_G1 = T_G0 + m, T_R0 = T_G1 + m, T_R1 = T_R0 + m, T_W0 = T_R1 + m, T_W1 = T_W0 + m,
+                      T_E0 = T_W1 + m, T_E1 = T_E0 + 1, T_N = T_E1 + 1;
+    im.ensure_events(lane ? (timed ? T_N : E_T) : 0);
+    cudaEvent_t* ev = im.wev.data();
+    const int threads = 256;
+    const auto blocks_of = [threads](long n) {
+        return static_cast<int>(std::min<long>((n + threads - 1) / threads, 65535L));
+    };
+    // the gathers of the windows step k reads first, on stream s
+    std::vector<double> g_bytes(static_cast<std::size_t>(m), 0.0), host_g(static_cast<std::size_t>(m), 0.0),
+        host_r(static_cast<std::size_t>(m), 0.0);
+    const auto gather = [&](int k, cudaStream_t s) {
+        for (int j = 0; j < m; ++j) {
+            const VecWindows::Win& y = w.win[static_cast<std::size_t>(j)];
+            if (y.first != k)
+                continue;
+            g_bytes[static_cast<std::size_t>(k)] += static_cast<double>(y.part) * wa * sizeof(double);
+            const double t0 = !lane && timed ? cprof_now() : 0.0;
+            std::optional<CommLabel> label; // a blocking collective books itself
+            if (!lane)
+                label.emplace("mv/krylov-gather");
+            if (a == 1) {
+                detail::win_allgather(X + y.off,
+                                      ld,
+                                      im.d_psi + y.pos,
+                                      0,
+                                      static_cast<std::size_t>(y.part),
+                                      1,
+                                      comm,
+                                      s,
+                                      own);
+            }
+            else {
+                const long slot = w.slot(j);
+                detail::win_allgather(X + y.off,
+                                      ld,
+                                      im.d_stage,
+                                      static_cast<std::size_t>(slot),
+                                      static_cast<std::size_t>(y.part),
+                                      a,
+                                      comm,
+                                      s,
+                                      own);
+                if (y.b_hi > y.b_lo)
+                    win_wide_kernel<<<blocks_of(wa * (y.hi - y.lo)), threads, 0, s>>>(im.d_stage,
+                                                                                      im.d_psi + wa * y.pos,
+                                                                                      im.d_blk_off + y.b_lo,
+                                                                                      im.d_blk_cols + y.b_lo,
+                                                                                      y.b_hi - y.b_lo,
+                                                                                      y.lo,
+                                                                                      wa,
+                                                                                      slot,
+                                                                                      1);
+                check_gpu(cudaGetLastError(), "window to wide");
+            }
+            if (!lane && timed)
+                host_g[static_cast<std::size_t>(k)] += cprof_now() - t0;
+        }
+    };
+    // the reduce-scatter of window k's σ buffer sg into the parts of Y, on stream s
+    const auto reduce = [&](int k, const double* sg, cudaStream_t s) {
+        const VecWindows::Win& y = w.win[static_cast<std::size_t>(k)];
+        const long slot = w.slot(k);
+        const double t0 = !lane && timed ? cprof_now() : 0.0;
+        std::optional<CommLabel> label;
+        if (!lane)
+            label.emplace("mv/sigma-reduce");
+        if (a == 1) {
+            detail::win_reduce_scatter(sg, 0, Y + y.off, ld, static_cast<std::size_t>(y.part), 1, comm, s, own);
+        }
+        else {
+            check_gpu(cudaMemsetAsync(im.d_stage, 0, static_cast<std::size_t>(wa * slot) * sizeof(double), s),
+                      "zero stage");
+            if (y.b_hi > y.b_lo)
+                win_wide_kernel<<<blocks_of(wa * (y.hi - y.lo)), threads, 0, s>>>(im.d_stage,
+                                                                                  const_cast<double*>(sg),
+                                                                                  im.d_blk_off + y.b_lo,
+                                                                                  im.d_blk_cols + y.b_lo,
+                                                                                  y.b_hi - y.b_lo,
+                                                                                  y.lo,
+                                                                                  wa,
+                                                                                  slot,
+                                                                                  0);
+            check_gpu(cudaGetLastError(), "wide to window");
+            detail::win_reduce_scatter(im.d_stage,
+                                       static_cast<std::size_t>(slot),
+                                       Y + y.off,
+                                       ld,
+                                       static_cast<std::size_t>(y.part),
+                                       a,
+                                       comm,
+                                       s,
+                                       own);
+        }
+        if (!lane && timed)
+            host_r[static_cast<std::size_t>(k)] += cprof_now() - t0;
+    };
+    Pass ps;
+    pass_begin(a, ps);
+    // the σ window of window k
+    const auto sig_of = [&](int k) { return im.d_sig + wa * w.win[static_cast<std::size_t>(k)].spos; };
+    // The decoupled pipeline: every input gathered at the start, a reduce-scatter behind each
+    // window's compute, one wait for them at the end. The lean one: the gathers of step k + 1
+    // beside compute k, compute k after its input (and with it the reduction two steps back).
+    const bool lean = w.lean;
+    if (lane) {
+        check_gpu(cudaEventRecord(ev[0], 0), "window entry");
+        check_gpu(cudaStreamWaitEvent(lane, ev[0], 0), "lane after entry");
+        for (int k = 0; k < (lean ? 1 : m); ++k) {
+            const std::size_t K = static_cast<std::size_t>(k);
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_G0 + K], lane), "time gather");
+            gather(k, lane);
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_G1 + K], lane), "time gather");
+            check_gpu(cudaEventRecord(ev[E_IN + K], lane), "window input");
+        }
+    }
+    else {
+        gather(0, nullptr);
+    }
+    for (int k = 0; k < m; ++k) {
+        const std::size_t K = static_cast<std::size_t>(k);
+        if (lane && lean && k + 1 < m) { // the next step's input, beside this step's compute
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_G0 + K + 1], lane), "time gather");
+            gather(k + 1, lane);
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_G1 + K + 1], lane), "time gather");
+            check_gpu(cudaEventRecord(ev[E_IN + K + 1], lane), "window input");
+        }
+        if (lane) {
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_W0 + K], 0), "time wait");
+            check_gpu(cudaStreamWaitEvent(0, ev[E_IN + K], 0), "wait window input");
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_W1 + K], 0), "time wait");
+        }
+        double* sg = sig_of(k);
+        check_gpu(cudaMemsetAsync(sg, 0, static_cast<std::size_t>(wa * w.slot(k)) * sizeof(double), 0),
+                  "memset sig window");
+        run_chunks(im.win_chunk[K], im.win_chunk[K + 1], sg, ps);
+        if (compop_cfg().nan_check)
+            audit_apply(sg, wa * w.slot(k));
+        if (lane) {
+            check_gpu(cudaEventRecord(ev[E_CO + K], 0), "window computed");
+            check_gpu(cudaStreamWaitEvent(lane, ev[E_CO + K], 0), "lane after compute");
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_R0 + K], lane), "time reduce");
+            reduce(k, sg, lane);
+            if (timed)
+                check_gpu(cudaEventRecord(ev[T_R1 + K], lane), "time reduce");
+            check_gpu(cudaEventRecord(ev[E_RS + K], lane), "window reduced");
+        }
+        else {
+            reduce(k, sg, nullptr);
+            if (k + 1 < m)
+                gather(k + 1, nullptr);
+        }
+    }
+    if (lane) {
+        if (timed)
+            check_gpu(cudaEventRecord(ev[T_E0], 0), "time tail");
+        check_gpu(cudaStreamWaitEvent(0, ev[E_RS + static_cast<std::size_t>(m) - 1], 0), "wait last reduce");
+        if (timed)
+            check_gpu(cudaEventRecord(ev[T_E1], 0), "time tail");
+    }
+    pass_end(ps);
+    if (!timed)
+        return 0.0;
+    // The ledger: per step the gathers' bytes, the seconds the default stream waited for them and
+    // their span on the lane; per window the reduce-scatter's. A wait of the default stream is
+    // charged to the lane work it overlapped (lean: the reduce-scatter two steps back precedes the
+    // gather on the lane; the final wait: the reduce-scatters still running).
+    std::vector<double> blk_g(static_cast<std::size_t>(m), 0.0), blk_r(static_cast<std::size_t>(m), 0.0),
+        win_g(static_cast<std::size_t>(m), 0.0), win_r(static_cast<std::size_t>(m), 0.0);
+    if (lane) {
+        check_gpu(cudaEventSynchronize(ev[T_E1]), "window timing");
+        const auto at = [&](std::size_t e) {
+            float ms = 0.0f;
+            check_gpu(cudaEventElapsedTime(&ms, ev[0], ev[e]), "window timing");
+            return ms * 1e-3;
+        };
+        const auto overlap = [](double a0, double a1, double b0, double b1) {
+            return std::max(0.0, std::min(a1, b1) - std::max(a0, b0));
+        };
+        for (int k = 0; k < m; ++k) {
+            const std::size_t K = static_cast<std::size_t>(k);
+            win_g[K] = at(T_G1 + K) - at(T_G0 + K);
+            win_r[K] = at(T_R1 + K) - at(T_R0 + K);
+        }
+        for (int k = 0; k < m; ++k) {
+            const std::size_t K = static_cast<std::size_t>(k);
+            const double w0 = at(T_W0 + K), w1 = at(T_W1 + K);
+            double rs = 0.0;
+            if (lean && k >= 2)
+                rs = overlap(w0, w1, at(T_R0 + K - 2), at(T_R1 + K - 2));
+            const double rest = std::max(0.0, (w1 - w0) - rs);
+            if (!lean || g_bytes[K] > 0.0 || k < 2)
+                blk_g[K] += rest;
+            else
+                rs += rest; // no gather at this step: the lane was finishing RS(k − 2)
+            if (lean && k >= 2)
+                blk_r[K - 2] += rs;
+        }
+        const double e0 = at(T_E0), e1 = at(T_E1);
+        double tail = e1 - e0;
+        for (int k = 0; k < m && tail > 0.0; ++k) {
+            const std::size_t K = static_cast<std::size_t>(k);
+            const double o = std::min(tail, overlap(e0, e1, at(T_R0 + K), at(T_R1 + K)));
+            blk_r[K] += o;
+            tail -= o;
+        }
+        blk_r[static_cast<std::size_t>(m) - 1] += std::max(0.0, tail);
+    }
+    else {
+        blk_g = host_g;
+        blk_r = host_r;
+        win_g = host_g;
+        win_r = host_r;
+    }
+    double wait_g = 0.0, wait_r = 0.0;
+    for (int k = 0; k < m; ++k) {
+        const std::size_t K = static_cast<std::size_t>(k);
+        if (lane && g_bytes[K] > 0.0)
+            comm_record_at("mv/krylov-gather", static_cast<std::size_t>(g_bytes[K]), blk_g[K], win_g[K], 0.0);
+        if (lane)
+            comm_record_at("mv/sigma-reduce",
+                           static_cast<std::size_t>(w.win[K].part) * static_cast<std::size_t>(a) * sizeof(double),
+                           blk_r[K],
+                           win_r[K],
+                           0.0);
+        wait_g += blk_g[K];
+        wait_r += blk_r[K];
+    }
+    cprof_add("mv/krylov-gather", wait_g);
+    cprof_add("mv/sigma-reduce", wait_r);
+    return wait_g + wait_r;
+}
+
+long GpuExecutor::size() const {
     return impl_->total_psi;
 }
 
@@ -2239,6 +2688,10 @@ void GpuExecutor::apply_host(const double* psi, double* sig) {
     Impl& im = *impl_;
     if (im.total_sig == 0)
         return;
+    if (!im.vw.empty()) {
+        apply_windows(psi, sig, true);
+        return;
+    }
     const bool prof = bsprof_on();
     double tp = prof ? bsprof_now() : 0.0;
     check_gpu(cudaMemcpy(im.d_psi, psi, im.total_psi * sizeof(double), cudaMemcpyHostToDevice), "H2D psi");
@@ -2261,6 +2714,10 @@ void GpuExecutor::apply_device(const double* d_psi, double* d_sig) {
     Impl& im = *impl_;
     if (im.total_sig == 0)
         return;
+    if (!im.vw.empty()) {
+        apply_windows(d_psi, d_sig, false);
+        return;
+    }
     check_gpu(cudaMemcpy(im.d_psi, d_psi, im.total_psi * sizeof(double), cudaMemcpyDeviceToDevice), "D2D psi");
     pipeline();
     if (compop_cfg().nan_check)
@@ -2280,6 +2737,10 @@ void GpuExecutor::apply_block_device(const double* X, double* Y, const BlockLayo
     }
     if (l.a <= 0 || im.total_sig == 0)
         return;
+    if (!im.vw.empty()) { // whole vectors of a windowed plan: one column at a time
+        LinearOperator::apply_block_device(X, Y, l);
+        return;
+    }
     if (l.a > im.kcap)
         throw std::logic_error("GpuExecutor: " + std::to_string(l.a) + " columns in one apply, at most "
                                + std::to_string(im.kcap));
@@ -2288,8 +2749,8 @@ void GpuExecutor::apply_block_device(const double* X, double* Y, const BlockLayo
     const int blocks = static_cast<int>(std::min<long>((total + threads - 1) / threads, 65535L));
     wide_copy_kernel<<<blocks, threads>>>(const_cast<double*>(X),
                                           im.d_psi,
-                                          im.d_blk,
-                                          im.d_blk + im.n_blk + 1,
+                                          im.d_blk_off,
+                                          im.d_blk_cols,
                                           im.n_blk,
                                           l.a,
                                           static_cast<long>(l.slice),
@@ -2300,8 +2761,8 @@ void GpuExecutor::apply_block_device(const double* X, double* Y, const BlockLayo
         audit_apply();
     wide_copy_kernel<<<blocks, threads>>>(Y,
                                           im.d_sig,
-                                          im.d_blk,
-                                          im.d_blk + im.n_blk + 1,
+                                          im.d_blk_off,
+                                          im.d_blk_cols,
                                           im.n_blk,
                                           l.a,
                                           static_cast<long>(l.slice),
@@ -2317,6 +2778,10 @@ void GpuExecutor::apply_block_host(const double* X, double* Y, const BlockLayout
     }
     if (l.a <= 0 || im.total_sig == 0)
         return;
+    if (!im.vw.empty()) { // whole vectors of a windowed plan: one column at a time
+        LinearOperator::apply_block_host(X, Y, l);
+        return;
+    }
     if (l.a > im.kcap)
         throw std::logic_error("GpuExecutor: " + std::to_string(l.a) + " columns in one apply, at most "
                                + std::to_string(im.kcap));
@@ -2324,10 +2789,10 @@ void GpuExecutor::apply_block_host(const double* X, double* Y, const BlockLayout
     L.total = im.h_blk_off.back();
     L.blk.resize(im.h_blk_cols.size());
     for (std::size_t b = 0; b < L.blk.size(); ++b) {
-        const int len = im.h_blk_off[b + 1] - im.h_blk_off[b];
+        const long len = im.h_blk_off[b + 1] - im.h_blk_off[b];
         L.blk[b].off = im.h_blk_off[b];
         L.blk[b].cols = im.h_blk_cols[b];
-        L.blk[b].rows = im.h_blk_cols[b] > 0 ? len / im.h_blk_cols[b] : 0;
+        L.blk[b].rows = im.h_blk_cols[b] > 0 ? static_cast<int>(len / im.h_blk_cols[b]) : 0;
     }
     const std::size_t na = static_cast<std::size_t>(l.a);
     std::vector<double> wide(na * static_cast<std::size_t>(std::max(im.total_psi, im.total_sig)));
@@ -2396,13 +2861,14 @@ void GpuExecutor::report_nonfinite_ops(const std::vector<int>& bad, const char* 
 
 // After an apply (nan_check): σ finite → nothing. Otherwise locate the first evidence: Ψ, the
 // operands, the stage buffers of the last chunk (with the GEMM that wrote the first bad value).
-void GpuExecutor::audit_apply() {
+void GpuExecutor::audit_apply(const double* sig, long sig_n) {
     Impl& im = *impl_;
     ++im.aud_bond_applies;
     check_gpu(cudaDeviceSynchronize(), "nan audit drain");
-    if (!nonfinite_slots({im.d_sig}, {im.total_sig})[0])
+    if (!nonfinite_slots({sig ? sig : im.d_sig}, {sig ? sig_n : im.sig_len})[0])
         return;
-    const bool psi_bad = nonfinite_slots({im.d_psi}, {im.total_psi})[0] != 0;
+    // a windowed plan's input slots hold windows not gathered yet
+    const bool psi_bad = !sig && nonfinite_slots({im.d_psi}, {im.psi_len})[0] != 0;
     const std::vector<int> bad_op = nonfinite_slots(im.aud_dev, im.aud_len);
     long n_op = 0;
     for (int b : bad_op)

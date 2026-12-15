@@ -42,6 +42,10 @@ bool mem_park_fits(std::size_t bytes) {
     return compop_park_fits(bytes);
 }
 
+std::size_t mem_host_share() {
+    return mem_capacity().host;
+}
+
 std::size_t mem_host_room_free() {
     const std::size_t host = mem_capacity().host;
     if (host == 0)

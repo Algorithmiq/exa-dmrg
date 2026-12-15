@@ -203,7 +203,7 @@ void gemm_dump_write(const std::string& path,
                         e.b_psi ? 1 : 0});
     }
     for (const ReduceRun& r : s.red)
-        d.redrun.push_back({r.s_off, r.len, r.lo, r.hi, 0});
+        d.redrun.push_back({r.s_off, r.len, r.lo, r.hi});
     d.red.reserve(s.red_order.size());
     for (int i : s.red_order) {
         const MatvecPlan::Red& e = p.red[static_cast<std::size_t>(i)];
@@ -294,6 +294,17 @@ GemmDump gemm_dump_read(const std::string& path) {
                 get(d.g1);
             else if (tag == "g2")
                 get(d.g2);
+            else if (tag == "redrun" && head && d.head.version < 3) {
+                // the same record size with a 32-bit length and a pad
+                struct Old {
+                    std::int64_t s_off;
+                    std::int32_t len, lo, hi, pad;
+                };
+                std::vector<Old> old;
+                get(old);
+                for (const Old& r : old)
+                    d.redrun.push_back({r.s_off, r.len, r.lo, r.hi});
+            }
             else if (tag == "redrun")
                 get(d.redrun);
             else if (tag == "red")

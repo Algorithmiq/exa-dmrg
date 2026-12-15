@@ -126,6 +126,7 @@ struct ProfSnap {
     double g_reh = 0;                // grow: cre/des region rebuilt after the solve released it
     double b_hyd = 0;                // per-bond solve-window cre/des hydration (device region)
     double cd_stream = 0;            // the streamed cre/des region's slices (inside the matvec setup)
+    double cd_in = 0;                // GB the stream brought to this rank over the wire
     double g_unpark = 0;             // grow: the parked stash back on the device
     double g_spill = 0;              // grow: the A/B moved out to the spill
     double g_submit = 0;             // grow: the wait for the spill writer
@@ -165,6 +166,9 @@ struct ProfSnap {
     // The P/Q forming's output shells (with the download of the Q diagonals).
     double fq_shells = 0;
     double fq_ctx = 0, fq_trim = 0; // the P/Q forming's source upload and scratch release
+    // The balance of the P/Q forming by columns: GB under the step chain, of the heaviest column, of
+    // the mean column; steps, column slabs, row exchanges (col_balance).
+    double fq_bal[6] = {0, 0, 0, 0, 0, 0};
     // The GEMMs of the column paths (P/Q 0, comp-S 1): device seconds, Gflop, G(m·n), calls.
     double col_gemm[2][4] = {{0, 0, 0, 0}, {0, 0, 0, 0}};
     // The fill of the completed forming regions (profiling ≥ 2), per family P, Q, S, in GB: the
@@ -196,8 +200,12 @@ struct ProfSnap {
     // the grow outside the projection: the forecast, the source's release, taking the projected
     // operators, registering and distributing the stores, closing the windows
     double g_fcast = 0, g_free = 0, g_take = 0, g_fin = 0, g_loc = 0;
+    // gpu_proj: the grown S from the matvec's S' (the projection pass, its recipe, the parts sent to
+    // the key owners) and the grow_s_mv = 2 check
+    double g_smv = 0, g_smvrec = 0, g_sparts = 0, g_scheck = 0;
     double gff[7] = {0, 0, 0, 0, 0, 0, 0}; // grow projection GEMM flops by family (grow_family_flops)
     double mv_guess = 0, mv_vec = 0;       // the solve's guess canonicalization / Davidson vector transfers
+    double psi_guess = 0, psi_regroup = 0; // a distributed Ψ: the guess into row slices / the roots into parts
 };
 
 // Fill `s` from the timers + the global counters. ooc_save_wait/ooc_load_wait are the values to

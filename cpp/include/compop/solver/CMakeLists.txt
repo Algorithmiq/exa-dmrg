@@ -7,5 +7,7 @@ target_sources(
         bond_solve.hpp
         davidson.hpp
         linear_operator.hpp
+        psi_dist.hpp
+        vec_parts.hpp
         vector_space.hpp
 )

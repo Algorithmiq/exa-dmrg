@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <functional>
 #include <limits>
 #include <string>
 #include <vector>
@@ -28,8 +29,20 @@
 
 namespace compop {
 
+class DiagonalPlan;
 class Matvec;
 class RunMemory;
+struct PsiLayout;
+
+// The distributed two-site vector of a solve (solver/psi_dist.hpp): the guesses come as a part or as
+// a whole state and enter the Davidson as this rank's row slices, the guess jitter added there; the
+// roots come out as parts, each block on the rank `owner` names for its q-group label and dot pair.
+struct PsiParts {
+    std::function<int(const SZ& q, int cc)> owner;
+    double jitter_lam = 0.0;         // noise_jitter's amplitude (0: none)
+    std::vector<double> jitter_norm; // per root, the guess norm the jitter scales with
+    int bond = 0, seed = 0;          // the jitter's stream
+};
 
 // The options of one bond solve.
 struct BondSolveOptions {
@@ -48,6 +61,11 @@ struct BondSolveOptions {
     // through it (whole cre/des region, the Davidson's subspace, the grow's re-hydration), and the
     // plan is kept there for the grow (nullptr: the solve votes).
     RunMemory* mem = nullptr;
+    // The two-site vector stays distributed (null: the roots are whole on every rank).
+    const PsiParts* parts = nullptr;
+    // The diagonal as a plan over the packed layout instead of `diag` (which is then empty): a
+    // windowed device solve takes it window by window, the other paths whole.
+    const DiagonalPlan* diag_plan = nullptr;
 };
 
 // What a bond solve returns: the lowest root's energy, which Davidson solved the bond and its iterations.
@@ -97,5 +115,11 @@ BondSolveResult bond_solve(Matvec& mv,
 // annihilated (only roundoff debris survived) is zeroed, so the Davidson seeds itself; a
 // transported guess has norm ≈ 1. Returns the norm after the match.
 double match_guess(DotBlockVec& psi, const DotBlockVec& ref);
+// The blocks of psi that ref holds with the same shape, the others dropped (no zero blocks are
+// added: a part of a distributed guess).
+void match_part(DotBlockVec& psi, const DotBlockVec& ref);
+// The same two against the blocks of a packed layout (its canonical order per dot pair).
+double match_guess(DotBlockVec& psi, const PsiLayout& ref);
+void match_part(DotBlockVec& psi, const PsiLayout& ref);
 
 } // namespace compop

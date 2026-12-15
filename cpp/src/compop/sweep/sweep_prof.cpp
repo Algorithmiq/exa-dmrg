@@ -168,6 +168,11 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.fq_shells = cprof_get("formPQ/shells");
     s.fq_ctx = cprof_get("formPQ/ctx");
     s.fq_trim = cprof_get("formPQ/trim");
+    {
+        const char *bal[6] = {"chain", "max", "mean", "steps", "slabs", "rounds"};
+        for (int i = 0; i < 6; ++i)
+            s.fq_bal[i] = cprof_get((std::string("formPQ/bal-") + bal[i]).c_str());
+    }
     for (int f = 0; f < 2; ++f) {
         const std::string pre = f == 0 ? "formPQ/" : "compSg/";
         s.col_gemm[f][0] = cprof_get((pre + "col-gemm").c_str());
@@ -243,9 +248,15 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.g_take = cprof_get("grow/take");
     s.g_fin = cprof_get("grow/finish");
     s.g_loc = cprof_get("grow/localize");
+    s.g_smv = cprof_get("grow/s_mv");
+    s.g_smvrec = cprof_get("grow/s_mv/recipe");
+    s.g_sparts = cprof_get("grow/s_parts");
+    s.g_scheck = cprof_get("grow/s_check");
     grow_family_flops(s.gff);
     s.mv_guess = cprof_get("mv/guess");
     s.mv_vec = cprof_get("mv/vectors");
+    s.psi_guess = cprof_get("psi/guess");
+    s.psi_regroup = cprof_get("psi/regroup");
     s.g_recipe = cprof_get("grow/recipe");
     s.g_fexec = cprof_get("grow/fap_exec");
     s.g_fmerge = cprof_get("grow/fap_merge");
@@ -255,6 +266,7 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.g_reh = cprof_get("grow/cd-rehydrate");
     s.b_hyd = cprof_get("bond/hydrate_cd");
     s.cd_stream = cprof_get("cd/stream");
+    s.cd_in = cprof_get("cd/in-GB");
     s.cd_lay = cprof_get("cd/layout (host)");
     s.cd_alloc = cprof_get("cd/alloc (zero)");
     s.cd_fill = cprof_get("cd/fill (owner H2D)");
@@ -918,8 +930,11 @@ void prof_emit_summary(const RunContext &ctx,
         // A streamed region is filled slice by slice while the matvec setup reads it (part of the
         // matvec row below).
         const double bs = dl(a.cd_stream, b.cd_stream);
-        if (bs > 0.05)
-            row(0, "cre/des stream (in matvec)", "[IO]", bs, "");
+        if (bs > 0.05) {
+            char x[64];
+            std::snprintf(x, sizeof x, "%.1f GB in", dl(a.cd_in, b.cd_in));
+            row(0, "cre/des stream (in matvec)", "[IO]", bs, x);
+        }
     }
     row(0, "build", "[CPU]", d_build, "");
     // formPQ (on-demand block-P/Q forming): the wastack executor's device
@@ -968,6 +983,27 @@ void prof_emit_summary(const RunContext &ctx,
     kid(6, "pack", "[GPU·CPU]", dl(a.fq_pack, b.fq_pack));
     col_gemm_row(0);
     kid(4, "row gather", "[GPU·IO]", dl(a.fq_rowg, b.fq_rowg));
+    {
+        // the column completions' volume under the step chain, by the heaviest column alone and by
+        // the mean column: the first over the second is what the chain of steps costs, the second
+        // over the third what the columns' cut costs
+        const double chain = dl(a.fq_bal[0], b.fq_bal[0]), top = dl(a.fq_bal[1], b.fq_bal[1]),
+                     mean = dl(a.fq_bal[2], b.fq_bal[2]);
+        if (mean > 0.0)
+            std::fprintf(
+                stderr,
+                "      [colbal] column completions: under the step chain %.1f GB (%.2f× the heaviest column) · "
+                "heaviest column %.1f GB (%.2f× the mean) · mean %.1f GB · %.0f steps · %.0f column slabs · "
+                "%.0f row exchanges\n",
+                chain,
+                top > 0 ? chain / top : 0.0,
+                top,
+                top / mean,
+                mean,
+                dl(a.fq_bal[3], b.fq_bal[3]),
+                dl(a.fq_bal[4], b.fq_bal[4]),
+                dl(a.fq_bal[5], b.fq_bal[5]));
+    }
     kid(4, "alloc", "[GPU]", dl(a.fq_alloc, b.fq_alloc));
     kid(4, "shells (+ Q diagonals)", "[CPU·IO]", dl(a.fq_shells, b.fq_shells));
     kid(4, "sources (upload)", "[CPU·IO]", dl(a.fq_ctx, b.fq_ctx));
@@ -1210,6 +1246,8 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "guess (match, jitter)", "[CPU]", mv_guess);
     kid(4, "vectors (alloc, H2D, D2H)", "[CPU·IO]", mv_vec);
     kid(4, "pack+unpack", "[CPU]", h_pack);
+    kid(6, "guess parts to row slices (MPI)", "[IO]", dl(a.psi_guess, b.psi_guess));
+    kid(6, "row slices to parts (MPI)", "[IO]", dl(a.psi_regroup, b.psi_regroup));
     kid(4, "krylov", "[CPU]", h_kry);
     kid(4, "planEnum", "[CPU]", h_plan);
     kid(4, "ctorAlloc(upload)", "[CPU·IO]", h_alloc);
@@ -1294,13 +1332,21 @@ void prof_emit_summary(const RunContext &ctx,
         kid(4, "S/H layout", "[CPU]", shs);
         kid(4, "plan list (stubs)", "[CPU]", flt);
         kid(4, "A/B stash alloc", "[GPU]", aba);
+        // the grown S from the matvec's S': the whole pass (its executor time is in the rows above),
+        // its recipe and the parts sent to the key owners
+        const double smv = dl(a.g_smv, b.g_smv), smvrec = dl(a.g_smvrec, b.g_smvrec),
+                     sparts = dl(a.g_sparts, b.g_sparts);
+        kid(4, "S from S' (pass)", "[GPU·CPU·IO]", smv);
+        kid(6, "recipe", "[CPU]", smvrec);
+        kid(6, "parts to owners", "[IO]", sparts);
         kid(4,
             "(other)",
             "[CPU]",
             g_proj - dl(a.g_recipe, b.g_recipe) - dl(a.g_fexec, b.g_fexec) - dl(a.g_fmerge, b.g_fmerge)
-                - dl(a.g_fctx, b.g_fctx) - dl(a.g_funpack, b.g_funpack) - p1 - shr - shu - abst - rmv - shs - flt
-                - aba);
+                - dl(a.g_fctx, b.g_fctx) - dl(a.g_funpack, b.g_funpack) - p1 - shr - shu - abst - rmv - shs - flt - aba
+                - smvrec - sparts);
     }
+    kid(2, "S check (grow_s_mv=2)", "[GPU·CPU·IO]", dl(a.g_scheck, b.g_scheck));
     kid(2, "gpu_formQ (comp Q)", "[GPU·CPU·IO]", g_fq);
     kid(2, "gpu_formP (comp P)", "[GPU·CPU·IO]", g_fp);
     kid(2, "construct (cpu path)", "[CPU]", g_con);

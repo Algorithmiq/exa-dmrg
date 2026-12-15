@@ -20,6 +20,9 @@
 
 namespace compop {
 
+struct Comm;
+struct VecWindows;
+
 // The storage of a columns of length n: each column is cut into slices of `slice` entries and the
 // slices are stored slice-major, entry j of column i at (j / slice) · a · slice + i · slice +
 // j % slice. A slice of at least n entries puts the columns back to back, column i at i · slice;
@@ -33,7 +36,7 @@ struct BlockLayout {
         return (j / slice) * na * slice + ni * slice + j % slice;
     }
     // The doubles a block of this layout spans for vectors of length n.
-    std::size_t span(int n) const {
+    std::size_t span(long n) const {
         const std::size_t nn = static_cast<std::size_t>(n);
         return ((nn + slice - 1) / slice) * static_cast<std::size_t>(a) * slice;
     }
@@ -48,7 +51,7 @@ class LinearOperator {
 public:
     virtual ~LinearOperator() = default;
     // The packed vector length.
-    virtual int size() const = 0;
+    virtual long size() const = 0;
     // y = A·x on host vectors.
     virtual void apply_host(const double* x, double* y) = 0;
     // Device vectors; an operator without a device form throws.
@@ -79,6 +82,17 @@ public:
             throw std::logic_error("the operator has no device block form for sliced columns");
         for (int i = 0; i < l.a; ++i)
             apply_device(X + static_cast<std::size_t>(i) * l.slice, Y + static_cast<std::size_t>(i) * l.slice);
+    }
+
+    // The windowed form above one rank: the windows the vectors are distributed in (each rank
+    // holding its part of every window, VecWindows), nullptr without one.
+    virtual const VecWindows* vec_windows() const { return nullptr; }
+    // Y = A·X over a columns held as this rank's parts of the windows, column i at X + i · ld and
+    // Y + i · ld: the operator gathers the input windows it reads from the ranks' parts and
+    // completes each output window into the parts of Y. Collective over comm. Returns the seconds
+    // the apply waited for its collectives.
+    virtual double apply_parts_device(const double*, double*, int, std::size_t, const Comm&) {
+        throw std::logic_error("the operator has no windowed form");
     }
 };
 

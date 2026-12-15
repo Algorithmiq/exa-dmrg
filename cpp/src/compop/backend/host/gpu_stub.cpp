@@ -200,6 +200,17 @@ void gpu_span_close(int) {}
 double gpu_span_seconds() {
     return 0.0;
 }
+void gpu_copy_row_slices(double*, const std::vector<RowCopy>&) {
+    throw std::runtime_error("gpu_copy_row_slices: built without the GPU backend");
+}
+void gpu_gather_weights(const double*,
+                        const std::vector<long>&,
+                        const std::vector<long>&,
+                        const std::vector<std::array<long, 3>>&,
+                        double*,
+                        long*) {
+    throw std::runtime_error("gpu_gather_weights: built without the GPU backend");
+}
 void gpu_stack_gemm(int, int, int, double, const double*, long, const double*, double*, long, double, int) {
     throw std::runtime_error("gpu_stack_gemm: built without the GPU backend");
 }
@@ -354,7 +365,7 @@ std::size_t GpuExecutor::op_doubles(const MatvecPlan&, const GpuBondCtx*) {
 std::size_t GpuExecutor::form_cache_doubles(const MatvecPlan&) {
     return 0;
 }
-int GpuExecutor::size() const {
+long GpuExecutor::size() const {
     return 0;
 }
 void GpuExecutor::apply_host(const double*, double*) {
@@ -372,11 +383,23 @@ void GpuExecutor::apply_block_host(const double*, double*, const BlockLayout&) {
 void GpuExecutor::apply_block_device(const double*, double*, const BlockLayout&) {
     throw std::runtime_error("GpuExecutor: built without the GPU backend");
 }
-void GpuExecutor::stream_slice(const double*, std::size_t, std::size_t) {}
+const VecWindows* GpuExecutor::vec_windows() const {
+    return nullptr;
+}
+double GpuExecutor::apply_parts_device(const double*, double*, int, std::size_t, const Comm&) {
+    throw std::runtime_error("GpuExecutor: built without the GPU backend");
+}
+std::vector<std::size_t> GpuExecutor::stream_reads(bool) const {
+    return {};
+}
+void GpuExecutor::stream_slice(const CdSlice&) {}
 std::size_t gpu_bs_formed_peak_bytes() {
     return 0;
 }
-std::unique_ptr<VectorSpace> make_device_space(int, const Distribution&) {
+std::unique_ptr<VectorSpace> make_device_space(long, const Distribution&) {
+    throw std::runtime_error("make_device_space: built without the GPU backend");
+}
+std::unique_ptr<VectorSpace> make_device_space(long, const Distribution&, const VecWindows&) {
     throw std::runtime_error("make_device_space: built without the GPU backend");
 }
 

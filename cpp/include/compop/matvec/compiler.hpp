@@ -31,6 +31,7 @@
 namespace compop {
 
 class ChainExpander;
+struct VecWindows;
 struct FormEntry;
 struct PlanBudget;
 struct Config;
@@ -52,6 +53,10 @@ struct UnitChains {
 // Drops the stage-1 entries whose U slot no stage-2 entry or reduction reads (the left operator has
 // no block in that sector) and the operands only they read. The U offsets stay.
 void prune_chains(UnitChains& tp);
+// Keeps the chains of a unit that write σ inside [lo, hi): the reductions there, the stage-2 entries
+// whose V slots they read (the V slots laid out afresh) and the stage-1 entries those read
+// (prune_chains). False when every reduction lies inside.
+bool window_chains(UnitChains& tp, long lo, long hi);
 // Per chain (a U slot with one stage-1 writer, read by stage-2 entries only), the contraction order
 // with fewer FLOPs: U = Ψ · op(O^R) then V = op(O^L) · U, or U'_c = op(O^L_c) · Ψ per reader c then
 // V_c = U'_c · op(O^R) (G1::op_left, G2::op_right). The U slots are laid out afresh in stage-1 order.
@@ -110,8 +115,14 @@ class PlanCompiler {
 public:
     PlanCompiler(const CompilePolicy& policy, const CompileOperands& operands, const FormingSet& forming);
     // The plan of the expander's units under the budget: the units' chains in unit order, a chunk
-    // closing where the next unit would pass the U/V budget or the rolling window budget.
-    MatvecPlan compile(const ChainExpander& units, const PlanBudget& budget, CompileStats* stats = nullptr) const;
+    // closing where the next unit would pass the U/V budget or the rolling window budget. With
+    // windows, window after window: the chains of every unit that write σ inside the window, the
+    // last chunk of a window closed at its end; throws when a chain reads Ψ outside its window's
+    // input set.
+    MatvecPlan compile(const ChainExpander& units,
+                       const PlanBudget& budget,
+                       CompileStats* stats = nullptr,
+                       const VecWindows* windows = nullptr) const;
 
 private:
     CompilePolicy policy_;

@@ -104,6 +104,24 @@ struct Config {
     // COMPOP_MATVEC_GRAPH: the device matvec launches each GEMM stage of a chunk as a CUDA graph captured once per bond
     // (the same kernels, one launch instead of one host call per batched GEMM). -1/1 = on, 0 = direct calls.
     int matvec_graph = -1;
+    // COMPOP_MV_WINDOWS: above one rank (U(1), q-group order, the device Davidson) the matvec runs in
+    // output windows of whole q-groups: each window's input is all-gathered and its σ reduce-scattered
+    // beside the GEMMs of the next window, and the Davidson holds no whole-length vector (1); 2 = the same at one rank
+    // too (its collectives are copies); 0 = the whole input gathered and the whole partial σ reduce-scattered per
+    // apply.
+    int mv_windows = 1;
+    // COMPOP_MV_WINDOW_DOUBLES: with mv_windows, the most σ doubles of one output window (a longer q-group
+    // is a window of its own); 0 = an eighth of the two-site vector, at least 2^20 doubles.
+    long mv_window_doubles = 0;
+    // COMPOP_MV_WINDOW_LEAN: with mv_windows, 1 = the lean pipeline: the input windows share slots by
+    // their live steps and the σ windows alternate between two buffers, so a rank waits each window
+    // for the reduction two windows back on every rank; 0 = every window its own input slot and σ
+    // place, all inputs gathered at the start of an apply and one wait for the other ranks per apply.
+    int mv_window_lean = 0;
+    // COMPOP_MV_WINDOW_CTAS: with mv_windows and NCCL, the most CTAs (SMs) of a collective the windowed
+    // matvec runs beside its GEMMs, on a communicator of its own split from the run's; 0 = the run's
+    // communicator, its CTAs not limited.
+    int mv_window_ctas = 2;
     // --- Device memory / chunk budgets -----------------------------------------------------
     // COMPOP_GPU_MANAGED: -1 = adaptive last-resort, 0 = force plain, 1 = force managed (unified) d_op
     int gpu_managed = -1;
@@ -133,10 +151,55 @@ struct Config {
     // columns: 0 = the directed completion onto the hosts of the keys' consumers (as in 1D), 1 = by
     // columns (a reduce-scatter in every column and the row gather).
     int dist2d_comps = 0;
+    // COMPOP_PSI_QGROUP: the block order of the packed two-site vector (U(1)): 1 = q-group-major (the
+    // blocks of one sys dot-extended label contiguous, the labels in (N, 2Sz) order), 0 = the canonical
+    // order (per dot pair, then the sector pairs). The order changes the sums of the Davidson, so the
+    // energies move in the last digits.
+    int psi_qgroup = 1;
+    // COMPOP_PSI_DIST: above one rank (U(1)), the two-site vector stays distributed after the solve: the
+    // Davidson hands out this rank's row slices, a regroup sends every q-group to the rank that
+    // decimates it, the prediction sends its output blocks to the next bond's owners and every rank
+    // saves its own part of the warm start. The chain-end bonds stay whole. 0 = the whole vector on
+    // every rank after each solve.
+    int psi_dist = 1;
+    // COMPOP_PSI_SPLIT: with psi_dist, the parts are the pieces of the q-groups of one contracted dot
+    // state (c2 when the sys side is decimated, c1 for the env side), balanced by size over the ranks,
+    // and the density pieces add on the sector owners (1); 0 = whole q-groups on the ranks that
+    // decimate their sectors.
+    int psi_split = 1;
+    // COMPOP_DEC_GATHER: above one rank the decimation shares the sector owners' eigenvalues and kept
+    // eigenvectors by an all-gather of each owner's part (1) instead of a sum of zero-padded buffers
+    // over the ranks (0), half the volume.
+    int dec_gather = 1;
+    // COMPOP_CKPT_PARALLEL: above one rank the checkpoint's site files are written by all ranks, each a
+    // share of the sites, when every rank sees the save's directory (1); 0 = rank 0 writes them all.
+    int ckpt_parallel = 1;
+    // COMPOP_ISO_ASYNC: out of core, the isometry of each grown block is written to the scratch in the
+    // background (1) instead of before the bond goes on (0).
+    int iso_async = 1;
+    // COMPOP_PSI_GATHER_SHARE: a consumer that needs the whole distributed two-site vector on every
+    // rank (the perturbative noise, the measurement visit) gathers it when it takes at most this share
+    // of the host memory per rank; above, the run stops with an error naming the consumer.
+    double psi_gather_share = 0.25;
     // COMPOP_PQ_SCATTER: 1D completion of the P/Q forming: 0 = an all-reduce of every slab, 1 = a
     // reduce-scatter in equal chunks, each chunk's parts then sent to the outputs' owners (the column
     // path of the 2D grid at one column).
     int pq_scatter = 1;
+    // COMPOP_PQ_ROUND_DOUBLES: the source slices (doubles sent and received per rank, as bounded by the plan) that
+    // one row exchange of the P/Q forming by columns carries: the slices of as many consecutive slabs as fit, so the
+    // columns run their slabs between two exchanges without waiting for each other. -1 = half the forming slab budget,
+    // 0 = one slab per exchange.
+    long pq_round_doubles = -1;
+    // COMPOP_PQ_CELLS_CUT: the cut of the P/Q forming by columns under the matvec by cells. 0 = the matvec's cut (a
+    // column forms the rows it applies), 1 = by the forming volume of the rows, so that every column completes about
+    // the same volume; each completed slab's rows then go within the row to the columns that apply them.
+    int pq_cells_cut = 0;
+    // COMPOP_PQ_WEIGHTS_DEVICE: the weights of the P/Q forming by columns gathered on the device from the row's
+    // weight rows, uploaded once per forming group; 0 = built on the host and uploaded for every slab.
+    int pq_weights_device = 1;
+    // COMPOP_PQ_PACK_DEVICE: the source slices of the P/Q (and comp-S) forming by columns packed by one copy kernel
+    // when every source is on the device; 0 = through the general resident executor.
+    int pq_pack_device = 1;
     // COMPOP_S_INFLIGHT: slab completions the comp-S pipeline keeps in flight while forming the
     // next slab (2 = ping-pong). Deeper amortises rank-to-rank jitter in the forming at the cost of
     // one slab buffer per extra step. Bounded by gpu_region_max_inflight().
@@ -149,6 +212,11 @@ struct Config {
     long wastack_chunk_doubles = 0;
     // COMPOP_GROW_RES_CHUNK_DOUBLES: grow projection res-pool cap (doubles); <=0 = default (256 Mi)
     long grow_res_chunk_doubles = 0;
+    // COMPOP_GROW_S_MV: above one rank in U(1), the grow projects the complementary S of the grown block from the
+    // matvec's completed S' of that half (kept through the solve on the ranks that hold it) instead of forming and
+    // completing it again. 1 = on, 0 = off, 2 = off with a check: the run takes the old path and compares the kept S'
+    // and its projection with the grow's ([grow-s-check] lines).
+    int grow_s_mv = 1;
     // COMPOP_AB_STASH_DOUBLES: budget of the resident A/B stash, in doubles. -1 = 1 Gi doubles, or no limit but the
     // device with the A/B offload; 0 = no stash.
     long ab_stash_doubles = -1;
@@ -214,6 +282,14 @@ struct Config {
     int cd_stream = -1;
     // COMPOP_CD_STREAM_SLICE: doubles per streamed slice
     long cd_stream_slice = 256L << 20;
+    // COMPOP_CD_GATHER: the streamed cre/des region reaches each rank as the cre operators it reads: those
+    // more than a quarter of the ranks read by an all-gather, the others from their owners. 0 = every slice is the
+    // whole cre union of both blocks, completed by an all-reduce.
+    int cd_gather = 1;
+    // COMPOP_CD_WINDOWS: with cd_gather under the matvec by cells, the complementary block's cre operators that the
+    // forming reads reach each column only in the rows and columns of its cells (about 2/P_c of them), all-gathered in
+    // the column; 0 = whole on every rank.
+    int cd_windows = 1;
     // COMPOP_MEAS_AB_DEVICE: the measurement sweep reads the A/B pairs from the device window and B_ii from the grow
     // stash, and hydrates neither block on the host. -1 = auto (on), 0 = off.
     int meas_ab_device = -1;

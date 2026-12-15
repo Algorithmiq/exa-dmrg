@@ -415,7 +415,8 @@ add_test(
 # gathers on the rows and columns (host and device) equal the ones taken over every rank. The P/Q
 # and comp-S forming of the columns and the 1D P/Q reduce-scatter onto the owners equal the 1D
 # forming at roundoff (H4 lossless, N2 at M = 160) and within the band (N2 at M = 64), also with
-# small slabs and, for the comp-S, with every key split. The multi-rank runs are
+# small slabs and, for the comp-S, with every key split. The row exchanges of the forming in rounds give
+# the same run bit for bit at every round budget. The multi-rank runs are
 # compop_dist2d_mpi2 (1 x 2) and compop_dist2d_np4 (2 x 2 and 1 x 4).
 add_executable(test_compop_dist2d test_compop_dist2d.cpp)
 target_link_libraries(test_compop_dist2d PRIVATE compop)
@@ -432,6 +433,23 @@ set_tests_properties(
       "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
     LABELS
       long
+)
+
+# The grow's complementary S from the matvec's completed S' (grow_s_mv): the check of every grow and
+# the energies against the old path; at one rank bit-identical (the multi-rank gates below).
+add_executable(test_compop_grow_s test_compop_grow_s.cpp)
+target_link_libraries(test_compop_grow_s PRIVATE compop)
+add_test(
+  NAME compop_grow_s
+  COMMAND
+    test_compop_grow_s ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+    -2.166387448635 ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+)
+set_tests_properties(
+  compop_grow_s
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
 )
 
 # Measurement pass (session post-run observables): the converged sector states are exact Ŝ²
@@ -845,6 +863,48 @@ set_tests_properties(
   PROPERTIES
     ENVIRONMENT
       "OMP_NUM_THREADS=1;MKL_NUM_THREADS=1"
+)
+
+# The two-site vector at scale: 64-bit layout offsets past INT_MAX from sector tables alone, the
+# q-group order (contiguous groups, the canonical block vector back), the block collectives in
+# pieces, and runs in both orders agreeing to roundoff. compop_psi_dist_np2 / _np4 run it on 2 and 4
+# ranks.
+add_executable(test_compop_psi_dist test_compop_psi_dist.cpp)
+target_link_libraries(test_compop_psi_dist PRIVATE compop)
+# the guess jitter is private to the engine
+target_include_directories(
+  test_compop_psi_dist
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+)
+add_test(
+  NAME compop_psi_dist
+  COMMAND
+    test_compop_psi_dist ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump
+    -2.166387448635 ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+)
+set_tests_properties(
+  compop_psi_dist
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=2"
+)
+
+# The windowed matvec: the window plans, the row slices against the window parts, bond plans cut into
+# many windows against the plan without them on the device (one rank), and runs with the windows
+# against runs without (forced at one rank). compop_mv_windows_np2 / _np4 run it on 2 and 4 ranks.
+add_executable(test_compop_mv_windows test_compop_mv_windows.cpp)
+target_link_libraries(test_compop_mv_windows PRIVATE compop)
+add_test(
+  NAME compop_mv_windows
+  COMMAND
+    test_compop_mv_windows ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+)
+set_tests_properties(
+  compop_mv_windows
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=2"
 )
 
 # The executors apply a = 1..10 columns in one pass as the column loop does (1e-13 relative, a = 1
@@ -1370,12 +1430,33 @@ set_tests_properties(
     ENVIRONMENT
       "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}"
 )
+# The streamed cre/des region delivered by what each rank reads against the all-reduce of the whole
+# region: 1D and the matvec by cells, the default slices and one block a slice. At two ranks every
+# operator the other rank reads is wide; at four the ones a single other rank reads go to it alone.
+add_executable(test_compop_cd_gather test_compop_cd_gather.cpp)
+target_link_libraries(test_compop_cd_gather PRIVATE compop)
+foreach(np 2 4)
+  add_test(
+    NAME compop_cd_gather_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 900 --
+      $<TARGET_FILE:test_compop_cd_gather>
+      ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_cd_gather_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "COMPOP_GPU=1;${COMPOP_MPI_ENV}"
+  )
+endforeach()
 # The 2D grid over 2 ranks (one row of two columns) and over 4 (two rows of two columns, the row
 # and column communicators split from the run's): see compop_dist2d.
 add_test(
   NAME compop_dist2d_mpi2
   COMMAND
-    ${COMPOP_MPI_GATE} --np 2 --timeout 900 -- $<TARGET_FILE:test_compop_dist2d>
+    ${COMPOP_MPI_GATE} --np 2 --timeout 1800 -- $<TARGET_FILE:test_compop_dist2d>
     ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
     ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
 )
@@ -1388,7 +1469,7 @@ set_tests_properties(
 add_test(
   NAME compop_dist2d_np4
   COMMAND
-    ${COMPOP_MPI_GATE} --np 4 --timeout 900 -- $<TARGET_FILE:test_compop_dist2d>
+    ${COMPOP_MPI_GATE} --np 4 --timeout 1800 -- $<TARGET_FILE:test_compop_dist2d>
     ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
     ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
 )
@@ -1398,6 +1479,39 @@ set_tests_properties(
     ENVIRONMENT
       "${COMPOP_MPI_ENV}"
 )
+# The windowed matvec over 2 and 4 ranks: see compop_mv_windows.
+foreach(np 2 4)
+  add_test(
+    NAME compop_mv_windows_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 900 --
+      $<TARGET_FILE:test_compop_mv_windows>
+      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_mv_windows_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+  )
+endforeach()
+# The two-site vector over 2 and 4 ranks: see compop_psi_dist.
+foreach(np 2 4)
+  add_test(
+    NAME compop_psi_dist_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 900 --
+      $<TARGET_FILE:test_compop_psi_dist>
+      ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_psi_dist_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+  )
+endforeach()
 # The three 2D runs take minutes per rank count on a small device; the CI test jobs leave out the
 # label long, the full suite on the cluster runs them.
 set_tests_properties(
@@ -1407,6 +1521,24 @@ set_tests_properties(
     LABELS
       long
 )
+# The grow's S from the matvec's S' over 2 and 4 ranks: 1D, every key split (the parts sent to the
+# key owners), the comp-S by columns and the matvec by cells (see compop_grow_s).
+foreach(np 2 4)
+  add_test(
+    NAME compop_grow_s_np${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 900 --
+      $<TARGET_FILE:test_compop_grow_s>
+      ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+      ${PROJECT_SOURCE_DIR}/tests/data/n2_sto3g.fcidump
+  )
+  set_tests_properties(
+    compop_grow_s_np${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+  )
+endforeach()
 # A grow without a parent context: with the A/B stash off no grow has one, and the energy must
 # not move.
 add_test(
@@ -1651,8 +1783,9 @@ set_tests_properties(
 #
 # A fourth family, through mpi_gate.py: every multi-rank gate can skip for a launcher reason as
 # well as a hardware one — no usable mpirun, or (for the *_multinode gates) no second node in the
-# allocation. That is why compop_sweep_mpi2 and compop_ooc_mpi2 appear here: their only self-skip
-# is the launcher's.
+# allocation. So every gate mpi_gate.py launches is here, also those whose only self-skip is the
+# launcher's (compop_sweep_mpi2, compop_ooc_mpi2, the su2, trial, cd_gather, dist2d, mv_windows,
+# psi_dist and excited_states gates); a launcher skip would otherwise count as passed.
 set_tests_properties(
   pyscf_dmrgci_mpi2
   pyscf_dmrgci_mpi2_large
@@ -1679,6 +1812,25 @@ set_tests_properties(
   compop_sweep_ssplit_mpi2
   compop_sweep_gpu_ssplit_mpi2
   compop_sweep_gpu_ssplit_np4
+  compop_grow_s
+  compop_grow_s_np2
+  compop_grow_s_np4
+  compop_su2_sweep_mpi2
+  compop_su2_form_mpi2
+  compop_su2_grow_dist_mpi2
+  compop_su2_grow_dist_mpi3
+  compop_trial_mpi2
+  compop_su2_sweep_ssplit_mpi2
+  compop_su2_sweep_ssplit_np3
+  compop_cd_gather_np2
+  compop_cd_gather_np4
+  compop_dist2d_mpi2
+  compop_dist2d_np4
+  compop_mv_windows_np2
+  compop_mv_windows_np4
+  compop_psi_dist_np2
+  compop_psi_dist_np4
+  compop_excited_states_mpi2
   PROPERTIES
     SKIP_REGULAR_EXPRESSION
       "SKIP:"

@@ -115,6 +115,12 @@ void write_isometry_dir(const std::string& dir,
                         const ChainManifest& m,
                         const std::function<BlockC(int)>& at,
                         const StateBlock* centre = nullptr);
+// The same in pieces, so that several writers share the sites: begin_isometry_dir makes the empty
+// dir.new and returns it, write_isometry_site writes site k into it, finish_isometry_dir writes the
+// centre and the manifest last and replaces dir with it.
+std::string begin_isometry_dir(const std::string& dir);
+void write_isometry_site(const std::string& tmp, const ChainManifest& m, int k, const BlockC& bc);
+void finish_isometry_dir(const std::string& dir, const ChainManifest& m, const StateBlock* centre);
 // The manifest of a save. Throws on a missing one, a foreign file and another format version.
 ChainManifest read_chain_manifest(const std::string& dir);
 // The centre of a save, read in the current symmetry mode; empty when it holds none. Throws on a

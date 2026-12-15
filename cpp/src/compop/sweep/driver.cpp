@@ -236,7 +236,9 @@ RunResult run_dmrg(const FCIDUMP &fd,
         if (use_gpu && cd_device_mode(ctx.cfg, ctx.comm.size)) {
             if (compop_cd_prepare(ctx, sysSide ? &X : nullptr, sysSide ? nullptr : &X, &X, p, cd_ctx))
                 compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, ctx.cfg.cd_stream_slice)),
-                                     [](const double *, std::size_t, std::size_t) {});
+                                     {},
+                                     {},
+                                     [](const CdSlice &) {});
             else
                 compop_hydrate_cd_wait();
         }

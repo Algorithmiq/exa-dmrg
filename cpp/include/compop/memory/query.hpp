@@ -33,5 +33,7 @@ bool mem_park_fits(std::size_t bytes);
 // The host memory this rank may still take: the run's host share less its margin and the resident
 // memory now (SIZE_MAX without a host share).
 std::size_t mem_host_room_free();
+// The run's host memory share of this rank (0: unknown).
+std::size_t mem_host_share();
 
 } // namespace compop

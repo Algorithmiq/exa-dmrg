@@ -15,10 +15,12 @@
 #include "compop/comm/device_coll.hpp"
 
 #include "compop/backend/gpu/internal.cuh"
+#include "compop/backend/gpu/lane.cuh"
 #include "compop/backend/gpu/util.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/commledger.hpp"
 #include "compop/comm/mpi.hpp"
+#include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 
 #include "compop/backend/gpu/port.hpp"
@@ -54,6 +56,10 @@ namespace {
 struct NcclComms {
     ncclComm_t all = nullptr;
     ncclComm_t node = nullptr;
+    // The windowed matvec's communicator: split from `all` with few CTAs, so the collectives it runs
+    // beside the GEMMs take few SMs (null: `all` serves them); tried once.
+    ncclComm_t win = nullptr;
+    bool win_tried = false;
     // Whether the communicators split from `all` share its resources.
     bool share = false;
     // The handle of the MPI communicator this one was split from (-1: none).
@@ -65,6 +71,11 @@ NcclComms& nc(const Comm& c = compop_mpi()) {
     return g_ncc[c.handle];
 }
 void abort_comms(NcclComms& c) {
+    if (c.win) {
+        ncclCommAbort(c.win);
+        c.win = nullptr;
+    }
+    c.win_tried = false;
     if (c.node) {
         ncclCommAbort(c.node);
         c.node = nullptr;
@@ -622,9 +633,9 @@ void gpu_alltoallv_region(const double* d_send,
     }
 }
 
-#ifdef COMPOP_USE_NCCL
 namespace {
-// Grow-only pinned staging of the lane variant of gpu_alltoallv_region_mpi.
+// Grow-only pinned staging of gpu_alltoallv_region_mpi: no per-call allocation and zeroing of
+// pageable buffers, and DMA copies at full rate.
 double* g_a2a_pin[2] = {nullptr, nullptr};
 std::size_t g_a2a_cap[2] = {0, 0};
 double* a2a_stage(int i, std::size_t n) {
@@ -638,6 +649,10 @@ double* a2a_stage(int i, std::size_t n) {
     }
     return g_a2a_pin[i];
 }
+} // namespace
+
+#ifdef COMPOP_USE_NCCL
+namespace {
 
 // The copies of gpu_alltoallv_region_mpi on the collective lane: they do not wait for the default
 // stream's pending work (the next slab's forming).
@@ -730,18 +745,22 @@ void gpu_alltoallv_region_mpi(const double* d_send,
         hr[p] = b;
         b += rn[p];
     }
-    std::vector<double> hsend(std::max<std::size_t>(a, 1)), hrecv(std::max<std::size_t>(b, 1));
+    // pinned staging, the copies in the default stream's order
+    double* hsend = a2a_stage(0, std::max<std::size_t>(a, 1));
+    double* hrecv = a2a_stage(1, std::max<std::size_t>(b, 1));
     for (int p = 0; p < np; ++p)
         if (sn[p])
             check_gpu(
-                cudaMemcpy(hsend.data() + hs[p], d_send + send_off[p], sn[p] * sizeof(double), cudaMemcpyDeviceToHost),
+                cudaMemcpyAsync(hsend + hs[p], d_send + send_off[p], sn[p] * sizeof(double), cudaMemcpyDeviceToHost, 0),
                 "D2H alltoallv");
-    compop_alltoallv_doubles(hsend.data(), hs, sn, hrecv.data(), hr, rn, comm);
+    check_gpu(cudaStreamSynchronize(0), "alltoallv D2H landed");
+    compop_alltoallv_doubles(hsend, hs, sn, hrecv, hr, rn, comm);
     for (int p = 0; p < np; ++p)
         if (rn[p])
             check_gpu(
-                cudaMemcpy(d_recv + recv_off[p], hrecv.data() + hr[p], rn[p] * sizeof(double), cudaMemcpyHostToDevice),
+                cudaMemcpyAsync(d_recv + recv_off[p], hrecv + hr[p], rn[p] * sizeof(double), cudaMemcpyHostToDevice, 0),
                 "H2D alltoallv");
+    check_gpu(cudaStreamSynchronize(0), "alltoallv H2D landed");
 }
 
 // Contract in device_coll.hpp: the async begin/end pair. Up to kMaxInflight-1 tickets may be
@@ -1005,6 +1024,113 @@ double gpu_bcast_bytes_total() {
 }
 long gpu_bcast_call_count() {
     return g_bcast_calls;
+}
+
+// Contract in lane.cuh. The first call on a communicator splits its windowed communicator (every
+// rank of comm calls it at the same point, the first windowed apply); the ranks agree on it, so
+// either all use it or none does.
+cudaStream_t detail::win_lane(const Comm& comm) {
+#ifdef COMPOP_USE_NCCL
+    if (comm.size > 1 && transport(comm) == Transport::Nccl) {
+        ensure_red_stream();
+        NcclComms& c = nc(comm);
+        const int ctas = compop_cfg().mv_window_ctas;
+        if (!c.win_tried && ctas > 0) {
+            c.win_tried = true;
+            int ok = 0;
+#if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21800
+            ncclConfig_t cfg = NCCL_CONFIG_INITIALIZER;
+            cfg.minCTAs = 1;
+            cfg.maxCTAs = ctas;
+            cfg.splitShare = 0;
+            ok = ncclCommSplit(c.all, 0, comm.rank, &c.win, &cfg) == ncclSuccess && c.win ? 1 : 0;
+#endif
+            compop_allreduce_min(ok, comm);
+            if (!ok && c.win) {
+                ncclCommAbort(c.win);
+                c.win = nullptr;
+            }
+        }
+        return g_red_stream;
+    }
+#endif
+    (void)comm;
+    return nullptr;
+}
+
+void detail::win_allgather(const double* send,
+                           std::size_t send_ld,
+                           double* recv,
+                           std::size_t recv_ld,
+                           std::size_t n_loc,
+                           int a,
+                           const Comm& comm,
+                           cudaStream_t lane,
+                           bool own) {
+    if (n_loc == 0 || a <= 0)
+        return;
+    comm_trace(__func__, n_loc * static_cast<std::size_t>(a) * sizeof(double));
+#ifdef COMPOP_USE_NCCL
+    if (lane) {
+        const ncclComm_t c = own && nc(comm).win ? nc(comm).win : nc(comm).all;
+        check_nccl(ncclGroupStart(), __func__);
+        for (int i = 0; i < a; ++i)
+            check_nccl(ncclAllGather(send + static_cast<std::size_t>(i) * send_ld,
+                                     recv + static_cast<std::size_t>(i) * recv_ld,
+                                     n_loc,
+                                     ncclDouble,
+                                     c,
+                                     lane),
+                       __func__);
+        check_nccl(ncclGroupEnd(), __func__);
+        return;
+    }
+#endif
+    (void)lane;
+    (void)own;
+    for (int i = 0; i < a; ++i)
+        gpu_allgather_region(send + static_cast<std::size_t>(i) * send_ld,
+                             recv + static_cast<std::size_t>(i) * recv_ld,
+                             n_loc,
+                             comm);
+}
+
+void detail::win_reduce_scatter(const double* send,
+                                std::size_t send_ld,
+                                double* recv,
+                                std::size_t recv_ld,
+                                std::size_t n_loc,
+                                int a,
+                                const Comm& comm,
+                                cudaStream_t lane,
+                                bool own) {
+    if (n_loc == 0 || a <= 0)
+        return;
+    comm_trace(__func__, n_loc * static_cast<std::size_t>(a) * sizeof(double));
+#ifdef COMPOP_USE_NCCL
+    if (lane) {
+        const ncclComm_t c = own && nc(comm).win ? nc(comm).win : nc(comm).all;
+        check_nccl(ncclGroupStart(), __func__);
+        for (int i = 0; i < a; ++i)
+            check_nccl(ncclReduceScatter(send + static_cast<std::size_t>(i) * send_ld,
+                                         recv + static_cast<std::size_t>(i) * recv_ld,
+                                         n_loc,
+                                         ncclDouble,
+                                         ncclSum,
+                                         c,
+                                         lane),
+                       __func__);
+        check_nccl(ncclGroupEnd(), __func__);
+        return;
+    }
+#endif
+    (void)lane;
+    (void)own;
+    for (int i = 0; i < a; ++i)
+        gpu_reduce_scatter_region(send + static_cast<std::size_t>(i) * send_ld,
+                                  recv + static_cast<std::size_t>(i) * recv_ld,
+                                  n_loc,
+                                  comm);
 }
 
 } // namespace compop

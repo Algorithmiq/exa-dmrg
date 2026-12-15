@@ -74,8 +74,9 @@ void forecast_bond_blocks(const RunContext& run,
 bool cd_region_leaves(const RunContext& run, const BlockShape& L, const BlockShape& R, int np, std::size_t total);
 
 // The Davidson's subspace of up to `maxdim` columns over Ψ of n doubles, k roots and kcap columns
-// per apply. It replaces a Davidson set f holds.
-void forecast_davidson(int maxdim, int n, int np, MemForecast& f, int k = 1, int kcap = 1);
+// per apply (parts > 0: a rank's rows of a windowed matvec's windows). It replaces a Davidson set f
+// holds.
+void forecast_davidson(int maxdim, long n, int np, MemForecast& f, int k = 1, int kcap = 1, std::size_t parts = 0);
 
 // The grow of X into Y over `ext` (the orbitals outside Y): the outgoing stash, the grow's
 // context, its executor pool and its slab scratch.
@@ -89,6 +90,9 @@ struct GrowIn {
     std::size_t scratch_hwm = 0; // the largest region scratch slot so far (bytes)
     std::size_t psi = 0;         // the bond's two-site state (doubles)
     bool ab_streamed = false;    // the A/B the stash does not hold go to the pager as they complete
+    bool s_from_mv = false;      // the grown S comes from the matvec's S' (grow_s_mv): H alone is completed
+    std::size_t kept_s = 0;      // this rank's kept S' (doubles), held from the matvec to the grow
+    bool s_split = false;        // the kept S' is split into parts over the ranks
 };
 // Adds the grow's sets to f; ext_x and ext_y are the orbitals outside X and Y.
 void forecast_grow(const RunContext& run,
@@ -132,7 +136,17 @@ void forecast_warmup_grow(const RunContext& run,
                           MemForecast& f);
 
 // Host memory of a bond: the process's resident memory at the run's start, the blocks the bond
-// holds in host memory and the Ψ-sized vectors of the solve.
-void forecast_host(std::size_t base, std::size_t blocks, std::size_t psi, MemForecast& f, int k = 1);
+// holds in host memory and the Ψ-sized vectors of the solve; parts > 1: the bond's Ψ distributed
+// over that many ranks (Config::psi_dist); diag > 0: the doubles of the diagonal when it is not held
+// whole (a windowed solve's window buffers), else the diagonal and its packed form.
+void forecast_host(std::size_t base,
+                   std::size_t blocks,
+                   std::size_t psi,
+                   MemForecast& f,
+                   int k = 1,
+                   int parts = 1,
+                   std::size_t diag = 0);
+// Whether bond b of a chain of K sites keeps its Ψ distributed after the solve (BondOps::parts).
+bool psi_parts_at(const RunContext& run, int b, int K, bool frozen);
 
 } // namespace compop

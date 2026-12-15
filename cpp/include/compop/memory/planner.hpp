@@ -125,6 +125,7 @@ struct SolveAgreement {
         Rolling,        // the plan forms through a rolling window
         CdGone,         // the executor releases the cre/des region before the solve
         Rows,           // the Davidson's vector length (0: no plan)
+        Parts,          // a rank's rows of a windowed matvec's windows (0: none)
         NegFree,        // −(device bytes free for the Davidson once the executor is built)
         NegFreeRelease, // −(the same with this rank's cre/des region released)
         NegColumn,      // −(the executor's bytes per column of an apply; several roots only)
@@ -151,7 +152,7 @@ SolvePlan plan_solve(const SolveAgreement& a, int k, int np, const PlannerKnobs&
 // the host Davidson's subspace of up to `maxdim` columns over Ψ of n doubles and the executor's
 // bytes per column (Ψ, σ, U and V) fit `free_bytes` of host memory, each column fewer freeing
 // those bytes; else one column. k = 1 or an unknown room (SIZE_MAX): k.
-int plan_host_kcap(int k, int maxdim, int n, int np, std::size_t column_bytes, std::size_t free_bytes);
+int plan_host_kcap(int k, int maxdim, long n, int np, std::size_t column_bytes, std::size_t free_bytes);
 
 // The bytes a family's resident P/Q outputs need on the device under policy V0: the need (one rank:
 // every output; more: the owned share, the largest slab and the slab budget) with a quarter and

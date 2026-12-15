@@ -411,25 +411,30 @@ std::string exact(double v) {
 }
 } // namespace
 
-void write_isometry_dir(const std::string& dir,
-                        const ChainManifest& m,
-                        const std::function<BlockC(int)>& at,
-                        const StateBlock* centre) {
+std::string begin_isometry_dir(const std::string& dir) {
     namespace fs = std::filesystem;
-    const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
+    const fs::path tmp(dir + ".new");
     std::error_code ec;
     fs::remove_all(tmp, ec);
     fs::create_directories(tmp);
-    for (int k = 1; k <= m.norb - 2; ++k) {
-        const BlockC bc = at(k);
-        if (bc.empty() || bc.sysSide != m.sys)
-            throw std::runtime_error(std::string("write_isometry_dir: no ") + (m.sys ? "system" : "environment")
-                                     + " isometry at site " + std::to_string(k));
-        std::ofstream f(tmp / site_file(m, k), std::ios::binary);
-        write_isometry_file(f, bc, m.sym, k);
-        if (!f)
-            throw std::runtime_error("write_isometry_dir: cannot write site " + std::to_string(k) + " under " + dir);
-    }
+    return tmp.string();
+}
+
+void write_isometry_site(const std::string& tmp, const ChainManifest& m, int k, const BlockC& bc) {
+    namespace fs = std::filesystem;
+    if (bc.empty() || bc.sysSide != m.sys)
+        throw std::runtime_error(std::string("write_isometry_dir: no ") + (m.sys ? "system" : "environment")
+                                 + " isometry at site " + std::to_string(k));
+    std::ofstream f(fs::path(tmp) / site_file(m, k), std::ios::binary);
+    write_isometry_file(f, bc, m.sym, k);
+    if (!f)
+        throw std::runtime_error("write_isometry_dir: cannot write site " + std::to_string(k) + " under " + tmp);
+}
+
+void finish_isometry_dir(const std::string& dir, const ChainManifest& m, const StateBlock* centre) {
+    namespace fs = std::filesystem;
+    const fs::path out(dir), tmp(dir + ".new"), old(dir + ".old");
+    std::error_code ec;
     const int roots = centre && !centre->empty() ? centre->nroots() : 0;
     if (roots > 0) {
         if (static_cast<int>(centre->weights.size()) != roots)
@@ -483,6 +488,16 @@ void write_isometry_dir(const std::string& dir,
         fs::rename(out, old);
     fs::rename(tmp, out);
     fs::remove_all(old, ec);
+}
+
+void write_isometry_dir(const std::string& dir,
+                        const ChainManifest& m,
+                        const std::function<BlockC(int)>& at,
+                        const StateBlock* centre) {
+    const std::string tmp = begin_isometry_dir(dir);
+    for (int k = 1; k <= m.norb - 2; ++k)
+        write_isometry_site(tmp, m, k, at(k));
+    finish_isometry_dir(dir, m, centre);
 }
 
 ChainManifest read_chain_manifest(const std::string& dir) {

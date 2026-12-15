@@ -55,7 +55,7 @@ namespace {
 class DenseOp final : public LinearOperator {
 public:
     explicit DenseOp(std::vector<double> a, int n) : a_(std::move(a)), n_(n) {}
-    int size() const override { return n_; }
+    long size() const override { return n_; }
     void apply_host(const double* x, double* y) override {
         for (int r = 0; r < n_; ++r) {
             double s = 0.0;

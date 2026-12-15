@@ -796,7 +796,8 @@ void comp_grow_recipe(const RunContext& run,
                       bool sysSide,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots,
-                      bool h_only) {
+                      bool h_only,
+                      bool with_s) {
     if (run.sym.spin_adapted()) {
         if (!h_only) {
             comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
@@ -808,15 +809,17 @@ void comp_grow_recipe(const RunContext& run,
         const SiteOperators so = make_site_operators();
         if (sysSide) {
             if (!h_only) {
-                comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
-                comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
+                comp_normal_recipe_sys(X, p, bx, so, recipe, dots); // cre/A/B (families 0/1/2)
+                if (with_s)
+                    comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
             }
             comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots); // H
         }
         else {
             if (!h_only) {
                 comp_normal_recipe_env(X, p, bx, so, recipe, dots);
-                comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
+                if (with_s)
+                    comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
             }
             comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
         }

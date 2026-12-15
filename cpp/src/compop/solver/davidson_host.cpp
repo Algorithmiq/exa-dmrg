@@ -17,10 +17,13 @@
 #include "compop/solver/davidson_host.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <memory>
 #include <new>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "compop/core/matrix.hpp"
@@ -76,14 +79,19 @@ namespace {
 // The host space: V, W and the work vectors as host slices (column-major, nl rows per column).
 class HostSpace final : public VectorSpace {
 public:
-    HostSpace(int n, const Distribution& dist)
+    HostSpace(long n, const Distribution& dist)
         : dist_(dist),
           n_(n),
           nranks_(dist.size()),
           nl_(dist.vector_slice_len(n)),
           nfull_(nl_ * static_cast<std::size_t>(nranks_)),
           lo_(nl_ * static_cast<std::size_t>(dist.rank())),
-          own_(lo_ < static_cast<std::size_t>(n) ? std::min(nl_, static_cast<std::size_t>(n) - lo_) : 0) {}
+          own_(lo_ < static_cast<std::size_t>(n) ? std::min(nl_, static_cast<std::size_t>(n) - lo_) : 0) {
+        // the BLAS takes the slice length as an int (the same on every rank, so every rank throws)
+        if (nl_ > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error("host davidson: a slice of " + std::to_string(nl_)
+                                     + " rows passes the 32-bit BLAS lengths; run on more ranks");
+    }
 
     std::size_t rows() const override { return nl_; }
     void set_roots(int k, int kcap) override {
@@ -232,6 +240,26 @@ public:
         else {
             std::copy(x_.begin(), x_.begin() + n_, full);
         }
+    }
+
+    void load_guess_rows(const double* rows) override {
+        std::copy(rows, rows + nl_, V_.begin());
+        if (nranks_ > 1) {
+            CProfScope _g("psi/guess-gather");
+            dist_.allgather_host(V_.data(), in_.data(), nl_);
+        }
+    }
+
+    void store_x_rows(double* rows) const override {
+        std::copy(x_.begin(), x_.begin() + static_cast<std::ptrdiff_t>(nl_), rows);
+    }
+
+    void load_block_rows(const double* rows, int i0, int a) override {
+        std::copy(rows, rows + col(a), r_.begin() + static_cast<std::ptrdiff_t>(col(i0)));
+    }
+
+    void store_block_rows(double* rows, int k) const override {
+        std::copy(x_.begin(), x_.begin() + static_cast<std::ptrdiff_t>(col(k)), rows);
     }
 
     void load_block(const double* full, int i0, int a) override {
@@ -386,7 +414,8 @@ private:
     }
 
     const Distribution& dist_;
-    int n_, nranks_;
+    long n_;
+    int nranks_;
     std::size_t nl_, nfull_, lo_, own_;
     std::size_t cap_ = 0, maxcols_ = 0; // V/W columns held; the growth cap
     std::size_t k_ = 1, kcap_ = 1;      // the roots; the columns per operator apply
@@ -395,7 +424,7 @@ private:
 
 } // namespace
 
-std::unique_ptr<VectorSpace> make_host_space(int n, const Distribution& dist) {
+std::unique_ptr<VectorSpace> make_host_space(long n, const Distribution& dist) {
     return std::make_unique<HostSpace>(n, dist);
 }
 

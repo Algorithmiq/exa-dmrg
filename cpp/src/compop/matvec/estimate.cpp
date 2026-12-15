@@ -32,9 +32,13 @@ namespace compop {
 MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx, int kcap) {
     MatvecDevice d;
     d.op = GpuExecutor::op_doubles(p, op_ctx);
-    d.work = (static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
-              + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V))
-             * static_cast<std::size_t>(kcap < 1 || p.sub_blocks ? 1 : kcap);
+    // Ψ and σ, or the input slots and the σ window buffers of a windowed plan (with the staging of
+    // one window's columns when an apply takes several)
+    const std::size_t kc = static_cast<std::size_t>(kcap < 1 || p.sub_blocks ? 1 : kcap);
+    d.work = (static_cast<std::size_t>(p.psi_buffer()) + static_cast<std::size_t>(p.sig_buffer())
+              + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V)
+              + (p.windowed() && kc > 1 ? static_cast<std::size_t>(p.vw.sig_doubles) : 0))
+             * kc;
     // the GEMM pointer triples; the reduction entries and their groups (one per chunk and σ block)
     std::vector<long> keys;
     const auto distinct = [&keys](auto lo, auto hi, auto key) {
@@ -87,12 +91,14 @@ SolveAgreement solve_figures(const MatvecPlan& p, const MatvecDevice& d) {
     a.v[SolveAgreement::Rolling] = p.form_resident ? 0.0 : 1.0;
     a.v[SolveAgreement::CdGone] = cd_gone ? 1.0 : 0.0;
     a.v[SolveAgreement::Rows] = static_cast<double>(p.total_psi);
+    a.v[SolveAgreement::Parts] = p.windowed() ? static_cast<double>(p.vw.rows) : 0.0;
     a.v[SolveAgreement::NegFree] = -free;
     a.v[SolveAgreement::NegFreeRelease] = -(free + static_cast<double>(region));
     // what one column fewer frees: Ψ, σ, U and V of one column
     a.v[SolveAgreement::NegColumn] =
-        -static_cast<double>((static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
-                              + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V))
+        -static_cast<double>((static_cast<std::size_t>(p.psi_buffer()) + static_cast<std::size_t>(p.sig_buffer())
+                              + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V)
+                              + (p.windowed() ? static_cast<std::size_t>(p.vw.sig_doubles) : 0))
                              * sizeof(double));
     return a;
 }

@@ -15,6 +15,8 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
+#include <vector>
 
 namespace compop {
 
@@ -58,6 +60,13 @@ public:
     virtual void load_guess(const double* full) = 0;
     // The diagonal from a whole host vector; partial: this rank's term share, completed here.
     virtual void load_diag(const double* full, bool partial) = 0;
+    // The same from a function that writes the n-vector's packed range [lo, hi) into out, called
+    // over ranges of whole blocks. The default makes the whole vector first.
+    virtual void load_diag_by(const std::function<void(long, long, double*)>& range, long n, bool partial) {
+        std::vector<double> full(static_cast<std::size_t>(n));
+        range(0, n, full.data());
+        load_diag(full.data(), partial);
+    }
     // This rank's rows of the diagonal into a host array.
     virtual void read_diag(double* rows) const = 0;
     // ‖v‖ over this rank's rows.
@@ -89,6 +98,11 @@ public:
     virtual void append(int k) = 0;
     // The whole x into a host vector of length n.
     virtual void store_x(double* full) = 0;
+    // The sliced forms (DavidsonOptions::sliced): column 0 of V from this rank's rows of the guess
+    // and, above one rank, the operator input as the all-gather of the ranks' rows; this rank's rows
+    // of x.
+    virtual void load_guess_rows(const double* rows) = 0;
+    virtual void store_x_rows(double* rows) const = 0;
 
     // The block solve. Column j of R from a whole host vector each: R_{i0 + q} = full + q · n.
     virtual void load_block(const double* full, int i0, int a) = 0;
@@ -123,6 +137,10 @@ public:
     virtual void restart_block(int m, const double* Q, int p) = 0;
     // The whole X_i into host vectors of length n, X_i at full + i · n.
     virtual void store_block(double* full, int k) = 0;
+    // The sliced forms: R_{i0 + q} from this rank's rows at rows + q · rows(); this rank's rows of
+    // X_i at rows + i · rows().
+    virtual void load_block_rows(const double* rows, int i0, int a) = 0;
+    virtual void store_block_rows(double* rows, int k) const = 0;
 };
 
 } // namespace compop

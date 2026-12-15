@@ -203,6 +203,21 @@ of the bond. This copy is the `cre`/`des` region of
 [chapter 10](/theory/10-memory#sec-mem-phases). It is the part of the memory per rank that does
 not shrink with $n_p$. When the region is large it is completed and used slice by slice.
 
+Not every rank reads every creation operator of a large region. The dot extension of the
+complementary $P$ and $Q$ ([chapter 7](/theory/07-matvec)) sums $v\,a_l$ over all $l$ of the
+complementary block for every pair of a rank, so every rank reads all of that block's creation
+operators; the terms of the other block read only those of their keys and pairs, a few per rank.
+The streamed region is therefore delivered by what each rank reads (`cd_gather`): the ranks share
+which operators they read, an operator that more than a quarter of the ranks read is scattered
+by its owner in equal chunks over the ranks and assembled by an all-gather, and the others are
+sent by their owners to their readers. Per rank the wire carries the complementary block's
+creation operators once, where the all-reduce of the whole region carries both blocks' twice.
+Under the matrix–vector product by cells a rank forms only the rows of its column's cells, and an
+operator read transposed gives those rows from its columns, so each column receives only the
+windows of these rows and columns (`cd_windows`): the owners scatter them over the column's ranks,
+an all-gather in the column assembles them, and the rest of each block stays zero. That is about
+$2/P_c$ of the operators per rank, so this traffic shrinks with the columns of the grid.
+
 Two growth paths keep everything on every rank: the growth on the host, and the growth of the
 warm-up sweep, which keeps all states.
 
@@ -260,14 +275,88 @@ One Davidson iteration on three ranks. Each rank stores one row slice of every s
 
 </Figure>
 
-A rank thus holds $n_\ell$ elements per subspace vector and two vectors of full length, the
-input and the partial output of the product. The memory of the subspace per rank shrinks as
-$1/n_p$.
+A rank thus holds $n_\ell$ elements per subspace vector, and, without the windows of
+@sec-mpi-windows, two vectors of full length, the input and the partial output of the product.
+The memory of the subspace per rank shrinks as $1/n_p$.
 
 The preconditioner needs the diagonal of the effective Hamiltonian, which is a sum over the
 same terms. It is formed as partial sums and completed once per solve by a reduce-scatter.
-At the end of the solve an all-gather gives every rank the converged $\Psi$, so that
-decimation, growth and prediction start from identical data on all ranks.
+
+The lengths and offsets of $\Psi$ are 64-bit: at a bond dimension of $10^5$ and more the
+vector holds more than $2^{31}$ elements. Only the length of one rank's slice is still bound
+by the 32-bit lengths of the BLAS libraries.
+
+### The product in windows [#sec-mpi-windows]
+
+Above one rank the product runs in **windows** (`mv_windows`, U(1) with the q-group order of
+@sec-mpi-psi-parts). The packed $\Psi$ is cut into output windows $W_k$, runs of whole q-groups
+of at most `mv_window_doubles` elements. A term changes the label of the left half (the left
+block and the first site) by a shift $\delta$ with $|\Delta N| \le 2$ and
+$|\Delta 2S_z| \le 2$, because the factor of the term with fewer operators has at most two. So
+the part of $\sigma$ in $W_k$ reads only the groups $q - \delta$ of its groups $q$, and the
+windows that hold them are the input of $W_k$. The units of every rank are cut by window, and an
+apply runs the windows in order:
+
+1. **All-gather** every input window at the start of the apply, in the order of its first reader.
+2. **Compute** $W_k$ once its own input has arrived; its partial $\sigma$ accumulates in the
+   window's place of the output buffer.
+3. **Reduce-scatter** that place while the next windows are computed.
+
+The collectives run on their own stream beside the matrix products, so they cost nothing as long
+as the products take longer than the transfers, apart from the input of the first window and the
+reduction of the last. The subspace vectors are distributed by window: window $W_j$ is cut into
+$n_p$ equal parts, and rank $r$ holds part $r$ of every window. The all-gather of a window's parts
+is then the window, and the reduce-scatter of a window's place leaves each rank its part: both are
+the plain collectives of equal pieces, and the volume per apply is that of the whole-vector
+collectives. A rank waits for the others once per apply, at the end, as without windows.
+
+The solver holds no whole-length vector of its own. The executor holds the input windows the
+product reads and the output windows, about one vector each, where the product without windows
+needs two vectors in the solver and two in the executor. The guesses and the solutions keep the
+row slices outside the solver: one all-to-all moves them to the parts at the start of a solve and
+back at its end. The preconditioner diagonal is never formed whole: each rank keeps the
+diagonals of the operators of its terms (`DiagonalPlan`), evaluates its term share of one window
+at a time and reduce-scatters it into the parts. With one window the product equals the one
+without windows.
+
+The **lean** pipeline (`mv_window_lean`) holds less: the output windows alternate between two
+buffers, and an input window is gathered during the step before its first reader and shares its
+slot with windows that are not alive at the same time. Its input buffer still holds the windows
+within the reach of the windows being computed, the groups up to two particles away on either
+side. Where the weight of $\Psi$ lies in a few particle numbers of the left half, as on the
+P-cluster (four or five, the central two with about two thirds), that reach is about the whole
+vector, and a window is at least its largest q-group, a fifth of $\Psi$ there. Its cost is
+synchronization: window $W_k$ waits for the reduction of $W_{k-2}$ on every rank, so the load
+imbalance between the ranks adds up window by window instead of once per apply.
+
+### The vector after the solve [#sec-mpi-psi-parts]
+
+The blocks of $\Psi$ fall into **q-groups**: group $q$ holds the blocks whose left block
+sector $l$ and first site state $c_1$ add up to the label $q$, and then the right sector and
+second site state add up to $t - q$, with $t$ the target sector. The sector $q$ of the
+system density matrix $\rho = \Psi_q \Psi_q^\top$ and the sector $t - q$ of the
+environment density matrix $\Psi_q^\top \Psi_q$ read only group $q$, and so does each part
+of the prediction ([chapter 14](/theory/14-starting-guesses)). The packed order of $\Psi$ lists
+the blocks group by group (`psi_qgroup`), so a row slice holds whole groups or pieces of a
+few.
+
+The converged $\Psi$ is not gathered on every rank (`psi_dist`). Each rank keeps its row
+slices, and one all-to-all sends every block to the rank that holds its **piece**: the blocks of
+a q-group with one state of the site the decimated density matrix sums over, the second site when
+the left block grows and the first when the right one does (`psi_split`). The pieces are dealt to
+the ranks by size. A rank then holds a **part** of $\Psi$, its pieces. The terms of a density
+matrix sector that one piece contributes pair blocks of that piece only, so a rank builds the
+pieces of the density matrix from its part, and the pieces add on the rank that diagonalizes the
+sector (@sec-mpi-grow). The groups are uneven: on the P-cluster the largest holds about a fifth of
+$\Psi$, a piece about a quarter of that. Without the split every group goes whole to the rank of
+its sector. The prediction of the next bond's guess works on the parts,
+and the guess comes back into the Davidson solver as parts: one more all-to-all makes the
+row slices from them. The guess jitter of a noisy sweep is added to the slices, element by
+element from the same stream as for the whole vector. The bonds at the chain ends, whose
+$\Psi$ is small, keep it whole. The perturbative noise of the decimation and the
+measurements read the whole vector on every rank; they gather the parts as long as the
+vector takes at most a set share of a rank's host memory (`psi_gather_share`) and stop with an
+error otherwise.
 
 <Callout title="In the code">
 
@@ -407,7 +496,13 @@ whole row: the ranks of a row exchange the row slices of the pair operators they
 stays within a node, and form them with one product over the sources of the row. The column
 then completes each slab by a reduce-scatter onto the rows of the owners, and every owner
 gathers the slices of its operators from the ranks of its row. Only the rows of a column cross
-between the nodes. The completion by reduce-scatter of @sec-mpi-forming is this path with one
+between the nodes. A row exchange ties the columns of a row together, and a column completion
+the rows of a column, so a forming that exchanged the sources of every slab separately would
+wait at every slab for the slowest rank of the whole grid. One row exchange therefore carries the
+source slices of several consecutive slabs, as many as `pq_round_doubles` holds (half the slab
+budget by default). With the matrix–vector product by cells below, whose ranks keep what their
+column completed, each column then runs its slabs between two exchanges waiting only for its own
+ranks. The completion by reduce-scatter of @sec-mpi-forming is this path with one
 column. With `dist2d_comps` = 1 the $S$ operators of the matrix–vector product are formed by
 columns in the same way. By default they keep the directed completion.
 
@@ -420,7 +515,11 @@ complementary block are divided over the columns by the work their terms counted
 previous visit of the bond, or by an estimate from the blocks of $\Psi$ at the first visit.
 `dist2d_ranges` selects whether sectors stay whole (0), whether a sector that costs more than
 the share of a column is cut into ranges (1, the default), or whether every sector is cut into
-$P_c$ ranges (2). A bond whose division runs inside sectors applies the matrix–vector product
+$P_c$ ranges (2). The forming by columns takes the same cut, so a column forms the rows it
+applies. That cut balances the work of the product, not the volume a column completes, and the
+column with the most volume sets the pace of the forming. With `pq_cells_cut` = 1 the forming
+cuts the rows by their forming volume instead, and each completed slab's rows go within the row to
+the columns that apply them. A bond whose division runs inside sectors applies the matrix–vector product
 to one Davidson vector at a time. A bond whose formed operators or row copies do not fit into
 device memory runs as with `dist2d` = 1.
 
@@ -461,16 +560,33 @@ The remaining steps of a bond follow the same pattern of owner, partial sum and 
   owns ([chapter 8](/theory/08-growth)). This is the bulk of the work, and it needs no
   communication. The complementary $S$ operators and $H^X$ of the grown block are sums over
   operators of all ranks. They are formed as partial sums in device slabs and completed by
-  all-reduces, after which a rank keeps its own $S$ operators and $H^X$.
+  all-reduces, after which a rank keeps its own $S$ operators and $H^X$. With `grow_s_mv` = 1
+  (U(1)) the $S$ operators come instead from the $S'$ the matrix–vector product completed for
+  the growing half, which every rank keeps for its own keys, or with the S split for the rows
+  of its parts. A rank projects only what it holds, so the $S$ work of the growth falls with
+  the number of ranks. A key whose parts lie on several ranks is completed by sending each
+  part's projection, an operator of the kept basis, to the key's owner (one all-to-all per
+  batch of keys); the other keys need no communication. Only $H^X$ is then completed by an
+  all-reduce.
 - **Decimation:** The density matrix is block-diagonal in the sectors
   ([chapter 3](/theory/03-algorithm#eq-rho)), and each sector is diagonalized independently. The
   sectors are assigned to the ranks, the largest first and each to the rank with the least
-  work so far, where the work of a sector of dimension $d$ counts as $d^3$. One all-reduce
-  then gives every rank all eigenvalues. Every rank selects the kept states from them in the
-  same way, and a second all-reduce gives it the kept eigenvectors only.
+  work so far, where the work of a sector of dimension $d$ counts as $d^3$. The rank of a
+  sector holds the q-group that the sector reads (@sec-mpi-psi-parts). One all-gather of
+  the owners' eigenvalues then gives every rank all of them. Every rank selects the kept
+  states in the same way, and a second all-gather of the owners' kept eigenvectors gives
+  every rank the isometry (`dec_gather`; the sum of zero-padded buffers it replaces moves
+  twice the data).
 - **Prediction:** The transformation of the wavefunction into the basis of the next bond is
-  divided into independent parts by the same kind of assignment and completed by one
-  all-reduce.
+  divided into parts by the blocks of an intermediate, each of which reads one q-group. A rank
+  predicts the parts of its own groups and sends each output block to the rank that holds its
+  group in the next bond (the groups are dealt to the ranks by size), where the at most four
+  contributions to a block add up. A bond whose $\Psi$ is whole on every rank divides the
+  parts by their work instead and completes the result by one all-reduce.
+- **Saves:** Out of core, each rank writes its part of the bond's warm start to its own
+  scratch directory, in the background, and the isometries of the grown blocks go to the
+  scratch in the background too. The site files of a checkpoint are shared out over the ranks
+  when all of them see its directory.
 - **Noise:** The noise term of the density matrix is a sum over operators. Each rank sums
   over the operators it holds, and an all-reduce completes the result.
 - **Measurements:** Each element of a reduced density matrix is evaluated on one rank, the
@@ -483,12 +599,19 @@ The growth forms only owned outputs in `form_and_project_facs_gpu`
 ([`cpp/src/compop/renorm/grow_gpu.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/renorm/grow_gpu.cpp)).
 The contributions to $S$ and $H^X$ are selected by `filter_sh_recipe`
 ([`cpp/src/compop/algebra/recipes_u1.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/algebra/recipes_u1.cpp))
-and completed in the slabs of `ShDevice`. The host growth completes them with
+and completed in the slabs of `ShDevice`; with `grow_s_mv` the slabs hold $H^X$ alone and
+`project_kept_s` projects the kept $S'$ and sends the parts of split keys to their owners. The
+host growth completes them with
 `allreduce_grow_sh`
 ([`cpp/src/compop/store/renorm_block.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/renorm_block.cpp)).
 The sectors of the decimation are assigned by `decimate_owners` and the parts of the
 prediction by `predict_unit_owners`
-([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp)).
+([`cpp/src/compop/decimate/renorm_bs.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/decimate/renorm_bs.cpp));
+`decimate_label_owners` gives the q-groups their ranks and `predict_parts` predicts from parts.
+The moves between row slices and parts, the gather and the block exchange of the prediction are
+in [`cpp/src/compop/solver/psi_dist.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/solver/psi_dist.cpp);
+the q-group order is `psi_layout_u1`
+([`cpp/src/compop/matvec/psi_layout.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/psi_layout.cpp)).
 The owner of a density matrix element is `eval_owner`
 ([`cpp/src/compop/measure/rdm12.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/measure/rdm12.cpp)),
 and `DenseSink::finish` adds the arrays.
@@ -596,10 +719,12 @@ run the build
 
 Every collective is recorded with its number of calls, its volume and the time the rank
 spent waiting in it. The per-sweep summary of [chapter 12](/theory/12-profiling) prints these
-figures by purpose. Three environment variables add diagnostics: `COMPOP_COMM_SKEW` (the
+figures by purpose. Four environment variables add diagnostics: `COMPOP_COMM_SKEW` (the
 setting `comm_skew`) places a barrier before each blocking collective, so that the time a rank
 waits for the others is booked apart from the transfer, `COMPOP_COLL_TRACE` writes the
-sequence of collectives of every rank to a file, and `COMPOP_NET_PROBE` measures the
+sequence of collectives of every rank to a file, `COMPOP_FORM_TRACE` writes the times of every
+step of the P/Q forming by columns per rank, so that the rank that arrives late at a step and
+the part of the step that made it late can be found, and `COMPOP_NET_PROBE` measures the
 throughput of the transport. The summary of a sweep also splits the solve of a bond by rank
 and step ([chapter 12](/theory/12-profiling#sec-prof-summary)).
 

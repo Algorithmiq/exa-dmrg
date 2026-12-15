@@ -18,6 +18,7 @@
 
 #include "compop/core/blockvec.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/expander.hpp"
 #include "compop/matvec/plan.hpp"
 
 // The matvec of one bond: this rank's units of the bond's term list compiled into a plan and run
@@ -54,6 +55,9 @@ public:
     void cap_host_columns(int kcap);
     // The preconditioner diagonal over the canonical structure.
     virtual DotBlockVec diagonal() const = 0;
+    // The same as a plan evaluated over ranges of the packed layout (the windowed solve), nullptr
+    // where the symmetry has none. Taken before the executor build releases the units.
+    virtual std::unique_ptr<DiagonalPlan> diagonal_plan() const { return nullptr; }
     // The diagonal holds this rank's term share; the solve completes it across the ranks.
     virtual bool diagonal_partial() const = 0;
     // The host matvec can read this rank's operands (a device-resident operator has no host values).

@@ -32,15 +32,18 @@
 
 namespace compop {
 
-// After every half of a solving sweep rank 0 saves the isometries that half produced: the system
+// After every half of a solving sweep the ranks save the isometries that half produced: the system
 // chain after a forward half, the environment chain after a backward one, each of which then
 // belongs to this sweep. The save also holds the half's final state, at the chain end where the
 // next half starts, and the run's lowest energy so far (conv's, for the integrals fd at max_bond).
-// An empty directory writes nothing.
+// Rank 0's directory is the save's; when every rank sees it (a shared file system) and
+// Config::ckpt_parallel is on, rank r writes the sites k with (k - 1) mod np = r and rank 0 the
+// centre and the manifest last, else rank 0 writes all of it. An empty directory writes nothing.
 class Checkpointer {
 public:
-    // dir: where the save goes (empty: no checkpoints); K, target and order: the chain, its target
-    // and the orbital each site holds; conv, which must outlive the object, gives the lowest energy.
+    // dir: where the save goes (rank 0's; empty: no checkpoints); K, target and order: the chain, its
+    // target and the orbital each site holds; conv, which must outlive the object, gives the lowest
+    // energy. Collective.
     Checkpointer(const RunContext& ctx,
                  std::string dir,
                  int K,
@@ -49,10 +52,10 @@ public:
                  const ConvergenceMonitor& conv,
                  const FCIDUMP& fd,
                  int max_bond);
-    // Whether this rank writes checkpoints.
+    // Whether the run writes checkpoints.
     bool on() const { return on_; }
     // The chain the half that just ended produced (fwd: a forward half, the system chain) and the
-    // state at its last bond.
+    // state at its last bond. Collective.
     void half_done(bool fwd, ChainStore& store, const StateBlock& centre) const;
 
     // The environment chain of a retained state to `dir` (Session::save_isometries), with the
@@ -73,7 +76,11 @@ private:
     const ConvergenceMonitor& conv_;
     int max_bond_;
     std::uint64_t integrals_ = 0;
-    bool on_, prof_;
+    const Comm& comm_;
+    bool on_, prof_, parallel_;
+    // The run's token and the saves so far: each save's probe file has its own name.
+    unsigned token_ = 0;
+    mutable long saves_ = 0;
 };
 
 } // namespace compop

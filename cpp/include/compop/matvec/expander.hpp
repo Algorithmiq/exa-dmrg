@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <memory>
 #include <string>
 #include <vector>
@@ -36,6 +37,32 @@ namespace compop {
 
 struct CompH;
 
+// The preconditioner diagonal of a bond, evaluated over ranges of its packed layout on demand: this
+// rank's diagonal units (dot transitions c → c of operators with a diagonal block) with copies of
+// their operators' diagonals, so it outlives the units the executor build releases. Its values are
+// the packed ChainExpander::diagonal bit for bit, and it holds O(operators × block dimension)
+// doubles instead of the whole vector.
+class DiagonalPlan {
+public:
+    // A unit: its weight, the diagonals of its L and R operator (indices into diag), and the rows
+    // of the operator on `side` it applies (keep, nullptr: all of them).
+    struct Unit {
+        double w = 0.0;
+        int dl = 0, dr = 0;
+        int side = -1;
+        std::shared_ptr<const KeepRows> keep;
+    };
+    PsiLayout layout;
+    std::vector<SecRange> Ls, Rs;
+    std::array<std::vector<Unit>, 16> units; // per dot pair, in unit order
+    std::vector<std::vector<double>> diag;   // the operator diagonals the units read
+    // This rank's partial diagonal over the packed range [lo, hi) of whole blocks into out (hi − lo
+    // doubles).
+    void eval(long lo, long hi, double* out) const;
+    // The whole packed diagonal (the host path).
+    std::vector<double> whole() const;
+};
+
 // The interface of a chain expansion: this rank's units, their chains and the diagonal.
 class ChainExpander {
 public:
@@ -52,6 +79,11 @@ public:
     virtual void operands(long u, const BlockSparseOp*& L, const BlockSparseOp*& R) const = 0;
     // The chains of unit u, with U/V offsets local to the unit; called concurrently for distinct units.
     virtual void expand(long u, UnitChains& out) const = 0;
+    // The chains of unit u that write σ inside the output window w of a windowed plan.
+    virtual void expand_window(long u, const VecWindows::Win& w, UnitChains& out) const {
+        expand(u, out);
+        window_chains(out, w.lo, w.hi);
+    }
     // The cost key of unit u (COMPOP_COST_DUMP), when the units carry keys.
     virtual bool has_cost_keys() const { return false; }
     virtual int cost_key(long) const { return -1; }
@@ -90,13 +122,14 @@ public:
         }
     };
     // Ls / Rs: the L / R block sectors the operators index (ML / MR states); target: the sector of
-    // Ψ and σ.
+    // Ψ and σ; order: the block order of the packed layout.
     U1ChainExpander(const SymmetryRules& rules,
                     const SZ& target,
                     std::vector<SecRange> Ls,
                     std::vector<SecRange> Rs,
                     int ML,
-                    int MR);
+                    int MR,
+                    PsiOrder order = PsiOrder::Canonical);
     // The units of a term list: every term's dot-state transitions, stable-sorted by output dot
     // pair, then grouped by owner (dist); this rank's units are its owner range. At one rank the
     // list is not regrouped and every unit is this rank's.
@@ -116,27 +149,41 @@ public:
     void prepare() override;
     void release_units() override;
 
-    void expand(long u, UnitChains& out) const override;
+    void expand(long u, UnitChains& out) const override { expand_in(u, nullptr, out); }
+    // Only the input blocks with an output in the window's q-groups and only the left operator's
+    // blocks into them.
+    void expand_window(long u, const VecWindows::Win& w, UnitChains& out) const override { expand_in(u, &w, out); }
     bool has_cost_keys() const override { return true; }
     int cost_key(long u) const override { return unit(u).key; }
     std::string describe(long u) const override;
     DotBlockVec diagonal() const override;
+    // The same diagonal as a plan over the packed layout (after prepare).
+    std::unique_ptr<DiagonalPlan> diagonal_plan() const;
 
 private:
     const SymmetryRules& rules_;
     SZ target_;
     std::vector<SecRange> Ls_, Rs_;
     int ML_ = 0, MR_ = 0;
+    PsiOrder order_ = PsiOrder::Canonical;
     std::vector<Unit> units_;
     long lo_ = 0, hi_ = 0;
     bool prepared_ = false;
     // coff_[(cc · nL + li) · nR + rj]: the packed σ offset of a block (−1 outside the layout);
-    // cohort_[cc]: the layout blocks of dot pair cc.
+    // cohort_[cc]: the layout blocks of dot pair cc, in canonical order.
     struct Cb {
-        int li, rj, off;
+        int li, rj;
+        long off;
     };
-    std::vector<int> coff_;
+    std::vector<long> coff_;
     std::vector<std::vector<Cb>> cohort_;
+    // cohort_lo_[cc][li]: the first block of L sector li in cohort_[cc] (the cohorts are in (li, rj)
+    // order), cohort_lo_[cc][nL] its end.
+    std::vector<std::vector<int>> cohort_lo_;
+    // lgrp_[c · nL + li]: the q-group of L sector li with first dot state c (−1: none).
+    std::vector<int> lgrp_;
+    // The chains of unit u, those writing σ inside window w when it is set.
+    void expand_in(long u, const VecWindows::Win* w, UnitChains& out) const;
 };
 
 // The spin-adapted expansion. A chain's weight depends on the input and output coupled entries of
@@ -180,7 +227,7 @@ private:
     std::vector<long> owned_;
     bool prepared_ = false;
     BlockSparseOp identity_L_;                  // read by the plan's executors: lives as long as the plan
-    std::vector<int> sig_off_;                  // (o1, o2) → packed σ offset (−1 outside the layout)
+    std::vector<long> sig_off_;                 // (o1, o2) → packed σ offset (−1 outside the layout)
     std::vector<std::vector<int>> entL_, entR_; // coupled entries by block sector, both sides
     std::vector<char> in_target_;               // (sys entry, env entry) in the target sector
 };

@@ -449,30 +449,63 @@ void compop_reduce_doubles(double* data, std::size_t n, int root, const Comm& co
     }
 }
 
+namespace {
+// The largest MPI count of one call of the block collectives (INT_MAX; lowered by tests).
+std::size_t g_mpi_count_max = static_cast<std::size_t>(INT_MAX);
+} // namespace
+
+void compop_set_mpi_count_max(std::size_t n) {
+    g_mpi_count_max = n == 0 ? static_cast<std::size_t>(INT_MAX) : std::min(n, static_cast<std::size_t>(INT_MAX));
+}
+
+// A block above the MPI count goes as one reduction per rank (its block, in pieces of at most the
+// count, onto that rank): every piece is contiguous in both buffers, so device pointers pass as
+// they are.
 void compop_reduce_scatter_doubles(const double* send, double* recv, std::size_t n_loc, const Comm& comm) {
     if (comm.size <= 1) {
         if (recv != send)
             std::memcpy(recv, send, n_loc * sizeof(double));
         return;
     }
-    if (n_loc > static_cast<std::size_t>(INT_MAX))
-        throw std::runtime_error("compop_reduce_scatter_doubles: block exceeds the MPI int count");
     const MPI_Comm c = mc(comm);
     MpiCommTime _ct(__func__, n_loc * sizeof(double), c);
-    MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, c);
+    if (n_loc <= g_mpi_count_max) {
+        MPI_Reduce_scatter_block(send, recv, static_cast<int>(n_loc), MPI_DOUBLE, MPI_SUM, c);
+        return;
+    }
+    for (int r = 0; r < comm.size; ++r)
+        for (std::size_t off = 0; off < n_loc; off += g_mpi_count_max) {
+            const int cnt = static_cast<int>(std::min(g_mpi_count_max, n_loc - off));
+            const double* in = send + static_cast<std::size_t>(r) * n_loc + off;
+            MPI_Reduce(in, r == comm.rank ? recv + off : nullptr, cnt, MPI_DOUBLE, MPI_SUM, r, c);
+        }
 }
 
+// A block above the MPI count goes in pieces: piece [off, off + cnt) of every rank's block in one
+// all-gather whose receive type is cnt doubles with the extent of a block, so rank r's piece lands
+// at r · n_loc + off.
 void compop_allgather_doubles(const double* send, double* recv, std::size_t n_loc, const Comm& comm) {
     if (comm.size <= 1) {
         if (recv != send)
             std::memcpy(recv, send, n_loc * sizeof(double));
         return;
     }
-    if (n_loc > static_cast<std::size_t>(INT_MAX))
-        throw std::runtime_error("compop_allgather_doubles: block exceeds the MPI int count");
     const MPI_Comm c = mc(comm);
     MpiCommTime _ct(__func__, n_loc * sizeof(double), c);
-    MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, c);
+    if (n_loc <= g_mpi_count_max) {
+        MPI_Allgather(send, static_cast<int>(n_loc), MPI_DOUBLE, recv, static_cast<int>(n_loc), MPI_DOUBLE, c);
+        return;
+    }
+    for (std::size_t off = 0; off < n_loc; off += g_mpi_count_max) {
+        const int cnt = static_cast<int>(std::min(g_mpi_count_max, n_loc - off));
+        MPI_Datatype piece = MPI_DATATYPE_NULL, strided = MPI_DATATYPE_NULL;
+        MPI_Type_contiguous(cnt, MPI_DOUBLE, &piece);
+        MPI_Type_create_resized(piece, 0, static_cast<MPI_Aint>(n_loc * sizeof(double)), &strided);
+        MPI_Type_commit(&strided);
+        MPI_Allgather(send + off, cnt, MPI_DOUBLE, recv + off, 1, strided, c);
+        MPI_Type_free(&strided);
+        MPI_Type_free(&piece);
+    }
 }
 
 void compop_alltoallv_doubles(const double* send,
@@ -503,6 +536,74 @@ void compop_alltoallv_doubles(const double* send,
     const MPI_Comm c = mc(comm);
     MpiCommTime _ct(__func__, bytes, c);
     MPI_Alltoallv(send, sc.data(), sd.data(), MPI_DOUBLE, recv, rc.data(), rd.data(), MPI_DOUBLE, c);
+}
+
+void compop_alltoallv_doubles_large(const double* send,
+                                    const std::vector<std::size_t>& send_off,
+                                    const std::vector<std::size_t>& send_n,
+                                    double* recv,
+                                    const std::vector<std::size_t>& recv_off,
+                                    const std::vector<std::size_t>& recv_n,
+                                    const Comm& comm) {
+    const int np = comm.size;
+    if (np <= 1) {
+        if (!send_n.empty() && send_n[0])
+            std::memcpy(recv + recv_off[0], send + send_off[0], send_n[0] * sizeof(double));
+        return;
+    }
+    std::vector<int> sc(np), sd(np), rc(np), rd(np);
+    std::size_t bytes = 0;
+    bool fits = true;
+    for (int p = 0; p < np; ++p) {
+        for (const std::size_t v : {send_off[p], send_n[p], recv_off[p], recv_n[p]})
+            fits = fits && v <= g_mpi_count_max;
+        sc[p] = static_cast<int>(std::min(send_n[p], g_mpi_count_max));
+        sd[p] = static_cast<int>(std::min(send_off[p], g_mpi_count_max));
+        rc[p] = static_cast<int>(std::min(recv_n[p], g_mpi_count_max));
+        rd[p] = static_cast<int>(std::min(recv_off[p], g_mpi_count_max));
+        bytes += send_n[p] * sizeof(double);
+    }
+    const MPI_Comm c = mc(comm);
+    MpiCommTime _ct(__func__, bytes, c);
+    // the vote: a count or offset past the MPI count on any rank sends every pair point to point
+    int all_fit = fits ? 1 : 0;
+    MPI_Allreduce(MPI_IN_PLACE, &all_fit, 1, MPI_INT, MPI_MIN, c);
+    if (all_fit) {
+        MPI_Alltoallv(send, sc.data(), sd.data(), MPI_DOUBLE, recv, rc.data(), rd.data(), MPI_DOUBLE, c);
+        return;
+    }
+    // every pair's doubles in pieces of at most the MPI count, posted in order with one tag (messages
+    // of one pair and tag do not overtake each other); the sender's and the receiver's counts of a
+    // pair agree, so do their pieces
+    std::vector<MPI_Request> req;
+    const auto pieces = [](std::size_t n) { return (n + g_mpi_count_max - 1) / g_mpi_count_max; };
+    for (int p = 0; p < np; ++p)
+        for (std::size_t k = 0; k < pieces(recv_n[static_cast<std::size_t>(p)]); ++k) {
+            const std::size_t at = k * g_mpi_count_max;
+            const std::size_t n = std::min(g_mpi_count_max, recv_n[static_cast<std::size_t>(p)] - at);
+            req.emplace_back();
+            MPI_Irecv(recv + recv_off[static_cast<std::size_t>(p)] + at,
+                      static_cast<int>(n),
+                      MPI_DOUBLE,
+                      p,
+                      0,
+                      c,
+                      &req.back());
+        }
+    for (int p = 0; p < np; ++p)
+        for (std::size_t k = 0; k < pieces(send_n[static_cast<std::size_t>(p)]); ++k) {
+            const std::size_t at = k * g_mpi_count_max;
+            const std::size_t n = std::min(g_mpi_count_max, send_n[static_cast<std::size_t>(p)] - at);
+            req.emplace_back();
+            MPI_Isend(send + send_off[static_cast<std::size_t>(p)] + at,
+                      static_cast<int>(n),
+                      MPI_DOUBLE,
+                      p,
+                      0,
+                      c,
+                      &req.back());
+        }
+    MPI_Waitall(static_cast<int>(req.size()), req.data(), MPI_STATUSES_IGNORE);
 }
 
 void compop_gather_double(const double* send, int n, double* recv, int root, const Comm& comm) {

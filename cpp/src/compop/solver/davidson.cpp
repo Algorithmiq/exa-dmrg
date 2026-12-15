@@ -16,7 +16,6 @@
 #include "compop/solver/davidson.hpp"
 
 #include <algorithm>
-#include <climits>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -33,6 +32,35 @@
 
 namespace compop {
 
+namespace {
+// No candidate index in a vote over the ranks (a vote takes the minimum).
+constexpr double kNoIndex = std::numeric_limits<double>::infinity();
+
+// The cold seed of root i: a small admixture of its own xorshift stream over the n entries plus the
+// basis state at `at` (none when at < 0); sliced, this rank's rows [lo, lo + own) of it in nl doubles
+// (the stream runs from the start, so every rank's rows are those of the whole seed).
+std::vector<double> cold_seed(long n, long at, int i, bool sliced, std::size_t lo, std::size_t own, std::size_t nl) {
+    std::vector<double> v(sliced ? nl : static_cast<std::size_t>(n), 0.0);
+    unsigned long sd = 12345UL + static_cast<unsigned long>(i);
+    const std::size_t end = sliced ? lo + own : static_cast<std::size_t>(n);
+    for (std::size_t j = 0; j < end; ++j) { // the same stream on every rank, so the slices agree
+        sd ^= sd << 13;
+        sd ^= sd >> 7;
+        sd ^= sd << 17;
+        const double x = ((sd % 20001) / 10000.0 - 1.0) * 1e-3;
+        if (!sliced)
+            v[j] = x;
+        else if (j >= lo)
+            v[j - lo] = x;
+    }
+    if (at >= 0 && !sliced)
+        v[static_cast<std::size_t>(at)] += 1.0;
+    else if (at >= 0 && static_cast<std::size_t>(at) >= lo && static_cast<std::size_t>(at) < lo + own)
+        v[static_cast<std::size_t>(at) - lo] += 1.0;
+    return v;
+}
+} // namespace
+
 double davidson(LinearOperator& op,
                 VectorSpace& sp,
                 const Distribution& dist,
@@ -45,7 +73,7 @@ double davidson(LinearOperator& op,
     if (!iterations)
         iterations = &its;
     *iterations = 0;
-    const int n = op.size();
+    const long n = op.size();
     if (n <= 0)
         return 1e18; // empty in-sector (no blocks)
     const int nranks = dist.size();
@@ -54,13 +82,21 @@ double davidson(LinearOperator& op,
     const std::size_t own = lo < static_cast<std::size_t>(n) ? std::min(nl, static_cast<std::size_t>(n) - lo)
                                                              : 0; // real (unpadded) entries in this slice
     const int maxdim = o.fit >= 0 ? sp.fit_agreed(o.maxdim, o.fit, o.release_cd) : sp.fit(o.maxdim);
-    sp.audit(op, h_diag, h_psi);
+    if (!o.sliced)
+        if (h_diag)
+            sp.audit(op, h_diag, h_psi);
     {
         CProfScope _v("mv/vectors");
         sp.allocate(maxdim);
-        sp.load_guess(h_psi);
+        if (o.sliced)
+            sp.load_guess_rows(h_psi);
+        else
+            sp.load_guess(h_psi);
     }
-    sp.load_diag(h_diag, o.diag_partial);
+    if (o.diag_range)
+        sp.load_diag_by(o.diag_range, n, o.diag_partial);
+    else
+        sp.load_diag(h_diag, o.diag_partial);
     // Norms and subspace projections are sums over the whole vector, so every slice reduction
     // needs one small all-reduce. Rank 0's value then decides for everyone (identical in exact
     // lockstep; the broadcast guards against last-digit cross-rank drift desynchronizing the loop).
@@ -79,21 +115,14 @@ double davidson(LinearOperator& op,
         // Cold start: the lowest-diagonal basis state (the target's dominant determinant, O(1)
         // ground-state overlap) plus a small xorshift admixture. A plain fixed-pattern random start
         // can converge onto an excited root (residual < rtol) and poison the whole run.
-        std::vector<double> tmp(static_cast<std::size_t>(n));
-        unsigned long sd = 12345;
-        for (double& x : tmp) { // the same stream on every rank, so the slices agree
-            sd ^= sd << 13;
-            sd ^= sd >> 7;
-            sd ^= sd << 17;
-            x = ((sd % 20001) / 10000.0 - 1.0) * 1e-3;
-        }
+        std::vector<double> tmp = cold_seed(n, -1, 0, o.sliced, lo, own, nl);
         // Seed index = the lowest-diagonal basis state. The caller may hand over only this rank's
         // term share of the diagonal, whose minimum is rank-dependent — and a seed that differs
         // between ranks makes their slices belong to different vectors, which the completions then
         // mix into nonsense. Agree on it: the completed slice is in the space, so take the global
         // minimum value and, among the ranks attaining it, the smallest index.
-        int mi = 0;
-        if (nranks > 1) {
+        long mi = 0;
+        if (nranks > 1 || !h_diag) { // the diagonal in the space: its rows
             std::vector<double> dloc(nl);
             sp.read_diag(dloc.data());
             double best = std::numeric_limits<double>::infinity();
@@ -105,18 +134,25 @@ double davidson(LinearOperator& op,
                 }
             double gbest = best;
             dist.agree_min(gbest);
-            int idx = (bi >= 0 && best == gbest) ? static_cast<int>(bi) : INT_MAX;
+            // the index as a double: exact for every packed length
+            double idx = (bi >= 0 && best == gbest) ? static_cast<double>(bi) : kNoIndex;
             dist.agree_min(idx);
-            if (idx != INT_MAX)
-                mi = idx;
+            if (idx != kNoIndex)
+                mi = static_cast<long>(idx);
         }
         else {
-            for (int i = 1; i < n; ++i)
+            for (long i = 1; i < n; ++i)
                 if (h_diag[i] < h_diag[mi])
                     mi = i;
         }
-        tmp[static_cast<std::size_t>(mi)] += 1.0;
-        sp.load_guess(tmp.data());
+        if (!o.sliced)
+            tmp[static_cast<std::size_t>(mi)] += 1.0;
+        else if (mi >= static_cast<long>(lo) && mi < static_cast<long>(lo + own))
+            tmp[static_cast<std::size_t>(mi) - lo] += 1.0;
+        if (o.sliced)
+            sp.load_guess_rows(tmp.data());
+        else
+            sp.load_guess(tmp.data());
         nr = norm(Vec::V0);
     }
     if (nr < 1e-300)
@@ -205,7 +241,10 @@ double davidson(LinearOperator& op,
         throw std::runtime_error("davidson: no iteration completed");
     {
         CProfScope _v("mv/vectors");
-        sp.store_x(h_psi);
+        if (o.sliced)
+            sp.store_x_rows(h_psi);
+        else
+            sp.store_x(h_psi);
     }
     return lam;
 }
@@ -247,13 +286,13 @@ std::vector<double> svqb(const std::vector<double>& G, int a, const double* base
 }
 
 // The k smallest entries of the diagonal by (value, index), the same on every rank: the indices.
-std::vector<int> lowest_diagonal(VectorSpace& sp, const Distribution& dist, const double* h_diag, int n, int k) {
-    std::vector<int> idx;
-    if (dist.size() <= 1) {
-        std::vector<int> order(static_cast<std::size_t>(n));
-        for (int i = 0; i < n; ++i)
+std::vector<long> lowest_diagonal(VectorSpace& sp, const Distribution& dist, const double* h_diag, long n, int k) {
+    std::vector<long> idx;
+    if (dist.size() <= 1 && h_diag) {
+        std::vector<long> order(static_cast<std::size_t>(n));
+        for (long i = 0; i < n; ++i)
             order[static_cast<std::size_t>(i)] = i;
-        std::partial_sort(order.begin(), order.begin() + k, order.end(), [h_diag](int x, int y) {
+        std::partial_sort(order.begin(), order.begin() + k, order.end(), [h_diag](long x, long y) {
             return h_diag[x] < h_diag[y] || (h_diag[x] == h_diag[y] && x < y);
         });
         idx.assign(order.begin(), order.begin() + k);
@@ -277,29 +316,15 @@ std::vector<int> lowest_diagonal(VectorSpace& sp, const Distribution& dist, cons
         const double mine = next < own ? dloc[loc[next]] : std::numeric_limits<double>::infinity();
         double best = mine;
         dist.agree_min(best);
-        int at = (next < own && mine == best) ? static_cast<int>(lo + loc[next]) : INT_MAX;
+        double at = (next < own && mine == best) ? static_cast<double>(lo + loc[next]) : kNoIndex;
         dist.agree_min(at);
-        if (at == INT_MAX)
+        if (at == kNoIndex)
             break;
-        if (next < own && static_cast<int>(lo + loc[next]) == at)
+        if (next < own && static_cast<double>(lo + loc[next]) == at)
             ++next;
-        idx.push_back(at);
+        idx.push_back(static_cast<long>(at));
     }
     return idx;
-}
-
-// The cold seed of root i: the basis state at `at` plus a small admixture of its own stream.
-std::vector<double> cold_seed(int n, int at, int i) {
-    std::vector<double> v(static_cast<std::size_t>(n));
-    unsigned long sd = 12345UL + static_cast<unsigned long>(i);
-    for (double& x : v) { // the same stream on every rank, so the slices agree
-        sd ^= sd << 13;
-        sd ^= sd >> 7;
-        sd ^= sd << 17;
-        x = ((sd % 20001) / 10000.0 - 1.0) * 1e-3;
-    }
-    v[static_cast<std::size_t>(at)] += 1.0;
-    return v;
 }
 
 } // namespace
@@ -315,11 +340,11 @@ DavidsonRoots davidson_block(LinearOperator& op,
     DavidsonRoots res;
     res.energies.assign(static_cast<std::size_t>(std::max(k, 0)), 1e18);
     res.residuals.assign(static_cast<std::size_t>(std::max(k, 0)), 0.0);
-    const int n = op.size();
+    const long n = op.size();
     if (n <= 0 || k <= 0)
         return res; // empty in-sector (no blocks)
     const int nranks = dist.size();
-    const int kk = std::min(k, n); // the roots the problem holds
+    const int kk = static_cast<int>(std::min<long>(k, n)); // the roots the problem holds
     const int kcap = std::max(1, std::min(kk, o.kcap > 0 ? o.kcap : op.max_cols()));
     sp.set_roots(kk, kcap);
     const int maxdim = o.fit >= 0 ? sp.fit_agreed(o.maxdim, o.fit, o.release_cd) : sp.fit(o.maxdim);
@@ -327,7 +352,10 @@ DavidsonRoots davidson_block(LinearOperator& op,
         throw std::logic_error("davidson_block: a subspace of " + std::to_string(maxdim) + " for " + std::to_string(kk)
                                + " roots (at least " + std::to_string(dav_min_subspace(kk)) + ")");
     sp.allocate(maxdim);
-    sp.load_diag(h_diag, o.diag_partial);
+    if (o.diag_range)
+        sp.load_diag_by(o.diag_range, n, o.diag_partial);
+    else
+        sp.load_diag(h_diag, o.diag_partial);
     // Sums over the rows complete by one small all-reduce, and the authority's values decide.
     auto complete = [&](double* v, std::size_t cnt) {
         if (nranks > 1) {
@@ -400,14 +428,22 @@ DavidsonRoots davidson_block(LinearOperator& op,
         return b2;
     };
 
+    // This rank's rows of the vectors.
+    const std::size_t nl = sp.rows();
+    const std::size_t lo = nl * static_cast<std::size_t>(dist.rank());
+    const std::size_t own = lo < static_cast<std::size_t>(n) ? std::min(nl, static_cast<std::size_t>(n) - lo) : 0;
+    const std::size_t len = o.sliced ? nl : static_cast<std::size_t>(n); // one vector of h_psi
     // The guesses; a zero one is seeded from the lowest diagonal entries.
-    sp.load_block(h_psi, 0, kk);
+    if (o.sliced)
+        sp.load_block_rows(h_psi, 0, kk);
+    else
+        sp.load_block(h_psi, 0, kk);
     std::vector<double> nr = norms(Vec::R, kk);
     std::vector<int> cold;
     for (int i = 0; i < kk; ++i)
         if (nr[static_cast<std::size_t>(i)] < 1e-300)
             cold.push_back(i);
-    std::vector<int> seeds;
+    std::vector<long> seeds;
     auto seed_at = [&](int i) {
         if (seeds.empty())
             seeds = lowest_diagonal(sp, dist, h_diag, n, kk);
@@ -416,18 +452,26 @@ DavidsonRoots davidson_block(LinearOperator& op,
         return seeds[static_cast<std::size_t>(i)];
     };
     for (int i : cold) {
-        const std::vector<double> v = cold_seed(n, seed_at(i), i);
-        sp.load_block(v.data(), i, 1);
+        const std::vector<double> v = cold_seed(n, seed_at(i), i, o.sliced, lo, own, nl);
+        if (o.sliced)
+            sp.load_block_rows(v.data(), i, 1);
+        else
+            sp.load_block(v.data(), i, 1);
     }
     int m = orthonormalize(0, kk);
     if (m < kk) {
         // dependent guesses: the cold seeds of the roots past the independent ones
-        std::vector<double> more(static_cast<std::size_t>(kk - m) * static_cast<std::size_t>(n));
+        std::vector<double> more(static_cast<std::size_t>(kk - m) * len);
         for (int i = m; i < kk; ++i) {
-            const std::vector<double> v = cold_seed(n, seed_at(i), i);
-            std::copy(v.begin(), v.end(), more.begin() + static_cast<std::ptrdiff_t>(i - m) * n);
+            const std::vector<double> v = cold_seed(n, seed_at(i), i, o.sliced, lo, own, nl);
+            std::copy(v.begin(),
+                      v.end(),
+                      more.begin() + static_cast<std::ptrdiff_t>(static_cast<std::size_t>(i - m) * len));
         }
-        sp.load_block(more.data(), 0, kk - m);
+        if (o.sliced)
+            sp.load_block_rows(more.data(), 0, kk - m);
+        else
+            sp.load_block(more.data(), 0, kk - m);
         m += orthonormalize(m, kk - m);
         if (m < kk)
             throw std::runtime_error("davidson_block: no " + std::to_string(kk) + " independent guesses");
@@ -567,7 +611,10 @@ DavidsonRoots davidson_block(LinearOperator& op,
     }
     if (!have_x)
         throw std::runtime_error("davidson_block: no iteration completed");
-    sp.store_block(h_psi, kk);
+    if (o.sliced)
+        sp.store_block_rows(h_psi, kk);
+    else
+        sp.store_block(h_psi, kk);
     for (int i = 0; i < kk; ++i) {
         res.energies[static_cast<std::size_t>(i)] = theta[static_cast<std::size_t>(i)];
         res.residuals[static_cast<std::size_t>(i)] = rn[static_cast<std::size_t>(i)];

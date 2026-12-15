@@ -16,6 +16,11 @@
 
 #include <chrono>
 #include <cstdio>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <random>
+#include <string>
 #include <utility>
 
 #include "compop/comm/mpi.hpp"
@@ -44,9 +49,20 @@ Checkpointer::Checkpointer(const RunContext& ctx,
       order_(std::move(order)),
       conv_(conv),
       max_bond_(max_bond),
-      on_(!dir_.empty() && ctx.comm.root()),
-      prof_(ctx.prof.on()) {
-    if (on_)
+      comm_(ctx.comm),
+      prof_(ctx.prof.on()),
+      parallel_(ctx.cfg.ckpt_parallel != 0) {
+    if (comm_.size > 1) { // rank 0's directory is the save's, and its token names the probes
+        long long n = comm_.root() ? static_cast<long long>(dir_.size()) : 0;
+        compop_bcast_bytes(&n, sizeof n, 0, comm_);
+        dir_.resize(static_cast<std::size_t>(n));
+        compop_bcast_bytes(dir_.data(), dir_.size(), 0, comm_);
+        if (comm_.root())
+            token_ = std::random_device{}();
+        compop_bcast_bytes(&token_, sizeof token_, 0, comm_);
+    }
+    on_ = !dir_.empty();
+    if (on_ && comm_.root())
         integrals_ = integral_fingerprint(fd);
 }
 
@@ -58,8 +74,60 @@ void Checkpointer::half_done(bool fwd, ChainStore& store, const StateBlock& cent
     m.best = conv_.best();
     m.best.max_bond = max_bond_;
     m.best.integrals = integrals_;
-    write_isometry_dir(dir_, m, [&](int k) { return store.isometry(fwd, k); }, &centre);
-    if (prof_)
+    const int np = comm_.size, rank = comm_.rank;
+    if (np <= 1 || !parallel_) {
+        if (comm_.root())
+            write_isometry_dir(dir_, m, [&](int k) { return store.isometry(fwd, k); }, &centre);
+    }
+    else {
+        // rank 0 makes the directory with a probe file of this save, every rank looks for the probe:
+        // the sites are shared out only when every rank sees it (a shared file system)
+        const std::string tmp = dir_ + ".new";
+        const std::filesystem::path probe =
+            std::filesystem::path(tmp) / (".writers_" + std::to_string(token_) + "_" + std::to_string(saves_));
+        std::string why;
+        int ok = 1;
+        if (comm_.root()) {
+            try {
+                begin_isometry_dir(dir_);
+                std::ofstream(probe) << rank << '\n';
+            }
+            catch (const std::exception& e) {
+                ok = 0;
+                why = e.what();
+            }
+        }
+        ++saves_;
+        compop_allreduce_min(ok, comm_);
+        if (!ok)
+            throw std::runtime_error("checkpoint: cannot make the save directory of " + dir_ + (why.empty() ? "" : ": ")
+                                     + why);
+        std::error_code ec;
+        int seen = std::filesystem::exists(probe, ec) ? 1 : 0;
+        compop_allreduce_min(seen, comm_);
+        if (comm_.root())
+            std::filesystem::remove(probe, ec);
+        for (int k = 1; k <= K_ - 2; ++k) {
+            const int writer = seen ? (k - 1) % np : 0;
+            if (writer != rank)
+                continue;
+            try {
+                write_isometry_site(tmp, m, k, store.isometry(fwd, k));
+            }
+            catch (const std::exception& e) {
+                ok = 0;
+                why = e.what();
+                break;
+            }
+        }
+        compop_allreduce_min(ok, comm_); // every site is written before the manifest
+        if (!ok)
+            throw std::runtime_error("checkpoint: a rank could not write its sites of " + dir_
+                                     + (why.empty() ? "" : ": ") + why);
+        if (comm_.root())
+            finish_isometry_dir(dir_, m, &centre);
+    }
+    if (prof_ && comm_.root())
         std::fprintf(stderr,
                      "  [checkpoint] %s isometries saved to %s (%.1f s)\n",
                      fwd ? "system" : "environment",

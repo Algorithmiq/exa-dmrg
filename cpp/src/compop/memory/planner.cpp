@@ -274,6 +274,7 @@ SolvePlan plan_solve(const SolveAgreement& a, std::size_t min_subspace_bytes, co
     const std::size_t free_release = bytes(a.v[SolveAgreement::NegFreeRelease]);
     p.cd_whole = a.v[SolveAgreement::Rolling] > 0.0;
     p.rows = static_cast<long>(a.v[SolveAgreement::Rows]);
+    p.parts = static_cast<long>(a.v[SolveAgreement::Parts]);
     p.release_cd = k.cd_release != 0 && free < min_subspace_bytes && free_release > free;
     p.dav_free = p.release_cd ? free_release : free;
     p.rehydrate = a.v[SolveAgreement::CdGone] > 0.0 || p.release_cd;
@@ -288,10 +289,12 @@ SolvePlan plan_solve(const SolveAgreement& a, int k, int np, const PlannerKnobs&
     const std::size_t column = bytes(a.v[SolveAgreement::NegColumn]);
     p.cd_whole = a.v[SolveAgreement::Rolling] > 0.0;
     p.rows = static_cast<long>(a.v[SolveAgreement::Rows]);
-    const int rows = static_cast<int>(p.rows);
+    p.parts = static_cast<long>(a.v[SolveAgreement::Parts]);
+    const long rows = p.rows;
+    const std::size_t parts = static_cast<std::size_t>(std::max(p.parts, 0L));
     const auto fits = [&](std::size_t f, int kc) {
         const std::size_t have = f + static_cast<std::size_t>(k - kc) * column;
-        return rows <= 0 || have >= dav_working_bytes(dav_min_subspace(k), rows, np, k, kc);
+        return rows <= 0 || have >= dav_working_bytes(dav_min_subspace(k), rows, np, k, kc, parts);
     };
     p.kcap = 1;
     bool found = false;
@@ -312,7 +315,7 @@ SolvePlan plan_solve(const SolveAgreement& a, int k, int np, const PlannerKnobs&
     return p;
 }
 
-int plan_host_kcap(int k, int maxdim, int n, int np, std::size_t column_bytes, std::size_t free_bytes) {
+int plan_host_kcap(int k, int maxdim, long n, int np, std::size_t column_bytes, std::size_t free_bytes) {
     if (k <= 1 || free_bytes == std::numeric_limits<std::size_t>::max())
         return std::max(k, 1);
     for (int kc = k; kc >= 1; --kc)

@@ -40,7 +40,7 @@ struct SymmetryRules;
 
 // Rows per rank when a vector of length n is split into np equal slices: the length is padded up
 // to a multiple of np. n itself at one rank.
-inline std::size_t row_slice_len(int n, int np) {
+inline std::size_t row_slice_len(long n, int np) {
     return np <= 1 ? static_cast<std::size_t>(n)
                    : (static_cast<std::size_t>(n) + np - 1) / static_cast<std::size_t>(np);
 }
@@ -117,16 +117,17 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
                                               bool whole_sectors = false);
 
 // The cut of a block under the matvec by cells: per column its row ranges, ascending by sector, at
-// most one range of a sector per column; a sector of no rows or no weight is in none. Sector s weighs
-// weight[s] per row. The pieces go to the columns the costliest first, each onto the column of the
-// least cost so far. ranges 0: every sector is one piece. 1: a sector costlier than a column's share
-// is cut into pieces of that cost and a rest; when the heaviest column then passes the share by more
-// than 2 %, the pieces are placed again onto the column with the most room under the share, a piece
-// larger than that room (by more than half a row and 1 % of the share) cut to fill it and its rest
-// placed later, and the more balanced placement is taken. 2: every sector of at least `cols` rows is
-// cut into `cols` equal pieces. A column's pieces of one sector are joined into one range. One cut
-// for every operator of the block, so the cells' shares of a term's operator partition all its
-// blocks. The same on every rank for the same input.
+// most one range of a sector per column; every row of every sector is in exactly one column, a sector
+// of no rows in none. Sector s weighs weight[s] per row. The pieces go to the columns the costliest
+// first, each onto the column of the least cost so far; a sector without a finite positive weight
+// goes whole to the column of the least cost after them. ranges 0: every sector is one piece. 1: a
+// sector costlier than a column's share is cut into pieces of that cost and a rest; when the heaviest
+// column then passes the share by more than 2 %, the pieces are placed again onto the column with the
+// most room under the share, a piece larger than that room (by more than half a row and 1 % of the
+// share) cut to fill it and its rest placed later, and the more balanced placement is taken. 2: every
+// sector of at least `cols` rows is cut into `cols` equal pieces. A column's pieces of one sector are
+// joined into one range. One cut for every operator of the block, so the cells' shares of a term's
+// operator partition all its blocks. The same on every rank for the same input.
 using CellCut = std::vector<std::vector<RowRange>>;
 CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight, int cols, int ranges);
 
@@ -218,7 +219,7 @@ public:
     virtual int pq_output_owner(int mi, int mj) const = 0;
     // Rows of a packed vector of length n that each rank holds (the Davidson subspace is
     // distributed by rows; the length is padded to a multiple of the rank count).
-    virtual std::size_t vector_slice_len(int n) const = 0;
+    virtual std::size_t vector_slice_len(long n) const = 0;
 
     // The matvec units of this rank: above one rank, stable-sorts `units` by owner and returns
     // this rank's contiguous [lo, hi); at one rank the list is untouched and [0, size).
@@ -359,7 +360,7 @@ public:
     int replicated_owner() const override { return 0; }
     int pq_source_owner(int mi, int mj) const override { return pair_owner(mi, mj); }
     int pq_output_owner(int mi, int mj) const override { return pair_owner(mi, mj); }
-    std::size_t vector_slice_len(int n) const override;
+    std::size_t vector_slice_len(long n) const override;
     void agree_min(int& v) const override;
     void agree_min(double& v) const override;
     void agree_max(int& v) const override;

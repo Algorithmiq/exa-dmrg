@@ -51,7 +51,7 @@ struct GemmRun {
 // holds the element. The rectangles of one σ block are disjoint.
 struct ReduceRun {
     long s_off = 0;
-    int len = 0;
+    long len = 0;
     int lo = 0, hi = 0;
     int cols = 0, r0 = 0, c0 = 0, rc = 0;
 };

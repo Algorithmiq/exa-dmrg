@@ -323,6 +323,7 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
     };
     if (region) {
         form(shape_placer(place, 0), shape_placer(place, 1));
+        h.s_parts = {sp[0], sp[1]};
         return;
     }
     form(SPlacer(), SPlacer());
@@ -335,6 +336,7 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
         for (auto& kv : S)
             keep_rows(kv.second.facs, s->rows(kv.first[0], kv.first[1], dist.rank()));
     }
+    h.s_parts = {sp[0], sp[1]};
 }
 
 // The S split of an SU(2) bond, as form_split_s over the SU(2) costs: the S' keys {i, 0}, each against
@@ -534,6 +536,7 @@ CompH build_comp(const RunContext& run,
     };
     if (!split_on)
         form_comp_s({}, {});
+    h.s_region = dist.distributed() && s_device && s_done == Distribution::SCompletion::DeviceRegion;
     {
         CProfScope _cpqf("build/compPQ-form");
         // comp-P/Q live on the complementary side only: sys_normal ⇒ env carries P/Q, else sys does.

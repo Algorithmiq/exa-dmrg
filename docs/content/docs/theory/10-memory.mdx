@@ -150,10 +150,13 @@ Four kinds of data are written:
   worker threads, so that a long write never delays a read, and a block that is still waiting
   to be written is moved to the front of the queue when the sweep is about to read it again.
 - **Isometries:** The isometry of a bond ([chapter 6](/theory/06-block-sparse#eq-blockc)) is
-  written at the end of its bond. The opposite sweep direction and the measurements read it
+  written at the end of its bond, in the background (`iso_async`); every rank waits for its
+  writes at both ends of a half sweep. The opposite sweep direction and the measurements read it
   back.
 - **Warm-start guesses:** The starting vectors of the Davidson solver for both sweep
-  directions.
+  directions. A bond whose two-site vector is distributed over the ranks
+  ([chapter 11](/theory/11-mpi#sec-mpi-psi-parts)) has every rank write its own part, in the
+  background; a whole vector is written by rank 0.
 - **The spill files of the pair operators:** They belong to the host-offload of the next
   section.
 
@@ -170,7 +173,8 @@ next two sections address.
 `BlockPager`
 ([`cpp/src/compop/store/block_pager.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/block_pager.cpp))
 owns the scratch directory and the files (`blk_L_<i>.bin` and `blk_R_<i>.bin` for blocks,
-`Cs_<b>.bin` and `Ce_<b>.bin` for isometries, `Gf_<b>.bin` and `Gb_<b>.bin` for guesses,
+`Cs_<b>.bin` and `Ce_<b>.bin` for isometries, `Gf_<b>.bin` and `Gb_<b>.bin` for guesses and
+`Pf_<b>.bin` and `Pb_<b>.bin` for a rank's part of a distributed guess,
 `ab_L_<i>.bin` and `ab_R_<i>.bin` for the spill files). The directory name comes from
 `ooc_scratch_root` and `unique_scratch_suffix`. `AsyncOoc`
 ([`cpp/src/compop/store/async_ooc.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/store/async_ooc.cpp))
@@ -308,12 +312,20 @@ The sets of @fig-bond-memory are:
   pair operators they are formed from.
 - **Matvec operators and vectors:** The packed operands of the matrix–vector product, the
   vectors $\Psi$ and $\sigma$ and the two intermediates of [chapter 7](/theory/07-matvec).
-- **Davidson subspace:** The Krylov vectors of the solver.
+  Above one rank the product runs in windows ([chapter 11](/theory/11-mpi#sec-mpi-windows)), and
+  the vectors are its input and output windows, about one vector each (the lean pipeline: two
+  output window buffers).
+- **Davidson subspace:** The Krylov vectors of the solver, a rank's rows of each; without the
+  windows also the whole input and output of the product above one rank.
 - **Executor pool and scratch:** The intermediates of the forming and of the growth
   ([chapter 9](/theory/09-gpu)).
 - **Dense batches:** The buffers of the density matrix, of its eigensolves on the device and
   of the prediction.
 - **Grow context:** The operators of the source block that the growth reads, and the isometry.
+  With `grow_s_mv` = 1 also the $S'$ of the growing half that the matrix–vector product
+  completed: it stays in host memory on the ranks that hold it from the matrix–vector product
+  to the growth (about $1/n_p$ of the half's $S'$ per rank), and the growth uploads it with the
+  isometry to project it.
 
 <Callout title="In the code">
 
@@ -638,6 +650,17 @@ the recipes of the forming ([chapter 7](/theory/07-matvec)). This transient is f
 the device holds the plan, before the Davidson iterations begin. In the same way the source
 block of a growth is freed as soon as the growth has read it, so that the old and the new
 block overlap only briefly.
+
+The two-site vector itself takes host memory on every rank: the guesses, the converged roots
+and the diagonal of the solve, $(2k + 2)\,|\Psi|$ for $k$ roots when every rank holds the
+whole vector. Above one rank the vector stays distributed between the bonds
+([chapter 11](/theory/11-mpi#sec-mpi-psi-parts)): a rank holds the diagonal and its packed form
+in full, and of each root only its share, the part of the guess, its row slices, the buffers of
+the regroup and the part of the converged root, about $(2 + 5k/n_p)\,|\Psi|$. When the product
+runs in windows ([chapter 11](/theory/11-mpi#sec-mpi-windows)) the diagonal is evaluated window by
+window, and its $2\,|\Psi|$ become two window buffers. The host forecast
+books the one or the other (`forecast_host`); a consumer that gathers the whole vector
+(the noise, the measurements) holds one copy more while it runs.
 
 Memory that a program frees is not automatically returned to the operating system. The
 allocator of the C library keeps it for later use, and the memory the process occupies would

@@ -105,18 +105,25 @@ public:
     // Read one isometry ahead in the background (the far one of a bond's prediction, known at the
     // bond's start); load_cs / load_ce take it when it is the one asked for. One read at a time.
     void prefetch_iso(bool sys, int b);
+    // With Config::iso_async the saves above write in the background, one at a time: this waits for
+    // the last one on every rank, then a barrier, so that every rank reads complete files after it
+    // (the shared copy is rank 0's). A half reads the isometries of its own side only after it
+    // (the checkpoint); the other side's were written in the half before. Collective out of core.
+    void iso_saves_done();
     // The isometry of site k on one side (sys: the system chain): a fresh copy from the pager out
     // of core, else from memory.
     BlockC isometry(bool sys, int k);
 
-    // The warm starts are the same on every rank (each bond's Ψ is), so only rank 0 keeps them on
-    // disk, root i ≥ 1 under the entry <tag>r<i>. load_guess is collective: rank 0 reads the entries
-    // and hands their bytes to the others; the loaded state carries the run's roots, those the file
-    // lacks empty.
+    // A whole warm start is the same on every rank, so only rank 0 keeps it on disk, root i ≥ 1 under
+    // the entry <tag>r<i>. A distributed one (StateBlock::part) is kept by every rank, its own part
+    // under the entry P<direction> (Pf, Pb, Pfr<i>, ...) in its own directory. load_guess is
+    // collective: when every rank has the part entry each reads its own back, else rank 0 reads the
+    // whole entry and hands its bytes to the others; the loaded state carries the run's roots, those
+    // the file lacks empty. Saving one form of an entry removes the other.
     void save_guess(const char* tag, int b, const StateBlock& v);
     bool load_guess(const char* tag, int b, StateBlock& out);
-    // Remove the warm-start entries of roots `root` and above at every bond (rank 0, out of core):
-    // the roots of an earlier run of more roots.
+    // Remove the warm-start entries of roots `root` and above at every bond (out of core): the roots
+    // of an earlier run of more roots. Collective.
     void drop_guesses_from(int root);
     // The per-direction warm start of bond b: out of core it is loaded at the top of its bond, saved
     // and freed at the bottom (it is only reused by the same bond in the next half of the same
@@ -175,6 +182,17 @@ private:
 
     // One entry of a warm start: rank 0 reads it and hands it to the others. Collective.
     bool load_entry(const std::string& tag, int b, DotBlockVec& out);
+    // A distributed warm start: this rank's part written in the background (one write at a time),
+    // the whole entry removed; the wait for the write.
+    void save_part(const char* tag, int b, StateBlock&& v);
+    void wait_part_save();
+    std::future<void> part_save_;
+    // The first error of a background write on this rank (empty: none). The waits never throw; the
+    // next vote (iso_saves_done, load_guess) stops every rank together with it.
+    std::string bg_error_;
+    void take_bg(std::future<void>& f);
+    // Every rank stops when a background write failed on any rank. Collective.
+    void bg_vote();
 
     const RunContext& ctx_;
     int K_;
@@ -185,6 +203,12 @@ private:
     std::vector<BlockShape> shape_l_, shape_r_;
     GpuBondCtx ab_ctx_;
     int ab_win_r_ = -100;
+    // The background write of an isometry (Config::iso_async), its tag and bond, and the wait for it.
+    std::future<void> iso_save_;
+    std::string iso_save_tag_;
+    int iso_save_b_ = -1;
+    void wait_iso_save();
+    void save_iso(const char* tag, int b, BlockC& c);
     // The isometry read ahead (prefetch_iso), after the pager it reads through.
     std::future<BlockC> iso_ahead_;
     bool iso_ahead_sys_ = false;

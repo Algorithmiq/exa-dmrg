@@ -137,7 +137,20 @@ OperandCensus operand_census(const ChainExpander& ex,
 
 } // namespace
 
-PlanBudget CompMatvec::plan_budget_for(bool tight, long n) const {
+VecWindows CompMatvec::device_windows() const {
+    const RunContext& run = *run_;
+    const PsiLayout& L = ex_->layout();
+    const int np = run.dist.size();
+    if (!vec_windows_on(run.cfg, run.sym.spin_adapted(), np) || L.order != PsiOrder::QGroup || L.total <= 0)
+        return {};
+    return plan_vec_windows(L,
+                            u1_group_shifts(),
+                            vec_window_doubles(run.cfg.mv_window_doubles, L.total),
+                            np,
+                            run.cfg.mv_window_lean != 0);
+}
+
+PlanBudget CompMatvec::plan_budget_for(bool tight, long n, const VecWindows& windows) const {
     const MatvecMemory mem = matvec_memory(tight);
     const OperandCensus census = operand_census(*ex_, h, op_ctx_, mem.stash > 0 ? compop_park_stash_get() : nullptr);
     PlanRequest req;
@@ -149,6 +162,11 @@ PlanBudget CompMatvec::plan_budget_for(bool tight, long n) const {
     req.cols = columns();
     req.chunk_budget = chunk_budget_;
     req.ranks = run.comm.size;
+    if (!windows.empty()) { // the executor's windows and the space's rows instead of whole vectors
+        req.parts = windows.rows;
+        req.win_psi = windows.in_doubles;
+        req.win_sig = windows.sig_len + (columns() > 1 ? windows.sig_doubles : 0);
+    }
     // a tight rebuild after the ranks agreed on the solve: the region is released only where they
     // agreed the grow re-hydrates it
     if (const SolvePlan* sp = tight ? run.mem.solve_plan() : nullptr)
@@ -177,11 +195,12 @@ MatvecPlan CompMatvec::make_device_plan(bool tight) const {
     if (!ex_)
         throw std::logic_error("CompMatvec: the plan of a bond that was not built");
     ex_->prepare();
-    PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
+    const VecWindows windows = device_windows();
+    PlanBudget pb = plan_budget_for(tight, ex_->layout().total, windows);
     if (roots() > 1) // U and V are held once per column
         pb.uv_budget = std::max(1L, pb.uv_budget / roots());
     prepare_matvec_residency(*run_, pb);
-    MatvecPlan p = compile_plan(pb);
+    MatvecPlan p = compile_plan(pb, windows.empty() ? nullptr : &windows);
     p.released_bytes = pb.released;
     return p;
 }
@@ -193,7 +212,7 @@ MatvecPlan CompMatvec::make_host_plan() const {
     return compile_plan(host_plan_budget(chunk_budget_));
 }
 
-MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
+MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb, const VecWindows* windows) const {
     // The units are this rank's (build): under MPI each rank's plan (and its d_op upload/forming
     // set) covers its own units — the σ it produces is partial and the driver completes it.
     // Content dedup: the factors feeding the matvec store their blocks as separate copies, so
@@ -215,7 +234,7 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
     FormingSet forming;
     forming.entries = &h.comp_forms;
     CompileStats st;
-    MatvecPlan p = PlanCompiler(pol, operands, forming).compile(*ex_, pb, &st);
+    MatvecPlan p = PlanCompiler(pol, operands, forming).compile(*ex_, pb, &st, windows);
 
     if (prof_level() >= 3) // plan phase timings — deep debug only
         std::fprintf(stderr,

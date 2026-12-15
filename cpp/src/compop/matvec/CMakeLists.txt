@@ -15,6 +15,7 @@ target_sources(
     psi_layout.cpp
     schedule.cpp
     term_cost.cpp
+    windows.cpp
 )
 
 target_sources(

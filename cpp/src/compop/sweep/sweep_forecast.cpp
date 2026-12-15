@@ -22,6 +22,7 @@
 #include "compop/algebra/dotblocks.hpp" // comp_s_by_columns
 #include "compop/backend/memory.hpp"
 #include "compop/matvec/estimate.hpp"
+#include "compop/matvec/windows.hpp"
 #include "compop/memory/planner.hpp"
 #include "compop/renorm/estimate.hpp"
 #include "compop/solver/davidson.hpp"
@@ -129,7 +130,15 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     md.op = op.formed + op.upload;
     const int k = std::max(in.nroots, 1);
     const std::size_t kk = static_cast<std::size_t>(k);
-    md.work = 2 * psi * kk + 2 * (std::size_t{16} << 20);
+    // a windowed matvec holds its input slots and σ window buffers (and the staging of one
+    // window's columns) instead of Ψ and σ, and the Davidson its parts without the whole-length pair
+    const VecWindows vw = vec_windows_on(cfg, run.sym.spin_adapted(), np) && !L.empty() && !R.empty()
+                              ? vec_windows_of(in.target, L.secs, R.secs, cfg, np)
+                              : VecWindows{};
+    md.work =
+        (vw.empty() ? 2 * psi : static_cast<std::size_t>(vw.in_doubles + vw.sig_len + (k > 1 ? vw.sig_doubles : 0)))
+            * kk
+        + 2 * (std::size_t{16} << 20);
     forecast_matvec(md, f);
     const int min_dim = dav_min_subspace(k);
     const int maxdim = k > 1 ? std::max(cfg.dav_maxdim, min_dim) : cfg.dav_maxdim;
@@ -137,8 +146,9 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
                         : cfg.dav_reserve_dim < 0 ? std::min(maxdim, min_dim)
                                                   : maxdim;
     { // the working subspace as dav_working_bytes counts it, over a Ψ that may pass 32 bits here
-        const std::size_t nl = (psi + static_cast<std::size_t>(np) - 1) / static_cast<std::size_t>(np);
-        const std::size_t full = np <= 1 ? 0 : 2 * kk * nl * static_cast<std::size_t>(np);
+        const std::size_t nl = vw.empty() ? (psi + static_cast<std::size_t>(np) - 1) / static_cast<std::size_t>(np)
+                                          : static_cast<std::size_t>(vw.rows);
+        const std::size_t full = np <= 1 || !vw.empty() ? 0 : 2 * kk * nl * static_cast<std::size_t>(np);
         f.add(MemTag::Davidson,
               ((2 * static_cast<std::size_t>(dav_dim) + 3 * kk + 3) * nl + full) * kD + kDavVramMarginBytes,
               MemPhase::Davidson,
@@ -165,6 +175,12 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         gi.comps_slab = bi.comps_slab;
         ext_x = fwd ? orbs_between(b, K - 1) : orbs_between(0, b + 1);
         ext_y = fwd ? orbs_between(b + 1, K - 1) : orbs_between(0, b);
+        // the grown S from the matvec's S' of this half: the half's comp-S this rank holds
+        if (cfg.grow_s_mv == 1 && np > 1 && !run.sym.spin_adapted()) {
+            gi.s_from_mv = true;
+            gi.s_split = s_split_at(np, n_one_channels(run.sym) * K, cfg.s_split, run.sym);
+            gi.kept_s = estimate_comp_s_doubles(run, src, ext_y, fwd, rank, np, gi.s_split);
+        }
         gi.stash_cap = forecast_grow_placed(run, src, ext_x, Y, ext_y, gi, f, device);
     }
     // host: the blocks the bond holds and the solve's vectors
@@ -183,7 +199,13 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
             add_block(in.R[static_cast<std::size_t>(i)], orbs_between(0, i - 1));
         }
     }
-    forecast_host(in.host_base, blocks, psi, f, k);
+    forecast_host(in.host_base,
+                  blocks,
+                  psi,
+                  f,
+                  k,
+                  psi_parts_at(run, b, K, false) ? np : 1,
+                  static_cast<std::size_t>(2 * vw.sig_doubles));
     // out of core the A/B the stash does not hold go to the pager when the grow's host memory would
     // pass the room
     const std::size_t room_host = plan_host_room(in.cap);
@@ -195,7 +217,13 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
         f = before_grow;
         gi.ab_streamed = true;
         forecast_grow(run, src, ext_x, Y, ext_y, gi, f);
-        forecast_host(in.host_base, blocks, psi, f, k);
+        forecast_host(in.host_base,
+                      blocks,
+                      psi,
+                      f,
+                      k,
+                      psi_parts_at(run, b, K, false) ? np : 1,
+                      static_cast<std::size_t>(2 * vw.sig_doubles));
     }
     // the modes, each adding its change to the previous ones
     const std::size_t grown = f.named_bytes(MemPhase::Grow, MemSpace::Host, "grown block");

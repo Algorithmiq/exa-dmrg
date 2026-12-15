@@ -31,6 +31,11 @@ namespace compop {
 struct StateBlock {
     std::vector<DotBlockVec> roots;
     std::vector<double> weights;
+    // A distributed state: the roots hold only this rank's blocks (the q-groups it owns, see
+    // solver/psi_dist.hpp), and `held` says whether the state as a whole holds anything, the same on
+    // every rank.
+    bool part = false;
+    bool held = false;
 
     // One root of weight 1.
     static StateBlock single(DotBlockVec psi) {
@@ -42,8 +47,10 @@ struct StateBlock {
 
     // Number of roots.
     int nroots() const { return static_cast<int>(roots.size()); }
-    // No root, or none that holds a state.
+    // No root, or none that holds a state (for a part: the state as a whole).
     bool empty() const {
+        if (part)
+            return !held || roots.empty();
         for (const DotBlockVec& r : roots)
             if (!r.empty())
                 return false;

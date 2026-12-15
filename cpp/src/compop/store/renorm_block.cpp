@@ -26,6 +26,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <unordered_map>
@@ -38,6 +39,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/transfer.hpp"
+#include "compop/comm/commledger.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"     // the host reductions
 #include "compop/comm/mpi_ops.hpp" // compop_allreduce_bsops — S/H partial completion
@@ -705,6 +707,10 @@ struct CdSlot {
     bool is_des;
     OperandId id;
     bool adj = false; // a cre slot whose des is registered on it
+    int owner = -1;   // the rank that holds the values
+    int key = -1;     // its operator: the index of (block, orbital, spin) in the walk
+    int blk = -1;     // its block (0 or 1) and its bra and ket sectors there
+    int bra = -1, ket = -1;
 };
 struct CdFill {
     const double* host;
@@ -714,6 +720,9 @@ struct CdLayout {
     std::vector<CdSlot> reg;
     std::vector<CdFill> fills; // this rank's owned cre slots
     std::size_t cre_tot = 0;   // the region holds cre only
+    int keys = 0;              // the cre operators
+    // per block the rows of its sectors
+    std::array<std::vector<int>, 2> sec_rows;
 };
 namespace {
 // The region holds cre only, and each des key is registered on its cre slot as the transpose: des =
@@ -725,31 +734,41 @@ CdLayout cd_layout(const Distribution& dist, const RenormBlock* A, const RenormB
     std::vector<CdSlot>& reg = lay.reg;
     std::vector<CdFill>& fills = lay.fills;
     std::size_t tot = 0;
+    for (int b = 0; b < 2; ++b)
+        if (bl[b])
+            for (const SecRange& sr : bl[b]->secs)
+                lay.sec_rows[static_cast<std::size_t>(b)].push_back(sr.len);
     auto walk = [&](bool des_pass) {
-        for (const RenormBlock* Xp : bl) {
+        int key = 0;
+        for (int b = 0; b < 2; ++b) {
+            const RenormBlock* Xp = bl[b];
             if (!Xp || Xp->dim() == 0)
                 continue;
             const RenormBlock& X = *Xp;
             for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
-                for (int sp = 0; sp < 2; ++sp) {
+                for (int sp = 0; sp < 2; ++sp, ++key) {
                     const BlockSparseOp& cre = X.cre[a][sp];
-                    const bool owned = owner_of(dist, cre) == dist.rank();
+                    const int owner = owner_of(dist, cre);
+                    const bool owned = owner == dist.rank();
                     const BlockSparseOp* des = a < X.des.size() ? &X.des[a][sp] : nullptr;
                     for (int x = 0; x < cre.nblocks(); ++x) {
                         const std::size_t n = static_cast<std::size_t>(cre.brows(x)) * cre.bcols(x);
                         if (!n)
                             continue;
                         if (!des_pass) {
-                            reg.push_back({tot, n, false, operand_id(cre, x)});
+                            reg.push_back(
+                                {tot, n, false, operand_id(cre, x), false, owner, key, b, cre.bra[x], cre.ket[x]});
                             if (owned)
                                 fills.push_back({cre.blk[x].data().data(), tot, n});
                             tot += n;
                         }
                         else if (des && x < des->nblocks())
-                            reg.push_back({0, n, true, operand_id(*des, x)});
+                            reg.push_back(
+                                {0, n, true, operand_id(*des, x), false, owner, key, b, cre.bra[x], cre.ket[x]});
                     }
                 }
         }
+        lay.keys = key;
     };
     walk(/*des_pass=*/false);
     lay.cre_tot = tot;
@@ -1030,8 +1049,12 @@ std::size_t compop_cd_stream_reserve_bytes() {
     for (std::size_t k : cds().need)
         if (seen.insert(cds().lay.reg[k].off).second)
             need += cds().lay.reg[k].n;
-    const std::size_t slice =
+    std::size_t slice =
         std::min(cds().lay.cre_tot, static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)));
+    // the gather holds a slice in equal chunks over the ranks plus this rank's chunk to send
+    const std::size_t np = static_cast<std::size_t>(std::max(1, compop_mpi().size));
+    if (compop_cfg().cd_gather != 0 && np > 1)
+        slice = (slice / np + 1) * (np + 1);
     return (slice + need) * sizeof(double);
 }
 bool compop_cd_stream_served() {
@@ -1054,8 +1077,429 @@ bool compop_cd_stream_slot(const OperandHandle& h, std::size_t* off, std::size_t
     return true;
 }
 
+const double* CdSlice::find(std::size_t off) const {
+    const auto it =
+        std::lower_bound(slots.begin(),
+                         slots.end(),
+                         off,
+                         [](const std::pair<std::size_t, const double*>& a, std::size_t o) { return a.first < o; });
+    return it != slots.end() && it->first == off ? it->second : nullptr;
+}
+
+namespace {
+// Cuts of a run of slots of the given lengths into slices of at most `budget` doubles at slot ends
+// (a longer slot is a slice of its own): the slot indices where the slices start, and the count.
+std::vector<std::size_t> slice_cuts(const std::vector<std::size_t>& len, std::size_t budget) {
+    std::vector<std::size_t> cuts{0};
+    std::size_t acc = 0;
+    for (std::size_t i = 0; i < len.size(); ++i) {
+        if (acc + len[i] > budget && i > cuts.back()) {
+            cuts.push_back(i);
+            acc = 0;
+        }
+        acc += len[i];
+    }
+    cuts.push_back(len.size());
+    return cuts;
+}
+
+// The streamed region's slices as the all-reduce of the whole cre prefix: every slice [lo, hi) of the
+// prefix, the owners' slots uploaded into zeros and summed over the ranks.
+void cd_stream_reduce(const CdLayout& lay,
+                      std::size_t budget,
+                      const std::function<void(const CdSlice&)>& keep,
+                      const std::function<void(const CdSlice&)>& visit) {
+    // Slices over the cre prefix, cut at slot ends (the cre slots tile [0, cre_tot) in order).
+    std::vector<std::size_t> cuts{0};
+    for (const CdSlot& sl : lay.reg) {
+        if (sl.is_des)
+            continue;
+        const std::size_t end = sl.off + sl.n;
+        if (end - cuts.back() > budget && sl.off > cuts.back())
+            cuts.push_back(sl.off);
+    }
+    if (lay.cre_tot > cuts.back())
+        cuts.push_back(lay.cre_tot);
+    for (std::size_t c = 0; c + 1 < cuts.size(); ++c) {
+        const std::size_t lo = cuts[c], hi = cuts[c + 1];
+        double* dev = gpu_region_scratch_slot(hi - lo, 0); // zeroed
+        for (const CdFill& f : lay.fills)
+            if (f.off >= lo && f.off < hi)
+                gpu_region_h2d(dev, f.off - lo, f.host, f.n);
+        gpu_allreduce_region(dev, hi - lo); // disjoint owner slots + zeros: the sum is the union
+        const double np = static_cast<double>(std::max(1, compop_mpi().size));
+        cprof_add("cd/in-GB", 2.0 * (np - 1.0) / np * static_cast<double>(hi - lo) * 8e-9);
+        CdSlice sl;
+        for (const CdSlot& r : lay.reg)
+            if (!r.is_des && r.off >= lo && r.off < hi)
+                sl.slots.push_back({r.off, dev + (r.off - lo)});
+        keep(sl);
+        visit(sl);
+    }
+}
+
+// The streamed region's slices as the cre operators each rank reads. The ranks first share which
+// operators they read and how: whole (a term operand, the grow's need region) or as a forming source.
+// An operator that more than a quarter of the ranks read besides its owner is wide: the wide slots are
+// laid end to end, and per slice the owners scatter their slots in equal chunks over the ranks (host
+// MPI, from the host stores) and an all-gather assembles the slice on every rank. Under the matvec by
+// cells with cd_windows a forming source of the complementary block is read only in the rows and the
+// columns of its column's cells (a formed block holds the rows of its cells; a source read transposed
+// gives them from its columns), so a wide slot of that block goes to each column as these windows,
+// scattered over the column's ranks and all-gathered in the column, into a zeroed slice. The others,
+// and every slot a rank reads whole that the slices do not hold whole, go from their owners to their
+// readers (host MPI, by rounds of at most `budget` doubles), and every rank uploads what it reads.
+// The wire volume per rank is the wide slots once (their windows: about 2/P_c of them) plus its
+// narrow ones, where the all-reduce of the whole prefix moves both blocks' cre twice.
+void cd_stream_gather(const CdLayout& lay,
+                      std::size_t budget,
+                      const std::vector<char>& read_kind,
+                      const std::function<void(const CdSlice&)>& keep,
+                      const std::function<void(const CdSlice&)>& visit) {
+    const Comm& comm = compop_mpi();
+    const int np = comm.size, me = comm.rank;
+    const std::size_t nkeys = static_cast<std::size_t>(lay.keys), stride = std::max<std::size_t>(nkeys, 1);
+    // Who reads which operator and how: 0 not, 1 as a forming source, 2 whole.
+    std::vector<double> mine(stride, 0.0), all(stride * static_cast<std::size_t>(np), 0.0);
+    for (std::size_t k = 0; k < nkeys; ++k)
+        mine[k] = static_cast<double>(read_kind[k]);
+    {
+        CommLabel _l("cd/need");
+        compop_allgather_doubles(mine.data(), all.data(), stride, comm);
+    }
+    const auto kind = [&](int r, int key) {
+        return static_cast<int>(all[static_cast<std::size_t>(r) * stride + static_cast<std::size_t>(key)]);
+    };
+    std::vector<int> key_owner(nkeys, -1), key_blk(nkeys, -1);
+    std::vector<std::vector<int>> readers(nkeys); // the ranks besides the owner that read a key
+    std::vector<const CdSlot*> cre;
+    for (const CdSlot& r : lay.reg)
+        if (!r.is_des) {
+            cre.push_back(&r);
+            key_owner[static_cast<std::size_t>(r.key)] = r.owner;
+            key_blk[static_cast<std::size_t>(r.key)] = r.blk;
+        }
+    for (std::size_t k = 0; k < nkeys; ++k)
+        for (int r = 0; r < np; ++r)
+            if (r != key_owner[k] && kind(r, static_cast<int>(k)) != 0)
+                readers[k].push_back(r);
+    const auto wide = [&](int key) { return static_cast<int>(readers[static_cast<std::size_t>(key)].size()) * 4 > np; };
+    // The windows: the block whose operators some rank reads as forming sources, when it is one block
+    // and the bond's matvec runs by cells.
+    const RunContext* run = current_run();
+    int win_blk = -1;
+    if (run && run->dist.cells() && run->dist.grid().cols > 1 && compop_cfg().cd_windows != 0) {
+        std::array<bool, 2> formed{false, false};
+        for (std::size_t k = 0; k < nkeys; ++k)
+            for (int r = 0; r < np && key_blk[k] >= 0; ++r)
+                if (kind(r, static_cast<int>(k)) == 1)
+                    formed[static_cast<std::size_t>(key_blk[k])] = true;
+        if (formed[0] != formed[1])
+            win_blk = formed[0] ? 0 : 1;
+    }
+    const auto windowed = [&](const CdSlot& r) { return r.blk == win_blk && wide(r.key); };
+    std::unordered_map<std::size_t, const double*> host_of;
+    for (const CdFill& f : lay.fills)
+        host_of.emplace(f.off, f.host);
+
+    // The cells' rows of the windowed block per column and sector: [lo, hi).
+    const Grid grid = run ? run->dist.grid() : Grid{np, 1};
+    std::vector<std::vector<std::array<int, 2>>> cut;
+    if (win_blk >= 0) {
+        const std::vector<int>& rows = lay.sec_rows[static_cast<std::size_t>(win_blk)];
+        const CellCut cc = run->dist.cell_cut(rows);
+        cut.assign(static_cast<std::size_t>(grid.cols), std::vector<std::array<int, 2>>(rows.size(), {0, 0}));
+        for (int c = 0; c < grid.cols; ++c)
+            for (const RowRange& rr : cc[static_cast<std::size_t>(c)])
+                cut[static_cast<std::size_t>(c)][static_cast<std::size_t>(rr.sector)] = {rr.lo, rr.hi};
+    }
+    const int my_col = grid.col_of(me), my_row = grid.row_of(me);
+    // A windowed slot's windows for column c: its rows of the cells (whole rows) and its columns of the
+    // cells (whole columns), as {first row, rows, first column, columns} of the block.
+    struct Win {
+        long r0, nr, c0, nc;
+        long size(long rows, long cols) const { return nr * cols + rows * nc; }
+    };
+    const auto win = [&](const CdSlot& r, int c) {
+        const std::array<int, 2> a = cut[static_cast<std::size_t>(c)][static_cast<std::size_t>(r.bra)];
+        const std::array<int, 2> b = cut[static_cast<std::size_t>(c)][static_cast<std::size_t>(r.ket)];
+        return Win{a[0], a[1] - a[0], b[0], b[1] - b[0]};
+    };
+    const auto dims = [&](const CdSlot& r) {
+        const std::vector<int>& rows = lay.sec_rows[static_cast<std::size_t>(r.blk)];
+        return std::array<long, 2>{rows[static_cast<std::size_t>(r.bra)], rows[static_cast<std::size_t>(r.ket)]};
+    };
+    // A window packed from the block's host values: the rows, then the columns row by row.
+    const auto pack_win = [](const double* h, long rows, long cols, const Win& w, double* out) {
+        std::memcpy(out, h + w.r0 * cols, static_cast<std::size_t>(w.nr * cols) * sizeof(double));
+        out += w.nr * cols;
+        for (long i = 0; i < rows; ++i)
+            std::memcpy(out + i * w.nc, h + i * cols + w.c0, static_cast<std::size_t>(w.nc) * sizeof(double));
+    };
+
+    // Wide: the slots end to end, slices cut at slot ends (a third of the budget with windows: the
+    // column's layout and its chunk lie beside the slice, and the three stay within the budget).
+    std::vector<const CdSlot*> w;
+    std::vector<std::size_t> wlen;
+    for (const CdSlot* r : cre)
+        if (wide(r->key)) {
+            w.push_back(r);
+            wlen.push_back(r->n);
+        }
+    const std::vector<std::size_t> wcut =
+        slice_cuts(wlen, win_blk >= 0 ? std::max<std::size_t>(budget / 3, 1) : budget);
+    for (std::size_t c = 0; c + 1 < wcut.size(); ++c) {
+        const std::size_t a = wcut[c], b = wcut[c + 1];
+        std::vector<std::size_t> pos(b - a + 1, 0); // slice positions of the slots
+        for (std::size_t i = a; i < b; ++i)
+            pos[i - a + 1] = pos[i - a] + w[i]->n;
+        const std::size_t len = pos.back();
+        if (!len)
+            continue;
+        // The layout to scatter and gather: the whole slots, or per column its windows of the windowed
+        // slots and the others whole; `wp[col][i - a]` a slot's start in it, `glen[col]` its length.
+        const int lanes = win_blk >= 0 ? grid.cols : 1;
+        std::vector<std::vector<std::size_t>> wp(static_cast<std::size_t>(lanes),
+                                                 std::vector<std::size_t>(b - a + 1, 0));
+        for (int g = 0; g < lanes; ++g)
+            for (std::size_t i = a; i < b; ++i) {
+                const std::array<long, 2> d = dims(*w[i]);
+                const std::size_t n = win_blk >= 0 && windowed(*w[i])
+                                          ? static_cast<std::size_t>(win(*w[i], g).size(d[0], d[1]))
+                                          : w[i]->n;
+                wp[static_cast<std::size_t>(g)][i - a + 1] = wp[static_cast<std::size_t>(g)][i - a] + n;
+            }
+        // the ranks of a lane (all ranks, or a column ranked by row) and a lane's chunks over them
+        const int lane_np = win_blk >= 0 ? grid.rows : np;
+        const auto lane_rank = [&](int g, int q) { return win_blk >= 0 ? grid.at(q, g) : q; };
+        const int my_lane = win_blk >= 0 ? my_col : 0, my_q = win_blk >= 0 ? my_row : me;
+        std::vector<std::size_t> chunk(static_cast<std::size_t>(lanes));
+        for (int g = 0; g < lanes; ++g)
+            chunk[static_cast<std::size_t>(g)] =
+                std::max<std::size_t>(1, (wp[static_cast<std::size_t>(g)].back() + lane_np - 1) / lane_np);
+        // Scatter: every piece of a slot's part of a lane inside the chunk of the lane's rank q, owner to q.
+        std::vector<std::size_t> so(np, 0), sn(np, 0), ro(np, 0), rn(np, 0);
+        const auto each_piece = [&](std::size_t i, int g, auto&& f) {
+            const std::size_t p0 = wp[static_cast<std::size_t>(g)][i - a],
+                              p1 = wp[static_cast<std::size_t>(g)][i - a + 1];
+            const std::size_t ch = chunk[static_cast<std::size_t>(g)];
+            for (std::size_t q = p0 / ch; q * ch < p1 && q < static_cast<std::size_t>(lane_np); ++q) {
+                const std::size_t lo = std::max(p0, q * ch), hi = std::min(p1, (q + 1) * ch);
+                f(static_cast<int>(q), lo, hi, p0);
+            }
+        };
+        for (std::size_t i = a; i < b; ++i)
+            for (int g = 0; g < lanes; ++g)
+                each_piece(i, g, [&](int q, std::size_t lo, std::size_t hi, std::size_t) {
+                    const int dst = lane_rank(g, q);
+                    if (w[i]->owner == me && dst != me)
+                        sn[static_cast<std::size_t>(dst)] += hi - lo;
+                    if (dst == me && w[i]->owner != me)
+                        rn[static_cast<std::size_t>(w[i]->owner)] += hi - lo;
+                });
+        for (int q = 1; q < np; ++q) {
+            so[q] = so[q - 1] + sn[q - 1];
+            ro[q] = ro[q - 1] + rn[q - 1];
+        }
+        std::vector<double> sbuf(std::max<std::size_t>(so[np - 1] + sn[np - 1], 1));
+        std::vector<double> rbuf(std::max<std::size_t>(ro[np - 1] + rn[np - 1], 1));
+        const std::size_t my_chunk = chunk[static_cast<std::size_t>(my_lane)];
+        std::vector<double> part(my_chunk, 0.0); // this rank's chunk of its lane
+        std::vector<std::size_t> sat = so;
+        std::vector<double> packed;
+        for (std::size_t i = a; i < b; ++i) {
+            if (w[i]->owner != me)
+                continue;
+            const double* h = host_of.at(w[i]->off);
+            for (int g = 0; g < lanes; ++g) {
+                const double* src = h;
+                if (win_blk >= 0 && windowed(*w[i])) {
+                    const std::array<long, 2> d = dims(*w[i]);
+                    const Win wi = win(*w[i], g);
+                    packed.resize(static_cast<std::size_t>(wi.size(d[0], d[1])));
+                    pack_win(h, d[0], d[1], wi, packed.data());
+                    src = packed.data();
+                }
+                each_piece(i, g, [&](int q, std::size_t lo, std::size_t hi, std::size_t p0) {
+                    const int dst = lane_rank(g, q);
+                    if (dst == me)
+                        std::memcpy(
+                            part.data() + (lo - static_cast<std::size_t>(q) * chunk[static_cast<std::size_t>(g)]),
+                            src + (lo - p0),
+                            (hi - lo) * sizeof(double));
+                    else {
+                        std::memcpy(sbuf.data() + sat[static_cast<std::size_t>(dst)],
+                                    src + (lo - p0),
+                                    (hi - lo) * sizeof(double));
+                        sat[static_cast<std::size_t>(dst)] += hi - lo;
+                    }
+                });
+            }
+        }
+        {
+            CommLabel _l("cd/scatter");
+            compop_alltoallv_doubles(sbuf.data(), so, sn, rbuf.data(), ro, rn, comm);
+        }
+        cprof_add("cd/in-GB", static_cast<double>(ro[np - 1] + rn[np - 1]) * 8e-9);
+        std::vector<std::size_t> rat = ro;
+        for (std::size_t i = a; i < b; ++i) {
+            const int owner = w[i]->owner;
+            if (owner == me)
+                continue;
+            each_piece(i, my_lane, [&](int q, std::size_t lo, std::size_t hi, std::size_t) {
+                if (q != my_q)
+                    return;
+                std::memcpy(part.data() + (lo - static_cast<std::size_t>(q) * my_chunk),
+                            rbuf.data() + rat[static_cast<std::size_t>(owner)],
+                            (hi - lo) * sizeof(double));
+                rat[static_cast<std::size_t>(owner)] += hi - lo;
+            });
+        }
+        CdSlice sl;
+        if (win_blk < 0) { // every rank the whole slice
+            double* dev = gpu_region_scratch_slot((static_cast<std::size_t>(np) + 1) * my_chunk, 0);
+            double* send = dev + static_cast<std::size_t>(np) * my_chunk;
+            gpu_region_upload(send, part.data(), my_chunk);
+            gpu_allgather_region(send, dev, my_chunk, comm);
+            cprof_add("cd/in-GB", static_cast<double>(np - 1) * static_cast<double>(my_chunk) * 8e-9);
+            for (std::size_t i = a; i < b; ++i)
+                sl.slots.push_back({w[i]->off, dev + pos[i - a]});
+        }
+        else { // the column's layout gathered in the column, the windows placed into the zeroed slice
+            const std::size_t ln = static_cast<std::size_t>(lane_np);
+            double* dev = gpu_region_scratch_slot(len + (ln + 1) * my_chunk, 0);
+            double* lane = dev + len;
+            double* send = lane + ln * my_chunk;
+            gpu_region_upload(send, part.data(), my_chunk);
+            run->dist.axis_allgather_device(Distribution::Axis::Col, send, lane, my_chunk);
+            cprof_add("cd/in-GB", static_cast<double>(ln - 1) * static_cast<double>(my_chunk) * 8e-9);
+            std::vector<std::array<long, 3>> segs;
+            const std::vector<std::size_t>& lp = wp[static_cast<std::size_t>(my_lane)];
+            for (std::size_t i = a; i < b; ++i) {
+                const long at = static_cast<long>(pos[i - a]), from = static_cast<long>(lp[i - a]);
+                if (!windowed(*w[i])) {
+                    segs.push_back({at, from, static_cast<long>(w[i]->n)});
+                    continue;
+                }
+                const std::array<long, 2> d = dims(*w[i]);
+                const Win wi = win(*w[i], my_lane);
+                if (wi.nr)
+                    segs.push_back({at + wi.r0 * d[1], from, wi.nr * d[1]});
+                if (wi.nc)
+                    for (long r = 0; r < d[0]; ++r)
+                        segs.push_back({at + r * d[1] + wi.c0, from + wi.nr * d[1] + r * wi.nc, wi.nc});
+            }
+            gpu_region_copy_batched(dev, lane, segs);
+            // a rank that reads a windowed slot whole takes it whole from its owner below
+            for (std::size_t i = a; i < b; ++i)
+                if (!windowed(*w[i]) || kind(me, w[i]->key) != 2)
+                    sl.slots.push_back({w[i]->off, dev + pos[i - a]});
+        }
+        keep(sl);
+        visit(sl);
+    }
+
+    // Narrow: rounds over the slots that go whole from their owners: those of the narrow operators
+    // that some rank reads, and the windowed ones that a rank reads whole. targets: the ranks that
+    // take a slot this way, its owner included when it reads it.
+    const auto targets = [&](const CdSlot& r) {
+        std::vector<int> t;
+        if (!wide(r.key)) {
+            if (kind(r.owner, r.key) != 0)
+                t.push_back(r.owner);
+            for (int q : readers[static_cast<std::size_t>(r.key)])
+                t.push_back(q);
+        }
+        else if (windowed(r))
+            for (int q = 0; q < np; ++q)
+                if (kind(q, r.key) == 2)
+                    t.push_back(q);
+        return t;
+    };
+    std::vector<const CdSlot*> nw;
+    std::vector<std::vector<int>> nt;
+    std::vector<std::size_t> nlen;
+    for (const CdSlot* r : cre) {
+        std::vector<int> t = targets(*r);
+        if (t.empty())
+            continue;
+        nw.push_back(r);
+        nt.push_back(std::move(t));
+        nlen.push_back(r->n);
+    }
+    const std::vector<std::size_t> ncut = slice_cuts(nlen, budget);
+    for (std::size_t c = 0; c + 1 < ncut.size(); ++c) {
+        const std::size_t a = ncut[c], b = ncut[c + 1];
+        std::vector<std::size_t> so(np, 0), sn(np, 0), ro(np, 0), rn(np, 0);
+        std::size_t local = 0; // the doubles this rank takes in the round
+        const auto takes = [&](std::size_t i) { return std::find(nt[i].begin(), nt[i].end(), me) != nt[i].end(); };
+        for (std::size_t i = a; i < b; ++i) {
+            const CdSlot& r = *nw[i];
+            if (takes(i))
+                local += r.n;
+            if (r.owner == me) {
+                for (int q : nt[i])
+                    if (q != me)
+                        sn[q] += r.n;
+            }
+            else if (takes(i))
+                rn[static_cast<std::size_t>(r.owner)] += r.n;
+        }
+        for (int q = 1; q < np; ++q) {
+            so[q] = so[q - 1] + sn[q - 1];
+            ro[q] = ro[q - 1] + rn[q - 1];
+        }
+        std::vector<double> sbuf(std::max<std::size_t>(so[np - 1] + sn[np - 1], 1));
+        std::vector<double> rbuf(std::max<std::size_t>(ro[np - 1] + rn[np - 1], 1));
+        std::vector<std::size_t> sat = so;
+        for (std::size_t i = a; i < b; ++i) {
+            const CdSlot& r = *nw[i];
+            if (r.owner != me)
+                continue;
+            const double* h = host_of.at(r.off);
+            for (int q : nt[i])
+                if (q != me) {
+                    std::memcpy(sbuf.data() + sat[q], h, r.n * sizeof(double));
+                    sat[q] += r.n;
+                }
+        }
+        {
+            CommLabel _l("cd/narrow");
+            compop_alltoallv_doubles(sbuf.data(), so, sn, rbuf.data(), ro, rn, comm);
+        }
+        cprof_add("cd/in-GB", static_cast<double>(ro[np - 1] + rn[np - 1]) * 8e-9);
+        if (!local)
+            continue;
+        // every slot this rank takes straight from its host source: the store, or what arrived
+        double* dev = gpu_region_scratch_slot(local, 0);
+        std::vector<std::size_t> rat = ro;
+        CdSlice sl;
+        std::size_t fill = 0;
+        for (std::size_t i = a; i < b; ++i) {
+            const CdSlot& r = *nw[i];
+            if (!takes(i))
+                continue;
+            const double* h = nullptr;
+            if (r.owner == me)
+                h = host_of.at(r.off);
+            else {
+                h = rbuf.data() + rat[static_cast<std::size_t>(r.owner)];
+                rat[static_cast<std::size_t>(r.owner)] += r.n;
+            }
+            gpu_region_h2d(dev, fill, h, r.n);
+            sl.slots.push_back({r.off, dev + fill});
+            fill += r.n;
+        }
+        keep(sl);
+        visit(sl);
+    }
+}
+} // namespace
+
 void compop_cd_stream_run(std::size_t budget,
-                          const std::function<void(const double*, std::size_t, std::size_t)>& visit) {
+                          const std::vector<std::size_t>& reads,
+                          const std::vector<std::size_t>& form_reads,
+                          const std::function<void(const CdSlice&)>& visit) {
     if (!cds().active)
         return;
     CProfScope _s("cd/stream");
@@ -1077,35 +1521,46 @@ void compop_cd_stream_run(std::size_t budget,
                 cd->register_resident(sl.id, need_off.at(sl.off)[0], sl.adj);
         }
     }
-    // Slices over the cre prefix, cut at slot ends (the cre slots tile [0, cre_tot) in order).
-    std::vector<std::size_t> cuts{0};
-    for (const CdSlot& sl : lay.reg) {
-        if (sl.is_des)
-            continue;
-        const std::size_t end = sl.off + sl.n;
-        if (end - cuts.back() > budget && sl.off > cuts.back())
-            cuts.push_back(sl.off);
-    }
-    if (lay.cre_tot > cuts.back())
-        cuts.push_back(lay.cre_tot);
-    for (std::size_t c = 0; c + 1 < cuts.size(); ++c) {
-        const std::size_t lo = cuts[c], hi = cuts[c + 1];
-        double* dev = gpu_region_scratch_slot(hi - lo, 0); // zeroed
-        for (const CdFill& f : lay.fills)
-            if (f.off >= lo && f.off < hi)
-                gpu_region_h2d(dev, f.off - lo, f.host, f.n);
-        gpu_allreduce_region(dev, hi - lo); // disjoint owner slots + zeros: the sum is the union
-        if (cd && need_tot) {
-            std::vector<std::array<long, 3>> segs;
-            for (auto it = need_off.lower_bound(lo); it != need_off.end() && it->first < hi; ++it)
-                segs.push_back({static_cast<long>(it->second[0]),
-                                static_cast<long>(it->first - lo),
-                                static_cast<long>(it->second[1])});
-            if (!segs.empty())
-                gpu_region_copy(cd->resident_base(), dev, segs);
+    // A slice's slots of the need region land there.
+    const auto keep = [&](const CdSlice& sl) {
+        if (!cd || !need_tot)
+            return;
+        for (const auto& [off, dev] : sl.slots) {
+            const auto it = need_off.find(off);
+            if (it != need_off.end())
+                gpu_region_copy(cd->resident_base(),
+                                dev,
+                                {{static_cast<long>(it->second[0]), 0, static_cast<long>(it->second[1])}});
         }
-        visit(dev, lo, hi);
+    };
+    if (compop_cfg().cd_gather != 0 && compop_mpi().size > 1) {
+        // The operators read here: the caller's slots and the need region's.
+        std::vector<std::size_t> cre_off;
+        std::vector<int> cre_key;
+        for (const CdSlot& r : lay.reg)
+            if (!r.is_des) {
+                cre_off.push_back(r.off);
+                cre_key.push_back(r.key);
+            }
+        // per operator: 1 read as a forming source, 2 read whole
+        std::vector<char> read_kind(static_cast<std::size_t>(std::max(lay.keys, 0)), 0);
+        const auto mark = [&](std::size_t off, char how) {
+            const auto it = std::lower_bound(cre_off.begin(), cre_off.end(), off);
+            if (it == cre_off.end() || *it != off)
+                return;
+            char& k = read_kind[static_cast<std::size_t>(cre_key[static_cast<std::size_t>(it - cre_off.begin())])];
+            k = std::max(k, how);
+        };
+        for (std::size_t off : form_reads)
+            mark(off, 1);
+        for (std::size_t off : reads)
+            mark(off, 2);
+        for (const auto& kv : need_off)
+            mark(kv.first, 2);
+        cd_stream_gather(lay, budget, read_kind, keep, visit);
     }
+    else
+        cd_stream_reduce(lay, budget, keep, visit);
     gpu_region_scratch_trim(0);
     cds().active = false;
     cds().served = true;
@@ -1522,6 +1977,94 @@ void spill_ab(RenormBlock& Y, AbOps& spill, const std::map<std::array<int, 7>, s
     Y.ab_stub = true;
 }
 
+// The largest |a - b| and |a| over the blocks of two operators on the same sectors, a block missing
+// from one side read as zero.
+void bs_diff(const BlockSparseOp& a, const BlockSparseOp& b, double& d, double& m) {
+    std::map<std::array<int, 2>, const DenseMatrix*> bb;
+    for (int x = 0; x < b.nblocks(); ++x)
+        bb[{b.bra[static_cast<std::size_t>(x)], b.ket[static_cast<std::size_t>(x)]}] =
+            &b.blk[static_cast<std::size_t>(x)];
+    for (int x = 0; x < a.nblocks(); ++x) {
+        const std::vector<double>& va = a.blk[static_cast<std::size_t>(x)].data();
+        const auto it = bb.find({a.bra[static_cast<std::size_t>(x)], a.ket[static_cast<std::size_t>(x)]});
+        const std::vector<double>* vb = it == bb.end() ? nullptr : &it->second->data();
+        if (vb && vb->size() != va.size())
+            throw std::runtime_error("grow S check: blocks of different shape");
+        for (std::size_t e = 0; e < va.size(); ++e) {
+            m = std::max(m, std::fabs(va[e]));
+            d = std::max(d, std::fabs(va[e] - (vb ? (*vb)[e] : 0.0)));
+        }
+        if (it != bb.end())
+            bb.erase(it);
+    }
+    for (const auto& kv : bb)
+        for (double v : kv.second->data()) {
+            m = std::max(m, std::fabs(v));
+            d = std::max(d, std::fabs(v));
+        }
+}
+
+// The check of grow_s_mv = 2, before the projection: the grow's recipe of S' from X at the grow, formed
+// and completed onto the rows the kept S' holds, against the kept S' factor by factor (matched by
+// their dot). Returns {max |Δ|, max |S'|, factors compared} of this rank. Collective.
+std::array<double, 3> grow_s_check_pre(const RunContext& run,
+                                       const RenormBlock& X,
+                                       int p,
+                                       const Integrals& ints,
+                                       const std::vector<int>& externals,
+                                       const GpuBondCtx* ctx,
+                                       const KeptS& kept,
+                                       bool sysSide) {
+    const SSplit* sp = kept.split.empty() ? nullptr : &kept.split;
+    const SPlacer place =
+        [sp](const SLayout&, const std::vector<DenseMatrix>&, const std::vector<std::array<int, 3>>&) { return sp; };
+    const std::map<std::array<int, 2>, DotOp> G =
+        sysSide ? build_comp_S_facs_sys_gpu_reduced(run, X, p, ints, externals, ctx, place)
+                : build_comp_S_facs_env_gpu_reduced(run, X, p, ints, externals, ctx, place);
+    gpu_tagged_scratch_release(MemTag::ColRegion);
+    gpu_tagged_scratch_release(MemTag::SrcSlices);
+    std::array<double, 3> r{0.0, 0.0, 0.0};
+    const auto same = [](const DenseMatrix& a, const DenseMatrix& b) {
+        return a.rows() == b.rows() && a.cols() == b.cols() && a.data() == b.data();
+    };
+    std::set<std::array<int, 2>> keys;
+    for (const auto& kv : kept.S)
+        keys.insert(kv.first);
+    for (const auto& kv : G)
+        keys.insert(kv.first);
+    const DotOp none;
+    for (const std::array<int, 2>& k : keys) {
+        const auto ka = kept.S.find(k);
+        const auto kb = G.find(k);
+        const DotOp& a = ka == kept.S.end() ? none : ka->second;
+        const DotOp& b = kb == G.end() ? none : kb->second;
+        std::vector<char> used(b.facs.size(), 0);
+        for (const Fac& fa : a.facs) {
+            const BlockSparseOp empty;
+            const BlockSparseOp* ob = &empty;
+            for (std::size_t y = 0; y < b.facs.size(); ++y)
+                if (!used[y] && same(fa.dot, b.facs[y].dot)) {
+                    used[y] = 1;
+                    ob = &b.facs[y].ref();
+                    break;
+                }
+            BlockSparseOp sa = fa.ref();
+            if (fa.coeff != 1.0)
+                for (DenseMatrix& m : sa.blk)
+                    for (double& v : m.data())
+                        v *= fa.coeff;
+            bs_diff(sa, *ob, r[0], r[1]);
+            r[2] += 1.0;
+        }
+        for (std::size_t y = 0; y < b.facs.size(); ++y)
+            if (!used[y]) {
+                bs_diff(BlockSparseOp(), b.facs[y].ref(), r[0], r[1]);
+                r[2] += 1.0;
+            }
+    }
+    return r;
+}
+
 // Shared body of grow_renorm_bs_gpu / grow_renorm_left_bs_gpu (contract in renorm_block.hpp): the
 // device projection of all families from X's stored operators, the take-out into the block, the
 // registration of the stashed A/B and the optional P/Q forming on the device.
@@ -1537,7 +2080,8 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
                             bool form_pq,
                             bool sysSide,
                             AbOps* ab_spill,
-                            const GrowAb& ab) {
+                            const GrowAb& ab,
+                            const KeptS* s_kept) {
     if (out_ctx)
         out_ctx->reset(); // clear stale ping-pong contents first, so even the early-return
                           // (lossless) path leaves out_ctx empty ⇒ the caller sees no valid stash
@@ -1582,6 +2126,19 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
     shd.externals = externals;
     shd.out_secs = Y.secs;
     const bool sh_dev = run.comm.size > 1;
+    // The grown S from the matvec's kept S' of this half (U(1), above one rank): the projection
+    // completes H only; the check (grow_s_mv = 2) runs the old path and compares.
+    const bool s_from = sh_dev && s_kept && s_kept->valid && !run.sym.spin_adapted();
+    const bool s_mv = s_from && run.cfg.grow_s_mv == 1;
+    const bool s_check = s_from && run.cfg.grow_s_mv == 2;
+    shd.h_only = s_mv;
+    const std::vector<SecRange> xsecs = s_from ? sector_ranges(X.qn) : std::vector<SecRange>();
+    std::array<double, 3> check_pre{0.0, 0.0, 0.0};
+    if (s_check) {
+        CProfScope _c("grow/s_check");
+        gpu_bs_release_matvec_buffers();
+        check_pre = grow_s_check_pre(run, X, p, ints, externals, in_ctx, *s_kept, sysSide);
+    }
     // The stash cap: the caller's, else the budget (ab_spill ⇒ the offload is active, which lifts the
     // budget's default: the stash gates the spill).
     std::size_t stash_cap = ab.stash_cap;
@@ -1615,7 +2172,8 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
                                                in_ctx,
                                                stash_cap,
                                                sh_dev ? &shd : nullptr,
-                                               ab.sink ? &sink : nullptr)
+                                               ab.sink ? &sink : nullptr,
+                                               /*with_s=*/!s_mv)
                     : form_project_all_env_gpu(run,
                                                X,
                                                p,
@@ -1627,7 +2185,12 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
                                                in_ctx,
                                                stash_cap,
                                                sh_dev ? &shd : nullptr,
-                                               ab.sink ? &sink : nullptr);
+                                               ab.sink ? &sink : nullptr,
+                                               /*with_s=*/!s_mv);
+        if (s_mv) {
+            CProfScope _s("grow/s_mv");
+            shd.S = project_kept_s(run, *s_kept, xsecs, C, Y.secs, externals);
+        }
     }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
     // let the caller free the old block now instead of holding it next to the fully-built Y.
@@ -1639,6 +2202,35 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
         if (streamed)
             Y.ab_stub = true;
         seal_ids(Y); // the spill's stubs and the stash registration carry the identities
+    }
+    if (s_check) {
+        // After the projection: the kept S' projected against the grown S of the old path, on the
+        // keys this rank owns.
+        CProfScope _c("grow/s_check");
+        const std::map<std::array<int, 2>, BlockSparseOp> S2 =
+            project_kept_s(run, *s_kept, xsecs, C, Y.secs, externals);
+        double post[2] = {0.0, 0.0};
+        for (const auto& [k, op] : S2)
+            if (run.dist.s_key_owner(k[0], k[1]) == run.dist.rank())
+                bs_diff(op, Y.S.m.at(k), post[0], post[1]);
+        double v[5] = {check_pre[0], check_pre[1], post[0], post[1], 0.0};
+        double n = check_pre[2];
+        compop_allreduce_max_doubles(v, 4);
+        compop_allreduce_sum(&n, 1);
+        if (run.comm.rank == 0)
+            std::fprintf(stderr,
+                         "[grow-s-check] %s site %d: S' kept vs grow max|d| %.3e (max|S'| %.3e, %.0f factors) · "
+                         "projected max|d| %.3e (max|S| %.3e)\n",
+                         sysSide ? "sys" : "env",
+                         p,
+                         v[0],
+                         v[1],
+                         n,
+                         v[2],
+                         v[3]);
+        // the same figures on every rank: every rank stops together
+        if (v[0] > 1e-8 * std::max(1.0, v[1]) || v[2] > 1e-8 * std::max(1.0, v[3]))
+            throw std::runtime_error("grow S check: the matvec's S' and the grow's S differ beyond roundoff");
     }
     // P and Q are linear in A and B, so renormalizing them equals forming them from the renormalized
     // A/B (form_comp_P/Q_gpu), which reads the device copies registered below (register_ops_resident).
@@ -1682,7 +2274,8 @@ RenormBlock grow_renorm_bs_gpu(const RunContext& run,
                                const std::function<void()>& on_sources_done,
                                bool form_pq,
                                AbOps* ab_spill,
-                               const GrowAb& ab) {
+                               const GrowAb& ab,
+                               const KeptS* s_kept) {
     return grow_renorm_gpu(run,
                            X,
                            p,
@@ -1695,7 +2288,8 @@ RenormBlock grow_renorm_bs_gpu(const RunContext& run,
                            form_pq,
                            /*sysSide=*/true,
                            ab_spill,
-                           ab);
+                           ab,
+                           s_kept);
 }
 
 RenormBlock grow_renorm_left_bs_gpu(const RunContext& run,
@@ -1709,7 +2303,8 @@ RenormBlock grow_renorm_left_bs_gpu(const RunContext& run,
                                     const std::function<void()>& on_sources_done,
                                     bool form_pq,
                                     AbOps* ab_spill,
-                                    const GrowAb& ab) {
+                                    const GrowAb& ab,
+                                    const KeptS* s_kept) {
     return grow_renorm_gpu(run,
                            X,
                            p,
@@ -1722,7 +2317,8 @@ RenormBlock grow_renorm_left_bs_gpu(const RunContext& run,
                            form_pq,
                            /*sysSide=*/false,
                            ab_spill,
-                           ab);
+                           ab,
+                           s_kept);
 }
 
 RenormBlock truncate_block(const SymmetryRules& rules, const RenormBlock& B, const DenseMatrix& C) {

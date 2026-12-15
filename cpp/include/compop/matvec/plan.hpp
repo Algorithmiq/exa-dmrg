@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "compop/matvec/psi_layout.hpp"
+#include "compop/matvec/windows.hpp"
 #include "compop/store/operand.hpp"
 
 namespace compop {
@@ -33,14 +34,14 @@ namespace compop {
 // U = op(Ψ_block)·op(O^R_block), stage-2 V = op(O^L_block)·U, then ζ-reduction into the canonical
 // σ blocks; a chain whose other order takes fewer FLOPs runs U = op(O^L_block)·Ψ_block,
 // V = U·op(O^R_block). Ψ/σ are packed in DotBlockVec canonical order; U/V slots are assigned per
-// (term, sector-pair). The entries' offsets are 64-bit element offsets into the packed buffers, the
-// GEMM dimensions and the Ψ/σ layout (PsiLayout) 32-bit. Validated on the CPU against apply_bs
+// (term, sector-pair). The entries' offsets and the Ψ/σ layout (PsiLayout) are 64-bit element offsets
+// into the packed buffers, the GEMM dimensions 32-bit. Validated on the CPU against apply_bs
 // (apply_bs_via_plan, the executors).
 struct MatvecPlan {
     // The units carry SU(2) labels (the compile policy's).
     bool spin_adapted = false;
-    int total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
-    long total_U = 0, total_V = 0;    // the reused U / V buffer sizes (doubles)
+    long total_psi = 0, total_sig = 0; // packed Ψ / σ sizes (doubles)
+    long total_U = 0, total_V = 0;     // the reused U / V buffer sizes (doubles)
 
     std::vector<OperandHandle> ops; // deduped operator blocks (host row-major)
     // d_op bytes (doubles) per operator family, for the [BSMEM] diagnostic / VRAM tuning (which
@@ -110,7 +111,9 @@ struct MatvecPlan {
         double zeta;
         bool from_u = false;
         int r0 = 0, c0 = 0, s_rows = 0, s_cols = 0;
-        int block_len() const { return s_rows > 0 ? s_rows * s_cols : rows * cols; }
+        long block_len() const {
+            return s_rows > 0 ? static_cast<long>(s_rows) * s_cols : static_cast<long>(rows) * cols;
+        }
     };
     std::vector<Red> red;
     // Some entries apply a row range of a block (the matvec by cells): operand rows, stage-1 Ψ
@@ -135,6 +138,17 @@ struct MatvecPlan {
         int w_lo = 0, w_hi = 0, f_lo = 0, f_hi = 0;
     };
     std::vector<Chunk> chunks;
+    // The windowed plan (Config::mv_windows): the output windows, the chunks of window k
+    // [win_chunk[k], win_chunk[k + 1]) and its chains writing σ inside the window only. The entries
+    // keep their global Ψ and σ offsets; an executor maps Ψ into its input slots and σ into its
+    // window buffers. Empty: one pass over the whole vector.
+    VecWindows vw;
+    std::vector<int> win_chunk;
+    bool windowed() const { return !vw.empty(); }
+    // The doubles of one column of the executor's input and output buffers: Ψ and σ, or the input
+    // slots and the σ windows.
+    long psi_buffer() const { return windowed() ? vw.in_doubles : total_psi; }
+    long sig_buffer() const { return windowed() ? vw.sig_len : total_sig; }
 
     // Device forming: ops blocks flagged op_formed are not uploaded — they are formed in d_op
     // from other ops blocks (the forming inputs, which are uploaded) via weighted reductions,

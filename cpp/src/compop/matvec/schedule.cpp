@@ -164,10 +164,10 @@ struct RedFrag {
 };
 
 void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
-    std::unordered_map<int, int> gidx; // σ offset → group (first occurrence)
-    std::vector<std::vector<int>> ent; // per group: the plan entries in plan order
+    std::unordered_map<long, int> gidx; // σ offset → group (first occurrence)
+    std::vector<std::vector<int>> ent;  // per group: the plan entries in plan order
     for (int i = lo; i < hi; ++i) {
-        const auto [it, ins] = gidx.emplace(static_cast<int>(plan.red[i].s_off), static_cast<int>(ent.size()));
+        const auto [it, ins] = gidx.emplace(plan.red[i].s_off, static_cast<int>(ent.size()));
         if (ins)
             ent.emplace_back();
         ent[it->second].push_back(i);
@@ -177,7 +177,7 @@ void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
             return;
         ReduceRun run;
         run.s_off = b.s_off;
-        run.len = rows * cols;
+        run.len = static_cast<long>(rows) * cols;
         run.cols = b.s_cols;
         run.r0 = r0;
         run.c0 = c0;

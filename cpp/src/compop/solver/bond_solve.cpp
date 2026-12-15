@@ -16,10 +16,12 @@
 #include "compop/solver/bond_solve.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -33,6 +35,7 @@
 #include "compop/memory/query.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
+#include "compop/solver/psi_dist.hpp"
 #include "compop/solver/vector_space.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
@@ -94,6 +97,49 @@ void unpack_roots(const PsiLayout& layout,
     r.iterations = d.iterations;
 }
 
+// The guesses of a distributed solve as this rank's row slices, root after root, with the jitter.
+std::vector<double> guess_rows(const PsiLayout& L, const StateBlock& s, const Distribution& dist, const PsiParts& pp) {
+    const std::size_t nl = dist.vector_slice_len(L.total);
+    std::vector<double> rows;
+    {
+        CProfScope _g("psi/guess");
+        rows = psi_rows_of(L, s, nl, dist);
+    }
+    for (int i = 0; i < s.nroots(); ++i)
+        psi_rows_jitter(
+            L,
+            rows.data() + static_cast<std::size_t>(i) * nl,
+            nl,
+            dist.rank(),
+            pp.jitter_lam,
+            static_cast<std::size_t>(i) < pp.jitter_norm.size() ? pp.jitter_norm[static_cast<std::size_t>(i)] : 0.0,
+            pp.bond,
+            pp.seed,
+            i);
+    return rows;
+}
+
+// The roots of a distributed solve as parts from this rank's row slices.
+void parts_from_rows(const PsiLayout& L,
+                     const std::vector<double>& rows,
+                     StateBlock& s,
+                     const Distribution& dist,
+                     const PsiParts& pp) {
+    std::vector<int> owner(L.blk.size());
+    for (std::size_t b = 0; b < L.blk.size(); ++b)
+        owner[b] = pp.owner(L.grp[static_cast<std::size_t>(L.blk[b].grp)].q, L.blk[b].cc);
+    CProfScope _r("psi/regroup");
+    psi_parts_of(L, rows.data(), s.nroots(), dist.vector_slice_len(L.total), owner, dist, s);
+}
+
+// The figures of a block solve.
+void root_figures(const DavidsonRoots& d, BondSolveResult& r) {
+    r.energies = d.energies;
+    r.residuals = d.residuals;
+    r.theta_next = d.theta_next;
+    r.iterations = d.iterations;
+}
+
 // The columns one apply of op takes, the same on every rank.
 int agreed_cols(const LinearOperator& op, int k, const Distribution& dist) {
     int kc = std::max(1, std::min(k, op.max_cols()));
@@ -142,8 +188,9 @@ double device_attempt(Matvec& mv,
         if (SolveProbe* sp = solve_probe(); sp && dist.distributed())
             sp->mark_agreed(cprof_now());
         const long rows = static_cast<long>(a.v[SolveAgreement::Rows]);
+        const std::size_t parts = static_cast<std::size_t>(std::max(0.0, a.v[SolveAgreement::Parts]));
         const std::size_t min_bytes =
-            rows > 0 ? dav_working_bytes(kDavMinSubspace, static_cast<int>(rows), dist.size()) : std::size_t{0};
+            rows > 0 ? dav_working_bytes(kDavMinSubspace, rows, dist.size(), 1, 1, parts) : std::size_t{0};
         SolvePlan sp = k == 1 ? plan_solve(a, min_bytes, PlannerKnobs::of(compop_cfg()))
                               : plan_solve(a, k, dist.size(), PlannerKnobs::of(compop_cfg()));
         if (compop_cd_stream_active() && sp.cd_whole) {
@@ -234,12 +281,16 @@ double device_attempt(Matvec& mv,
                                  "the device only, so the host matvec cannot run");
     // The executors read the streamed region now, slice by slice (collective: every rank runs the
     // slices, with or without an executor).
-    if (compop_cd_stream_active())
+    if (compop_cd_stream_active()) {
+        GpuExecutor* ex = mv.executor();
         compop_cd_stream_run(static_cast<std::size_t>(std::max(1L, compop_cfg().cd_stream_slice)),
-                             [&mv](const double* dev, std::size_t lo, std::size_t hi) {
-                                 if (GpuExecutor* ex = mv.executor())
-                                     ex->stream_slice(dev, lo, hi);
+                             ex ? ex->stream_reads(false) : std::vector<std::size_t>{},
+                             ex ? ex->stream_reads(true) : std::vector<std::size_t>{},
+                             [ex](const CdSlice& slice) {
+                                 if (ex)
+                                     ex->stream_slice(slice);
                              });
+    }
     if (!ok) {
         // The host loop follows on every rank. A rank whose executor could not be built still holds
         // its host operators (they are released only after a successful build), so it runs the host
@@ -254,37 +305,64 @@ double device_attempt(Matvec& mv,
         const MatvecPlan& p = mv.device_plan();
         const bool prof = bsprof_on();
         const double tp0 = prof ? bsprof_now() : 0.0;
-        std::vector<double> pdiag = p.psi.pack(diag);
-        std::vector<double> ppsi = k > 1 ? pack_roots(p.psi, *t.roots) : p.psi.pack(*t.psi);
+        // a windowed executor takes the diagonal plan window by window, the others the whole diagonal
+        const bool diag_windows = o.diag_plan && mv.executor()->vec_windows();
+        std::vector<double> pdiag;
+        if (!diag_windows)
+            pdiag = o.diag_plan ? o.diag_plan->whole() : p.psi.pack(diag);
+        std::vector<double> ppsi = o.parts ? guess_rows(p.psi, *t.roots, dist, *o.parts)
+                                   : k > 1 ? pack_roots(p.psi, *t.roots)
+                                           : p.psi.pack(*t.psi);
         if (prof)
             bsprof_add(BsPhase::Pack, bsprof_now() - tp0);
         std::optional<CProfScope> sc;
         if (o.device_scope)
             sc.emplace(o.device_scope);
         mem_ledger_phase(MemPhase::Davidson);
-        std::unique_ptr<VectorSpace> space = make_device_space(p.total_psi, dist);
+        // a windowed executor distributes the vectors in its windows
+        const VecWindows* vw = mv.executor()->vec_windows();
+        std::unique_ptr<VectorSpace> space =
+            vw ? make_device_space(p.total_psi, dist, *vw) : make_device_space(p.total_psi, dist);
         DavidsonOptions d;
         d.max_it = o.max_it;
         d.maxdim = dav_maxdim(k);
         d.rtol = o.rtol;
         d.diag_partial = diag_partial;
         d.kcap = kcap;
+        d.sliced = o.parts != nullptr;
+        if (diag_windows)
+            d.diag_range = [dp = o.diag_plan](long lo, long hi, double* out) { dp->eval(lo, hi, out); };
+        const double* hdiag = pdiag.empty() ? nullptr : pdiag.data();
         if (plan) { // the subspace the agreed free memory holds
-            const long fit = dav_fit_dim(plan->dav_free, static_cast<int>(p.total_psi), dist.size(), k, kcap);
+            const long fit = dav_fit_dim(plan->dav_free,
+                                         p.total_psi,
+                                         dist.size(),
+                                         k,
+                                         kcap,
+                                         vw ? static_cast<std::size_t>(vw->rows) : std::size_t{0});
             d.fit = static_cast<int>(std::min<long>(fit, d.maxdim));
             d.release_cd = plan->release_cd;
         }
         if (k > 1) {
-            const DavidsonRoots dr = davidson_block(*mv.executor(), *space, dist, d, k, pdiag.data(), ppsi.data());
+            const DavidsonRoots dr = davidson_block(*mv.executor(), *space, dist, d, k, hdiag, ppsi.data());
             const double tu0 = prof ? bsprof_now() : 0.0;
-            unpack_roots(p.psi, ppsi, dr, *t.roots, res);
+            if (o.parts) {
+                root_figures(dr, res);
+                parts_from_rows(p.psi, ppsi, *t.roots, dist, *o.parts);
+            }
+            else {
+                unpack_roots(p.psi, ppsi, dr, *t.roots, res);
+            }
             if (prof)
                 bsprof_add(BsPhase::Unpack, bsprof_now() - tu0);
             return dr.energies.front();
         }
-        const double e = davidson(*mv.executor(), *space, dist, d, pdiag.data(), ppsi.data(), iterations);
+        const double e = davidson(*mv.executor(), *space, dist, d, hdiag, ppsi.data(), iterations);
         const double tu0 = prof ? bsprof_now() : 0.0;
-        *t.psi = p.psi.unpack(ppsi);
+        if (o.parts)
+            parts_from_rows(p.psi, ppsi, *t.roots, dist, *o.parts);
+        else
+            *t.psi = p.psi.unpack(ppsi);
         if (prof)
             bsprof_add(BsPhase::Unpack, bsprof_now() - tu0);
         return e;
@@ -328,8 +406,10 @@ BondSolveResult solve_target(Matvec& mv,
         // (the device executor where it was built, else the host plan).
         mv.prepare_apply();
         const PsiLayout& layout = mv.layout();
-        std::vector<double> pdiag = layout.pack(diag);
-        std::vector<double> ppsi = k > 1 ? pack_roots(layout, *t.roots) : layout.pack(*t.psi);
+        std::vector<double> pdiag = o.diag_plan ? o.diag_plan->whole() : layout.pack(diag);
+        std::vector<double> ppsi = o.parts ? guess_rows(layout, *t.roots, dist, *o.parts)
+                                   : k > 1 ? pack_roots(layout, *t.roots)
+                                           : layout.pack(*t.psi);
         std::optional<CProfScope> sc;
         if (o.host_scope)
             sc.emplace(o.host_scope);
@@ -340,6 +420,7 @@ BondSolveResult solve_target(Matvec& mv,
         d.rtol = o.rtol;
         d.diag_partial = diag_partial;
         d.trace = o.trace;
+        d.sliced = o.parts != nullptr;
         if (k > 1) {
             // the host executor's columns per apply from the host room, next to the subspace
             if (const std::size_t col = mv.host_column_bytes()) {
@@ -350,17 +431,27 @@ BondSolveResult solve_target(Matvec& mv,
             }
             d.kcap = r.kcap = agreed_cols(mv.host_operator(), k, dist);
             const DavidsonRoots dr = davidson_block(mv.host_operator(), *space, dist, d, k, pdiag.data(), ppsi.data());
-            unpack_roots(layout, ppsi, dr, *t.roots, r);
+            if (o.parts) {
+                root_figures(dr, r);
+                parts_from_rows(layout, ppsi, *t.roots, dist, *o.parts);
+            }
+            else {
+                unpack_roots(layout, ppsi, dr, *t.roots, r);
+            }
             r.energy = dr.energies.front();
         }
         else {
             r.energy = davidson(mv.host_operator(), *space, dist, d, pdiag.data(), ppsi.data(), &r.iterations);
-            *t.psi = layout.unpack(ppsi);
+            if (o.parts)
+                parts_from_rows(layout, ppsi, *t.roots, dist, *o.parts);
+            else
+                *t.psi = layout.unpack(ppsi);
         }
     }
     if (dist.distributed()) {
         // Both Davidson spaces return the same bits on every rank (the answer is the all-gather
-        // of the ranks' slices); the energy is the authority's.
+        // of the ranks' slices, or the slices regrouped into the ranks' parts); the energy is the
+        // authority's.
         if (k > 1) {
             std::vector<double> e = r.energies;
             e.push_back(r.theta_next);
@@ -394,15 +485,81 @@ BondSolveResult bond_solve(Matvec& mv,
                            StateBlock& psi,
                            const Distribution& dist,
                            const BondSolveOptions& o) {
-    if (psi.nroots() <= 1) {
+    if (psi.nroots() <= 1 && !o.parts) {
         BondSolveResult r = bond_solve(mv, diag, psi.root(0), dist, o);
         r.energies = {r.energy};
         return r;
     }
-    mv.set_roots(psi.nroots());
+    if (psi.nroots() > 1)
+        mv.set_roots(psi.nroots());
     Target t;
     t.roots = &psi;
-    return solve_target(mv, diag, t, dist, o);
+    BondSolveResult r = solve_target(mv, diag, t, dist, o);
+    if (psi.nroots() <= 1)
+        r.energies = {r.energy};
+    return r;
+}
+
+void match_part(DotBlockVec& psi, const DotBlockVec& ref) {
+    for (std::size_t cc = 0; cc < psi.blk.size(); ++cc) {
+        std::map<std::pair<int, int>, std::pair<int, int>> shape;
+        for (const BlockVec::Blk& rb : ref.blk[cc].blocks)
+            shape.emplace(std::pair<int, int>{rb.r0, rb.c0}, std::pair<int, int>{rb.m.rows(), rb.m.cols()});
+        std::vector<BlockVec::Blk>& bl = psi.blk[cc].blocks;
+        bl.erase(std::remove_if(bl.begin(),
+                                bl.end(),
+                                [&shape](const BlockVec::Blk& b) {
+                                    const auto it = shape.find({b.r0, b.c0});
+                                    return it == shape.end()
+                                           || it->second != std::pair<int, int>{b.m.rows(), b.m.cols()};
+                                }),
+                 bl.end());
+    }
+}
+
+double match_guess(DotBlockVec& psi, const PsiLayout& ref) {
+    DotBlockVec out;
+    // the layout's blocks per dot pair in canonical order, psi's block where the shape matches
+    std::array<std::map<std::pair<int, int>, DenseMatrix*>, kDotSlots> have;
+    for (std::size_t cc = 0; cc < psi.blk.size(); ++cc)
+        for (BlockVec::Blk& b : psi.blk[cc].blocks)
+            have[cc][{b.r0, b.c0}] = &b.m;
+    for (std::size_t i = 0; i < ref.blk.size(); ++i) {
+        const PsiLayout::Blk& b = ref.blk[static_cast<std::size_t>(ref.canonical(i))];
+        auto& m = have[static_cast<std::size_t>(b.cc)];
+        const auto it = m.find({b.r0, b.c0});
+        const bool ok = it != m.end() && it->second->rows() == b.rows && it->second->cols() == b.cols;
+        if (ok) {
+            out.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, std::move(*it->second)});
+            m.erase(it);
+        }
+        else {
+            out.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, DenseMatrix(b.rows, b.cols, 0.0)});
+        }
+    }
+    psi = std::move(out);
+    const double n = norm(psi);
+    if (n > 0.0 && n < 1e-8)
+        scal(psi, 0.0);
+    return n;
+}
+
+void match_part(DotBlockVec& psi, const PsiLayout& ref) {
+    std::array<std::map<std::pair<int, int>, std::pair<int, int>>, kDotSlots> shape;
+    for (const PsiLayout::Blk& b : ref.blk)
+        shape[static_cast<std::size_t>(b.cc)].emplace(std::pair<int, int>{b.r0, b.c0},
+                                                      std::pair<int, int>{b.rows, b.cols});
+    for (std::size_t cc = 0; cc < psi.blk.size(); ++cc) {
+        std::vector<BlockVec::Blk>& bl = psi.blk[cc].blocks;
+        bl.erase(std::remove_if(bl.begin(),
+                                bl.end(),
+                                [&](const BlockVec::Blk& b) {
+                                    const auto it = shape[cc].find({b.r0, b.c0});
+                                    return it == shape[cc].end()
+                                           || it->second != std::pair<int, int>{b.m.rows(), b.m.cols()};
+                                }),
+                 bl.end());
+    }
 }
 
 double match_guess(DotBlockVec& psi, const DotBlockVec& ref) {

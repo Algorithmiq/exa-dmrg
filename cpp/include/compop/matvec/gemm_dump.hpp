@@ -29,8 +29,8 @@ namespace compop {
 
 struct GemmDump {
     // 2: the operand sides of the runs (g1side / g2side); a version-1 file reads with the stage's
-    // own side
-    static constexpr std::int64_t kVersion = 2;
+    // own side. 3: the reduction groups' lengths 64-bit; an older file reads its 32-bit lengths.
+    static constexpr std::int64_t kVersion = 3;
 
     struct Header {
         std::int64_t version = kVersion;
@@ -87,8 +87,8 @@ struct GemmDump {
     };
     // A ζ-reduction group: σ[s_off, s_off + len) += Σ over the entries [lo, hi) of red.
     struct RedRun {
-        std::int64_t s_off;
-        std::int32_t len, lo, hi, pad;
+        std::int64_t s_off, len;
+        std::int32_t lo, hi;
     };
     struct Red {
         std::int64_t v_off, s_off;

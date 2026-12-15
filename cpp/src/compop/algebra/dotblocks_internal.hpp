@@ -444,7 +444,7 @@ int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBl
 // The growth recipe of the block X grown by the site p (sysSide: p last, else p first) in the run's
 // symmetry: the normal cre/A/B, the complementary S for every external orbital and the folded H, the
 // S/H contributions owner-filtered across ranks (filter_sh_recipe, dropping). h_only: the H
-// contributions alone. `bx` must outlive the recipe.
+// contributions alone. with_s = false: no complementary S (U(1)). `bx` must outlive the recipe.
 void comp_grow_recipe(const RunContext& run,
                       const RenormBlock& X,
                       int p,
@@ -454,7 +454,8 @@ void comp_grow_recipe(const RunContext& run,
                       bool sysSide,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots,
-                      bool h_only = false);
+                      bool h_only = false,
+                      bool with_s = true);
 
 // The output operator of a recipe contribution: (family, key).
 using RecipeKey = std::pair<int, std::array<int, 4>>;

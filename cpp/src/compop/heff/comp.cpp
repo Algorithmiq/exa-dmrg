@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
+#include "compop/core/operand_id.hpp"
 #include "compop/heff/matvec_su2.hpp"
 #include "compop/matvec/comp_internal.hpp"
 #include "compop/store/renorm_block.hpp" // cd_device_mode
@@ -69,7 +70,13 @@ void CompMatvec::build(const RunContext& run, CompH&& src) {
         ex_ = std::move(ex);
     }
     else {
-        auto ex = std::make_unique<U1ChainExpander>(rules, h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
+        auto ex = std::make_unique<U1ChainExpander>(rules,
+                                                    h.target,
+                                                    h.sysSecs,
+                                                    h.envSecs,
+                                                    h.ML,
+                                                    h.MR,
+                                                    run.cfg.psi_qgroup ? PsiOrder::QGroup : PsiOrder::Canonical);
         ex->units(h.terms, dist);
         ex_ = std::move(ex);
     }
@@ -185,11 +192,44 @@ DotBlockVec CompMatvec::diagonal() const {
     return ex_->diagonal();
 }
 
+std::unique_ptr<DiagonalPlan> CompMatvec::diagonal_plan() const {
+    const auto* u1 = dynamic_cast<const U1ChainExpander*>(ex_.get());
+    if (!u1)
+        return nullptr;
+    ex_->prepare();
+    return u1->diagonal_plan();
+}
+
 bool CompMatvec::host_capable() const {
     return !cd_device_mode(run_->cfg, run_->comm.size);
 }
 
+void CompMatvec::move_kept_s() {
+    if (keep_side_ < 0 || !h.s_region)
+        return;
+    kept_ = std::make_unique<KeptS>();
+    kept_->S = std::move(keep_side_ == 0 ? h.sys.S : h.env.S);
+    kept_->split = std::move(h.s_parts[static_cast<std::size_t>(keep_side_)]);
+    kept_->valid = true;
+    // The grow registers the factors in its device context, which names every block: an id of the
+    // call-local generation per factor (key and position).
+    const BlockId blk = local_block_id(keep_side_ == 0 ? 'L' : 'R', -2);
+    for (auto& [key, O] : kept_->S)
+        for (std::size_t x = 0; x < O.facs.size(); ++x) {
+            Fac& f = O.facs[x];
+            if (!f.src && !f.block.id.named())
+                f.block.id.set(make_op_id(blk, Fam::S, kViewPlain, key[0], key[1], static_cast<int>(x)));
+        }
+    keep_side_ = -1;
+}
+
+std::unique_ptr<KeptS> CompMatvec::take_kept_s() {
+    move_kept_s();
+    return std::move(kept_);
+}
+
 void CompMatvec::release_host_operands() {
+    move_kept_s();
     h.sys = SysDotOps{};
     h.env = EnvDotOps{};
     h.terms = {};

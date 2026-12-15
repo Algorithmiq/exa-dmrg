@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -38,9 +39,9 @@
 #include "compop/core/linalg.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/comp_internal.hpp"
 #include "compop/matvec/estimate.hpp"
 #include "compop/matvec/executor.hpp"
-#include "compop/matvec/psi_layout.hpp"
 #include "compop/matvec/term_cost.hpp"
 #include "compop/measure/abelian_view.hpp"
 #include "compop/memory/planner.hpp"
@@ -51,6 +52,7 @@
 #include "compop/solver/bond_solve.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/davidson_host.hpp"
+#include "compop/solver/psi_dist.hpp"
 #include "compop/state/uncouple_su2.hpp"
 #include "compop/store/estimate.hpp"
 #include "compop/store/operand.hpp"
@@ -78,10 +80,10 @@ std::vector<double> cell_estimate(bool right,
                                   const std::vector<SecRange>& L,
                                   const std::vector<SecRange>& R) {
     std::vector<double> w((right ? R : L).size(), 1.0);
-    for (const PsiLayout::Blk& k : psi_layout_u1(target, L, R).blk) {
-        const double l = L[static_cast<std::size_t>(k.li)].len, r = R[static_cast<std::size_t>(k.rj)].len;
-        w[static_cast<std::size_t>(right ? k.rj : k.li)] += (right ? l : r) * (l + r);
-    }
+    for_each_canonical_block(symmetry_rules(SymMode::U1), target, L, R, [&](int, int li, int rj) {
+        const double l = L[static_cast<std::size_t>(li)].len, r = R[static_cast<std::size_t>(rj)].len;
+        w[static_cast<std::size_t>(right ? rj : li)] += (right ? l : r) * (l + r);
+    });
     return w;
 }
 
@@ -138,7 +140,9 @@ void cells_cost(const U1TermCost& tc, const TermList& terms, int side, std::vect
 
 // The row weights of the cells' cut of the bond's complementary block (Distribution::set_cell_weights):
 // the estimate of every sector, times the ratio of its counted work to its estimate at the bond's last
-// visit (`seen`), or for a sector not seen then the ratio over all seen ones.
+// visit (`seen`), or for a sector not seen then the ratio over all seen ones. A sector that counted no
+// work then (no partner sector in the other block at that visit) may have work now: it takes the
+// ratio of an unseen one, so every sector keeps a weight.
 void set_cell_weights(const Distribution& dist,
                       bool right,
                       const SZ& target,
@@ -155,15 +159,15 @@ void set_cell_weights(const Distribution& dist,
         double counted = 0.0, estimated = 0.0;
         for (std::size_t s = 0; s < X.size(); ++s) {
             const auto it = seen->find({X[s].q.n, X[s].q.two_sz});
-            if (it == seen->end())
+            if (it == seen->end() || !(std::isfinite(it->second) && it->second > 0.0))
                 continue;
             ratio[s] = it->second;
             counted += it->second * w[s] * rows[s];
             estimated += w[s] * rows[s];
         }
-        const double mean = estimated > 0.0 ? counted / estimated : 1.0;
+        const double mean = counted > 0.0 && estimated > 0.0 ? counted / estimated : 1.0;
         for (std::size_t s = 0; s < X.size(); ++s)
-            w[s] *= ratio[s] >= 0.0 ? ratio[s] : mean;
+            w[s] *= ratio[s] > 0.0 ? ratio[s] : mean;
     }
     dist.set_cell_weights(std::move(rows), std::move(w));
 }
@@ -310,7 +314,12 @@ void BondOps::begin_half() {
     stash_reset();
 }
 
+bool BondOps::grow_s_kept() const {
+    return ctx_.cfg.grow_s_mv != 0 && dist_.distributed() && !rules().spin_adapted() && use_gpu_ && !frozen_;
+}
+
 void BondOps::begin_bond() {
+    kept_s_.reset();
     forecast_.clear();
     ctx_.mem.set_bond_forecast(use_gpu_ && !frozen_ ? &forecast_ : nullptr);
     ctx_.mem.set_bond_plan(nullptr);
@@ -365,11 +374,18 @@ void BondOps::forecast_bond(int b, int /*grow_dir*/, bool fwd) {
                 add_block(store_.shape('R', i), 'R', i);
             }
         }
+        // a windowed solve holds the diagonal as two window buffers
+        const VecWindows vw = use_gpu_ && !frozen_ && vec_windows_on(ctx_.cfg, rules().spin_adapted(), ctx_.comm.size)
+                                      && !L.empty() && !R.empty()
+                                  ? vec_windows_of(SZ(n_elec_, two_sz_), L.secs, R.secs, ctx_.cfg, ctx_.comm.size)
+                                  : VecWindows{};
         forecast_host(ctx_.mem.host_base(),
                       blocks,
                       estimate_psi_doubles(rules(), L, R, SZ(n_elec_, two_sz_)),
                       forecast_,
-                      nroots());
+                      nroots(),
+                      psi_parts_at(ctx_, b, K_, frozen_ || dense_) ? ctx_.comm.size : 1,
+                      static_cast<std::size_t>(2 * vw.sig_doubles));
     }
     if (!use_gpu_ || frozen_)
         return;
@@ -845,6 +861,17 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         tim_.csf_flops += gpu_res_gemm_flops() - _csf0;
     }
     block_shapes(b, grow_dir, Lb, Rb, s);
+    // The distributed roots: every q-group to the rank that decimates its sector.
+    parts_ = psi_parts_at(ctx_, b, K_, frozen_ || dense_);
+    part_owner_.clear();
+    part_piece_owner_.clear();
+    if (parts_) {
+        part_env_ = grow_dir < 0;
+        if (ctx_.cfg.psi_split != 0)
+            part_piece_owner_ = psi_piece_owners(rules(), s.target, s.L.secs, s.R.secs, part_env_, dist_.size());
+        else
+            part_owner_ = decimate_label_owners(ctx_, part_env_ ? s.R.secs : s.L.secs, !part_env_);
+    }
     if (prof_)
         rss_mark();
     if (prof_) // per-sweep peak of the resident block-store split (the capacity figures)
@@ -879,6 +906,10 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
     CompMatvec& plan = built_->plan;
     ctx_.mem.phase(MemPhase::Matvec);
     plan.build(ctx_, std::move(fh));
+    // The grow of this bond projects the matvec's completed S' of its half (grow_s_mv).
+    kept_s_.reset();
+    if (grow_s_kept() && grow_dir != 0)
+        plan.keep_s(grow_dir > 0 ? 0 : 1);
     if (prof_)
         rss_mark();
     rss_phase_pop();
@@ -971,6 +1002,16 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         tim_.build += steady_now() - tb0;
 }
 
+void BondOps::gather(StateBlock& psi, const char* what, MemPhase phase) {
+    if (!psi.part)
+        return;
+    double limit = ctx_.cfg.psi_gather_share * static_cast<double>(mem_host_share()) / sizeof(double);
+    dist_.agree_min(limit);
+    const std::size_t n = psi_gather_doubles(psi, dist_);
+    forecast_.add_named(MemSpace::Host, "psi gathered", n * sizeof(double), phase, phase);
+    psi_gather(psi, dist_, what, static_cast<std::size_t>(std::max(0.0, limit)));
+}
+
 std::vector<double> BondOps::solve(int b, StateBlock& psi) {
     fit_roots(psi, weights());
     const double f0 = prof_ ? gpu_comp_gemm_flops() : 0.0;
@@ -1019,18 +1060,31 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
                          hb);
         }
         rss_phase_push("davidson"); // diagonal + Krylov solve (the device plan build lands inside)
+        // A windowed matvec takes the diagonal as a plan, window by window, and no rank holds it whole;
+        // its layout is then the block structure the guesses are matched to.
+        const bool win = use_gpu_ && vec_windows_on(ctx_.cfg, rules().spin_adapted(), ctx_.comm.size);
         DotBlockVec dvDiag;
+        std::unique_ptr<DiagonalPlan> dplan;
         {
             CProfScope _d("mv/diagonal");
-            dvDiag = plan.diagonal();
+            if (win)
+                dplan = plan.diagonal_plan();
+            if (!dplan)
+                dvDiag = plan.diagonal();
         }
-        if (use_gpu_)
+        const long n_psi = dplan ? dplan->layout.total : static_cast<long>(dvDiag.stored());
+        const bool no_blocks = dplan ? dplan->layout.blk.empty() : dvDiag.empty();
+        if (use_gpu_) {
+            // a windowed matvec: the rows of the windows' parts, a few more than a slice
+            const long n = n_psi;
             forecast_davidson(std::max(ctx_.cfg.dav_maxdim, dav_min_subspace(roots.nroots())),
-                              static_cast<int>(dvDiag.stored()),
+                              n,
                               ctx_.comm.size,
                               forecast_,
                               roots.nroots(),
-                              roots.nroots());
+                              roots.nroots(),
+                              win ? row_slice_len(n, ctx_.comm.size) : 0);
+        }
         // Multi-rank: the diagonal is term-sliced like the matvec; the bond solve completes it. Its
         // block structure is rank-uniform already, so canonicalizing the guess needs no completion.
         if (rss_trace)
@@ -1039,10 +1093,42 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
         // guess lives in a different basis and must be dropped, not mis-shaped.
         std::optional<CProfScope> guess_scope;
         guess_scope.emplace("mv/guess");
-        for (int i = 0; i < roots.nroots(); ++i) {
+        // A bond that keeps its roots whole takes a distributed guess whole (a chain-end bond: small).
+        if (!parts_ && roots.part)
+            psi_gather(roots, dist_, "the guess");
+        // Distributed: the parts of the guess on this bond's structure; the norms over the ranks; the
+        // jitter is added to the Davidson's row slices.
+        PsiParts pp;
+        if (parts_) {
+            pp.owner = [this](const SZ& q, int cc) {
+                if (!part_piece_owner_.empty()) {
+                    const auto it = part_piece_owner_.find({q, psi_piece_dot(rules(), cc, part_env_)});
+                    return it != part_piece_owner_.end() ? it->second : 0;
+                }
+                const SZ label = part_env_ ? SZ(n_elec_, two_sz_) - q : q;
+                const auto it = part_owner_.find(label);
+                return it != part_owner_.end() ? it->second : 0;
+            };
+            pp.jitter_lam = opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0;
+            pp.bond = b;
+            pp.seed = noise_seed_;
+            for (int i = 0; i < roots.nroots(); ++i)
+                if (dplan)
+                    match_part(roots.root(i), dplan->layout);
+                else
+                    match_part(roots.root(i), dvDiag);
+            const std::vector<double> n2 = psi_norms2(roots, dist_);
+            for (int i = 0; i < roots.nroots(); ++i) {
+                const double n = std::sqrt(n2[static_cast<std::size_t>(i)]);
+                if (n > 0.0 && n < 1e-8) // only roundoff debris survived the match: seeded cold
+                    roots.root(i) = DotBlockVec();
+                pp.jitter_norm.push_back(n);
+            }
+        }
+        for (int i = 0; i < roots.nroots() && !parts_; ++i) {
             DotBlockVec& psi = roots.root(i);
             const double seed_n0 = opts_.cfg.debug ? norm(psi) : 0.0;
-            const double seed_n1 = match_guess(psi, dvDiag);
+            const double seed_n1 = dplan ? match_guess(psi, dplan->layout) : match_guess(psi, dvDiag);
             if (opts_.cfg.debug && ctx_.comm.root() && seed_n0 > 1e-8 && seed_n1 < 0.5 * seed_n0)
                 std::fprintf(stderr,
                              "  [SEED-DROP] b=%d root %d guess norm %.3e -> %.3e (stale layout)\n",
@@ -1055,9 +1141,10 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
             noise_jitter(psi, opts_.cfg.noise_jitter != 0 ? noise_lam_ : 0.0, seed_n1, b, noise_seed_, i);
         }
         guess_scope.reset();
-        if (dvDiag.empty()) { // the target sector is unreachable at this bond: the sentinel, no solve
+        if (no_blocks) { // the target sector is unreachable at this bond: the sentinel, no solve
             rss_phase_pop();
             compop_park_stash_set(nullptr);
+            kept_s_ = plan.take_kept_s();
             built_.reset();
             return std::vector<double>(static_cast<std::size_t>(roots.nroots()), 1e18);
         }
@@ -1076,6 +1163,8 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
                               "device-formed — rerun on the host (gpu=False)";
         so.trace = opts_.cfg.debug && b == 0;
         so.mem = use_gpu_ ? &ctx_.mem : nullptr;
+        so.parts = parts_ ? &pp : nullptr;
+        so.diag_plan = dplan.get();
         const BondSolveResult solved = bond_solve(plan, dvDiag, roots, dist_, so);
         e = solved.energies;
         theta_next_ = solved.theta_next + ecore_;
@@ -1084,6 +1173,19 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
             for (MemTag t : {MemTag::OpPool, MemTag::MatvecWork, MemTag::FormWindow})
                 forecast_.extend(t, MemPhase::Matvec, MemPhase::Predict);
         ctx_.prof.bond_iterations = solved.iterations;
+        // The largest part against the whole state. The max is a collective: the condition is the
+        // level, the same on every rank, not per_bond(), which holds on rank 0 only.
+        if (parts_ && ctx_.prof.level() >= 2) {
+            double part = static_cast<double>(sb_doubles(roots));
+            compop_allreduce_max_doubles(&part, 1);
+            if (ctx_.comm.root())
+                std::fprintf(stderr,
+                             "  [psi] b=%d distributed: whole %.1f MB per root, largest part %.1f MB (%d roots)\n",
+                             b,
+                             static_cast<double>(n_psi) * 8e-6,
+                             part * 8e-6,
+                             roots.nroots());
+        }
         if (prof_) {
             tim_.mv += steady_now() - tm0;
             rss_mark();
@@ -1102,6 +1204,7 @@ std::vector<double> BondOps::solve_roots(int b, StateBlock& roots) {
         // The solve's hydration windows stay open: the grow consumes one of the two blocks next and
         // reuses its window; both are closed right after the grow.
         compop_park_stash_set(nullptr);
+        kept_s_ = plan.take_kept_s();
     }
     built_.reset();
     for (double& x : e)
@@ -1144,15 +1247,22 @@ BlockC BondOps::decimate(int b,
     NoiseSource ns;
     if (lam > 0.0)
         noise_channels(sys ? ensure_l(b - 1) : ensure_r(b + 2), dist_, ns, lam);
+    // the noise density transforms every block of Ψ on every rank: a distributed Ψ is gathered for it
+    StateBlock whole;
+    if (lam > 0.0 && psi.part) {
+        whole = psi;
+        gather(whole, "the perturbative noise of the decimation", MemPhase::Decimate);
+    }
+    const StateBlock& rho_of = whole.roots.empty() ? psi : whole;
     if (use_gpu_ && !frozen_) { // the density build's device batch, root by root
         std::size_t dense = 0;
-        for (const DotBlockVec& r : psi.roots)
-            dense += rho_dense_doubles(ctx_, r, secs, sys);
+        for (const DotBlockVec& r : rho_of.roots)
+            dense += rho_dense_doubles(ctx_, r, secs, sys, rho_of.part);
         forecast_.add(MemTag::Dense, dense * sizeof(double), MemPhase::Decimate, MemPhase::Decimate, MemFigure::Exact);
     }
     const NoiseSource* noise = ns.lambda > 0.0 ? &ns : nullptr;
-    return sys ? decimate_sys_bs(ctx_, psi, secs, M, dw, noise, rank_tol)
-               : decimate_env_bs(ctx_, psi, secs, M, dw, noise, rank_tol);
+    return sys ? decimate_sys_bs(ctx_, rho_of, secs, M, dw, noise, rank_tol)
+               : decimate_env_bs(ctx_, rho_of, secs, M, dw, noise, rank_tol);
 }
 
 // Renormalization: grow the block by the centre site next to it and project Cᵀ·O·C per
@@ -1209,6 +1319,13 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
             gi.comps_slab =
                 plan_comps_slab_budget(PlannerKnobs::of(ctx_.cfg), known ? known : ctx_.mem.capacity().device_free);
             gi.scratch_hwm = gpu_region_scratch_hwm_bytes();
+            if (kept_s_ && kept_s_->valid && ctx_.cfg.grow_s_mv == 1) {
+                gi.s_from_mv = true;
+                gi.s_split = !kept_s_->split.empty();
+                for (const auto& kv : kept_s_->S)
+                    for (const Fac& f : kv.second.facs)
+                        gi.kept_s += f.ref().elems();
+            }
             const std::vector<int> ext_x = sys ? complement_orbs(K_, 0, src) : complement_orbs(K_, src, K_ - 1);
             // The grown A/B stay on the device only where the grow fits with them; the others come
             // back to the host, or out of core go to the pager as the projection completes them
@@ -1273,6 +1390,7 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
             else
                 store_.free_r(src);
         };
+        const KeptS* s_kept = kept_s_ && kept_s_->valid ? kept_s_.get() : nullptr;
         blk[site] = sys ? grow_renorm_bs_gpu(ctx_,
                                              ensure_src(),
                                              site,
@@ -1284,7 +1402,8 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
                                              sources_done,
                                              /*form_pq=*/false, // P,Q formed on demand at the consumer
                                              store_.ab_off() ? &spill : nullptr,
-                                             ab)
+                                             ab,
+                                             s_kept)
                         : grow_renorm_left_bs_gpu(ctx_,
                                                   ensure_src(),
                                                   site,
@@ -1296,7 +1415,9 @@ void BondOps::grow(int b, bool sys, const BlockC& C) {
                                                   sources_done,
                                                   /*form_pq=*/false,
                                                   store_.ab_off() ? &spill : nullptr,
-                                                  ab);
+                                                  ab,
+                                                  s_kept);
+        kept_s_.reset();
         {
             CProfScope _l("grow/localize");
             compop_localize_stores(ctx_, blk[src]); // close the windows (no-op if freed)
@@ -1357,6 +1478,12 @@ BlockC BondOps::edge_isometry(bool sys) const {
 // chain is reset first and the next grow uploads from the host values. R is a transient (freed after the visit),
 // hydrated only when an observable reads its pairs (Needs::env_pairs).
 void BondOps::measure(int b, const StateBlock& psi, const BlockC* cs, const BondVisitor& visit) {
+    if (psi.part) { // every observable reads the whole state on every rank
+        StateBlock whole = psi;
+        gather(whole, "the measurement visit", MemPhase::Measure);
+        measure(b, whole, cs, visit);
+        return;
+    }
     const double m0 = prof_ ? steady_now() : 0;
     if (rules().spin_adapted()) {
         // The uncoupled view reads the A/B values of both blocks on the host: stubbed ones are

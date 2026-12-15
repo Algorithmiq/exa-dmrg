@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 // Device residency of stored operators: the per-bond context, the run's cre/des and A/B regions,
@@ -144,11 +145,26 @@ bool compop_cd_stream_slot(const OperandHandle& h, std::size_t* off, std::size_t
 // What a kept layout will occupy while it streams: one slice and the grow's need region (0 otherwise).
 std::size_t compop_cd_stream_reserve_bytes();
 
+// One slice of the streamed region on the device: per cre slot it holds, in ascending cre-prefix
+// offset, the slot's device address.
+struct CdSlice {
+    std::vector<std::pair<std::size_t, const double*>> slots;
+    // The device address of the slot at cre-prefix offset off, nullptr when the slice lacks it.
+    const double* find(std::size_t off) const;
+};
+
 // Fill the region slice by slice (≤ budget doubles each, cut at slot ends) and hand every slice to
-// visit(dev, lo, hi): dev holds the cre prefix [lo, hi). Fills the grow's need region on the way.
-// Collective: every rank runs it with the same budget.
+// visit. `reads` are the cre-prefix offsets of the slots the caller reads whole, `form_reads` those its
+// forming reads (a formed block of the matvec by cells reads only the rows of its cells); the grow's
+// need region is filled on the way. With cd_gather each rank receives only the cre operators it or the
+// grow reads: the ones many ranks read by an all-gather (with cd_windows under the matvec by cells,
+// only the rows and columns of the column's cells, by an all-gather in the column), the others whole
+// from their owners; otherwise every slice is the whole cre prefix [lo, hi), completed by an
+// all-reduce. Collective: every rank runs it with the same budget.
 void compop_cd_stream_run(std::size_t budget,
-                          const std::function<void(const double*, std::size_t, std::size_t)>& visit);
+                          const std::vector<std::size_t>& reads,
+                          const std::vector<std::size_t>& form_reads,
+                          const std::function<void(const CdSlice&)>& visit);
 
 // Second fallback region of the run, same contract as the cre/des pair above: the frozen
 // solve block's owned A/B, streamed disk->device per bond (the host store keeps its stubs).

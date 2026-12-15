@@ -26,6 +26,7 @@
 namespace compop {
 
 class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
+struct CdSlice;   // one slice of the streamed cre/des region (store/residency.hpp)
 
 // The host values of a plan's operands: an uploaded operand reads its host buffer, a formed one is
 // formed here once, out = Σ w · op(src) over its forming entries (plan.form) in plan order,
@@ -69,7 +70,7 @@ struct HostSlotTask {
 // of its rectangle), with every entry of the run in plan order.
 struct HostRedTask {
     int run = 0;
-    int e0 = 0, e1 = 0;
+    long e0 = 0, e1 = 0;
     double work = 0;
 };
 
@@ -86,7 +87,7 @@ public:
     explicit HostExecutor(const MatvecPlan& plan);
     // σ of one packed vector: plan.total_psi doubles in, plan.total_sig doubles out.
     std::vector<double> apply(const std::vector<double>& packed_psi) const;
-    int size() const override { return plan_.total_psi; }
+    long size() const override { return plan_.total_psi; }
     // psi: plan.total_psi doubles; sig: plan.total_sig doubles, overwritten.
     void apply_host(const double* psi, double* sig) override;
     // Up to max_cols() columns in one pass over the plan (any count unless capped; one for a plan
@@ -150,7 +151,7 @@ public:
     // in (the windows that fit the cache budget, in chunk order), without allocating it.
     static std::size_t form_cache_doubles(const MatvecPlan& plan);
     // The packed Ψ length (plan.total_psi == plan.total_sig for a bond matvec).
-    int size() const override;
+    long size() const override;
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output
     // (plan.total_sig doubles). The caller packs/unpacks the DotBlockVec (plan.psi).
     void apply_host(const double* psi, double* sig) override;
@@ -163,14 +164,29 @@ public:
     // Up to max_cols() columns per pass, gathered into the wide layout and scattered back.
     void apply_block_host(const double* X, double* Y, const BlockLayout& l) override;
     void apply_block_device(const double* X, double* Y, const BlockLayout& l) override;
-    // One slice of the streamed cre/des region (compop_cd_stream_run): dev holds the cre prefix
-    // [lo, hi). Copies this executor's term operands from it and runs the forming that reads it.
-    void stream_slice(const double* dev, std::size_t lo, std::size_t hi);
+    // A windowed plan (MatvecPlan::vw): its windows, and the apply on this rank's parts of them
+    // (LinearOperator::apply_parts_device). Its whole-vector applies run window by window without
+    // collectives, one column at a time.
+    const VecWindows* vec_windows() const override;
+    double apply_parts_device(const double* X, double* Y, int a, std::size_t ld, const Comm& comm) override;
+    // The cre-prefix offsets of the streamed cre/des slots this executor reads (ascending, distinct):
+    // its term operands, read whole, or the sources of its forming, of which a formed block reads
+    // only the rows it forms (forming = true).
+    std::vector<std::size_t> stream_reads(bool forming) const;
+    // One slice of the streamed cre/des region (compop_cd_stream_run). Copies this executor's term
+    // operands from it and runs the forming that reads it.
+    void stream_slice(const CdSlice& slice);
 
 private:
+    struct Pass;              // one apply's pass over the plan
     void pipeline(int a = 1); // the chunked stage-1/stage-2/ζ pipeline over the internal buffers, a columns
-    void bind_cols(int a);    // the stage pointer arrays of a columns
-    void audit_apply();       // config nan_check
+    void pass_begin(int a, Pass& ps);
+    void run_chunks(int c_lo, int c_hi, double* sig, Pass& ps); // the chunks [c_lo, c_hi), σ into sig
+    void pass_end(Pass& ps);
+    void apply_windows(const double* psi, double* sig, bool host); // a windowed plan on whole vectors
+    void bind_cols(int a);                                         // the stage pointer arrays of a columns
+    // config nan_check: σ (a windowed plan: the window buffer sig of sig_n doubles)
+    void audit_apply(const double* sig = nullptr, long sig_n = 0);
     void report_nonfinite_ops(const std::vector<int>& bad, const char* when) const; // config nan_check
     struct Impl;
     Impl* impl_;

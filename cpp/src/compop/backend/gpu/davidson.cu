@@ -27,9 +27,12 @@
 // identical concatenation, which keeps the subspaces in lockstep.
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
+#include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/windows.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/solver/linear_operator.hpp"
+#include "compop/solver/vec_parts.hpp"
 #include "compop/solver/vector_space.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/bsprof.hpp" // the apply's wall time
@@ -45,6 +48,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -128,23 +132,37 @@ struct DevGrowBufD {
 };
 
 // The device space: V, W and the work vectors as device slices, the algebra by cuBLAS.
+//
+// Over the windows of a windowed matvec (parts mode) every vector is held as this rank's parts of
+// the windows and the operator gathers and completes the windows itself, so the space holds no
+// whole-length vector. Its interface keeps the row slices of the packed order (rows()): the
+// guesses, the solutions and the diagonal move between the slices and the parts by one host
+// all-to-all.
 class DeviceSpace final : public VectorSpace {
 public:
-    DeviceSpace(int n, const Distribution& dist)
+    DeviceSpace(long n, const Distribution& dist, const VecWindows* w = nullptr)
         : dist_(dist),
+          comm_(dist.axis_comm(Distribution::Axis::All)),
           n_(n),
           nranks_(dist.size()),
-          nl_(dist.vector_slice_len(n)),
+          parts_(w && !w->empty()),
+          win_(parts_ ? *w : VecWindows{}),
+          nflat_(dist.vector_slice_len(n)),
+          nl_(parts_ ? static_cast<std::size_t>(win_.rows) : nflat_),
           nfull_(nl_ * static_cast<std::size_t>(nranks_)),
-          nli_(static_cast<int>(nl_)),
+          nli_(static_cast<int>(std::min<std::size_t>(nl_, INT_MAX))),
           lo_(nl_ * static_cast<std::size_t>(dist.rank())),
           own_(lo_ < static_cast<std::size_t>(n) ? std::min(nl_, static_cast<std::size_t>(n) - lo_) : 0) {
         if (!gpu_available() || n <= 0)
             throw std::runtime_error("gpu_davidson: no device / empty");
+        // cuBLAS takes the slice length as an int (the same on every rank, so every rank throws)
+        if (nl_ > static_cast<std::size_t>(INT_MAX))
+            throw std::runtime_error("gpu_davidson: a slice of " + std::to_string(nl_)
+                                     + " rows passes the 32-bit BLAS lengths; run on more ranks");
         h_ = blas_handle();
     }
 
-    std::size_t rows() const override { return nl_; }
+    std::size_t rows() const override { return nflat_; }
     void set_roots(int k, int kcap) override {
         k_ = static_cast<std::size_t>(std::max(k, 1));
         kcap_ = static_cast<std::size_t>(std::max(kcap, 1));
@@ -160,8 +178,12 @@ public:
         std::size_t free_b = 0, tot_b = 0;
         cudaMemGetInfo(&free_b, &tot_b);
         cudaGetLastError();
-        const int n = n_, nranks = nranks_, k = static_cast<int>(k_), kcap = static_cast<int>(kcap_);
-        const auto fit_of = [n, nranks, k, kcap](std::size_t fb) { return dav_fit_dim(fb, n, nranks, k, kcap); };
+        const long n = n_;
+        const int nranks = nranks_, k = static_cast<int>(k_), kcap = static_cast<int>(kcap_);
+        const std::size_t parts = parts_ ? nl_ : 0;
+        const auto fit_of = [n, nranks, k, kcap, parts](std::size_t fb) {
+            return dav_fit_dim(fb, n, nranks, k, kcap, parts);
+        };
         const long fit = fit_of(free_b);
         int fitI = static_cast<int>(fit > INT_MAX ? INT_MAX : fit);
         const int min_dim = dav_min_subspace(k);
@@ -185,8 +207,8 @@ public:
         }
         if (fitI < min_dim) // name the tight rank before the collective decides
             std::fprintf(stderr,
-                         "[dav] rank %d subspace does not fit: free %.2f GB / total %.2f GB, n=%d "
-                         "(one subspace vector = %.2f GB on this rank's %zu of %d rows)\n",
+                         "[dav] rank %d subspace does not fit: free %.2f GB / total %.2f GB, n=%ld "
+                         "(one subspace vector = %.2f GB on this rank's %zu of %ld rows)\n",
                          dist_.rank(),
                          free_b / 1e9,
                          tot_b / 1e9,
@@ -211,7 +233,7 @@ public:
         if (agreed < dav_min_subspace(static_cast<int>(k_))) {
             if (dist_.rank() == 0)
                 std::fprintf(stderr,
-                             "[dav] the subspace does not fit: %d vectors of n=%d on the tightest rank\n",
+                             "[dav] the subspace does not fit: %d vectors of n=%ld on the tightest rank\n",
                              agreed,
                              n_);
             throw GpuDavidsonFallback("gpu_davidson: VRAM too tight for the subspace");
@@ -222,11 +244,11 @@ public:
     void audit(LinearOperator& op, const double* h_diag, const double* h_psi) override {
         if (!compop_cfg().poison_foreign) // audit: name the NaN input
             return;
-        const int n = n_;
+        const long n = n_;
         bool dnan = false, pnan = false;
-        for (int i = 0; i < n && !dnan; ++i)
+        for (long i = 0; i < n && !dnan; ++i)
             dnan = std::isnan(h_diag[i]);
-        for (int i = 0; i < n && !pnan; ++i)
+        for (long i = 0; i < n && !pnan; ++i)
             pnan = std::isnan(h_psi[i]);
         if (dnan || pnan)
             std::fprintf(stderr, "[poison] rank %d davidson ENTRY: diag_nan=%d psi_nan=%d\n", dist_.rank(), dnan, pnan);
@@ -234,14 +256,14 @@ public:
         std::vector<double> sig(static_cast<std::size_t>(n), 0.0);
         op.apply_host(h_psi, sig.data()); // one probe apply
         bool snan = false;
-        for (int i = 0; i < n; ++i) {
+        for (long i = 0; i < n; ++i) {
             if (std::isnan(sig[i]))
                 snan = true;
             pn += h_psi[i] * h_psi[i];
             sn += sig[i] * sig[i];
         }
         std::fprintf(stderr,
-                     "[cd-dev] rank %d probe: n=%d |psi|=%.3e |sigma|=%.3e sigma_nan=%d\n",
+                     "[cd-dev] rank %d probe: n=%ld |psi|=%.3e |sigma|=%.3e sigma_nan=%d\n",
                      dist_.rank(),
                      n,
                      std::sqrt(pn),
@@ -264,7 +286,7 @@ public:
             r_ = std::make_unique<DevBufD>(nl_ * k_);
             c_ = std::make_unique<DevBufD>(static_cast<std::size_t>(maxdim) * k_);
             hss_ = std::make_unique<DevBufD>(static_cast<std::size_t>(maxdim) * maxdim);
-            if (nranks_ > 1) { // the matvec needs a whole input and writes a whole partial output
+            if (nranks_ > 1 && !parts_) { // the matvec needs a whole input and writes a whole partial output
                 in_ = std::make_unique<DevBufD>(nfull_ * kcap_);
                 out_ = std::make_unique<DevBufD>(nfull_ * kcap_);
             }
@@ -277,20 +299,27 @@ public:
             throw GpuDavidsonFallback("gpu_davidson: subspace allocation failed (VRAM)");
         V_->maxcols = static_cast<std::size_t>(maxdim); // growth stops at the fitted subspace
         W_->maxcols = static_cast<std::size_t>(maxdim);
-        if (nranks_ > 1) { // the matvec writes only the first n entries; the pad tail must read zero
+        if (nranks_ > 1 && !parts_) { // the matvec writes only the first n entries; the pad tail must read zero
             check_gpu(cudaMemset(out_->p, 0, nfull_ * kcap_ * sizeof(double)), "zero sigma pad");
             check_gpu(cudaMemset(in_->p, 0, nfull_ * kcap_ * sizeof(double)), "zero input pad");
         }
     }
 
     void load_guess(const double* full) override {
+        if (parts_) {
+            upload_parts(V_->p, full);
+            return;
+        }
         upload_slice(V_->p, full);
         if (nranks_ > 1)
             check_gpu(cudaMemcpy(in_->p, full, nb(), cudaMemcpyHostToDevice), "H2D guess (full)");
     }
 
     void load_diag(const double* full, bool partial) override {
-        if (partial && nranks_ > 1) {
+        if (parts_) {
+            diag_windows([full](const VecWindows::Win& x, std::vector<double>&) { return full + x.lo; }, partial);
+        }
+        else if (partial && nranks_ > 1) {
             // Term-shared diagonal: upload the whole partial and let the completion land exactly in
             // the slice this rank preconditions with. The full-length staging buffer is already there.
             CProfScope _dg("mv/diag-reduce");
@@ -303,7 +332,30 @@ public:
         }
     }
 
-    void read_diag(double* rows) const override { gpu_region_download(rows, diag_->p, nl_); }
+    // In parts mode the diagonal window by window, no whole vector on the host.
+    void load_diag_by(const std::function<void(long, long, double*)>& range, long n, bool partial) override {
+        if (!parts_) {
+            VectorSpace::load_diag_by(range, n, partial);
+            return;
+        }
+        diag_windows(
+            [&range](const VecWindows::Win& x, std::vector<double>& buf) {
+                buf.resize(static_cast<std::size_t>(x.hi - x.lo));
+                range(x.lo, x.hi, buf.data());
+                return buf.data();
+            },
+            partial);
+    }
+
+    void read_diag(double* rows) const override {
+        if (!parts_) {
+            gpu_region_download(rows, diag_->p, nl_);
+            return;
+        }
+        std::vector<double> p(nl_);
+        gpu_region_download(p.data(), diag_->p, nl_);
+        parts_to_rows(win_, n_, p.data(), rows, nflat_, 1, comm_);
+    }
 
     double nrm2(Vec v) const override {
         double r = 0.0;
@@ -313,8 +365,11 @@ public:
 
     void scale_guess(double s) override {
         check_blas(cublasDscal(h_, nli_, &s, V_->p, 1), "dscal v0");
-        if (nranks_ > 1)
-            check_blas(cublasDscal(h_, static_cast<int>(nfull_), &s, in_->p, 1), "dscal in0");
+        if (nranks_ > 1 && !parts_)
+            for (std::size_t o = 0; o < nfull_; o += static_cast<std::size_t>(INT_MAX)) // 32-bit BLAS lengths
+                check_blas(
+                    cublasDscal(h_, static_cast<int>(std::min<std::size_t>(INT_MAX, nfull_ - o)), &s, in_->p + o, 1),
+                    "dscal in0");
     }
 
     void scale(Vec v, double s) override { check_blas(cublasDscal(h_, nli_, &s, vec(v), 1), "dscal t"); }
@@ -325,7 +380,12 @@ public:
     void apply(LinearOperator& op, int k) override {
         double* w = W_->p + static_cast<std::size_t>(k) * nl_;
         const double t0 = bsprof_on() ? bsprof_now() : 0.0;
-        if (nranks_ > 1) {
+        if (parts_) { // the operator gathers and completes the windows; its waits are booked apart
+            const double wait = op.apply_parts_device(V_->p + static_cast<std::size_t>(k) * nl_, w, 1, nl_, comm_);
+            if (bsprof_on())
+                bsprof_add(BsPhase::Apply, bsprof_now() - t0 - wait);
+        }
+        else if (nranks_ > 1) {
             op.apply_device(in_->p, out_->p);
             if (bsprof_on())
                 bsprof_add(BsPhase::Apply, bsprof_now() - t0);
@@ -394,7 +454,7 @@ public:
     }
 
     void append(int k) override {
-        if (nranks_ > 1) {
+        if (nranks_ > 1 && !parts_) {
             CProfScope _kb("mv/krylov-gather");
             dist_.allgather_device(r_->p, in_->p, nl_);
         }
@@ -402,6 +462,10 @@ public:
     }
 
     void store_x(double* full) override {
+        if (parts_) {
+            gather_parts(x_->p, full);
+            return;
+        }
         if (nranks_ > 1) { // the answer is a slice; the caller's guess buffer is the whole vector
             dist_.allgather_device(x_->p, out_->p, nl_);
             check_gpu(cudaMemcpy(full, out_->p, nb(), cudaMemcpyDeviceToHost), "D2H x");
@@ -411,7 +475,57 @@ public:
         }
     }
 
+    void load_guess_rows(const double* rows) override {
+        if (parts_) {
+            std::vector<double> p(nl_);
+            rows_to_parts(win_, n_, rows, nflat_, p.data(), 1, comm_);
+            check_gpu(cudaMemcpy(V_->p, p.data(), nl_ * sizeof(double), cudaMemcpyHostToDevice), "H2D guess parts");
+            return;
+        }
+        check_gpu(cudaMemcpy(V_->p, rows, nl_ * sizeof(double), cudaMemcpyHostToDevice), "H2D guess rows");
+        if (nranks_ > 1) {
+            CProfScope _g("psi/guess-gather");
+            dist_.allgather_device(V_->p, in_->p, nl_);
+        }
+    }
+
+    void store_x_rows(double* rows) const override {
+        if (parts_) {
+            std::vector<double> p(nl_);
+            check_gpu(cudaMemcpy(p.data(), x_->p, nl_ * sizeof(double), cudaMemcpyDeviceToHost), "D2H x parts");
+            parts_to_rows(win_, n_, p.data(), rows, nflat_, 1, comm_);
+            return;
+        }
+        check_gpu(cudaMemcpy(rows, x_->p, nl_ * sizeof(double), cudaMemcpyDeviceToHost), "D2H x rows");
+    }
+
+    void load_block_rows(const double* rows, int i0, int a) override {
+        if (parts_) {
+            std::vector<double> p(col(a));
+            rows_to_parts(win_, n_, rows, nflat_, p.data(), a, comm_);
+            check_gpu(cudaMemcpy(r_->p + col(i0), p.data(), col(a) * sizeof(double), cudaMemcpyHostToDevice),
+                      "H2D R parts");
+            return;
+        }
+        check_gpu(cudaMemcpy(r_->p + col(i0), rows, col(a) * sizeof(double), cudaMemcpyHostToDevice), "H2D R rows");
+    }
+
+    void store_block_rows(double* rows, int k) const override {
+        if (parts_) {
+            std::vector<double> p(col(k));
+            check_gpu(cudaMemcpy(p.data(), x_->p, col(k) * sizeof(double), cudaMemcpyDeviceToHost), "D2H X parts");
+            parts_to_rows(win_, n_, p.data(), rows, nflat_, k, comm_);
+            return;
+        }
+        check_gpu(cudaMemcpy(rows, x_->p, col(k) * sizeof(double), cudaMemcpyDeviceToHost), "D2H X rows");
+    }
+
     void load_block(const double* full, int i0, int a) override {
+        if (parts_) {
+            for (int q = 0; q < a; ++q)
+                upload_parts(r_->p + col(i0 + q), full + static_cast<std::size_t>(q) * static_cast<std::size_t>(n_));
+            return;
+        }
         for (int q = 0; q < a; ++q)
             upload_slice(r_->p + col(i0 + q), full + static_cast<std::size_t>(q) * static_cast<std::size_t>(n_));
     }
@@ -430,7 +544,13 @@ public:
             const double* v = V_->p + col(m + lo);
             double* w = W_->p + col(m + lo);
             const std::size_t cn = static_cast<std::size_t>(c) * nl_;
-            if (nranks_ > 1) {
+            if (parts_) {
+                const double t0 = bsprof_on() ? bsprof_now() : 0.0;
+                const double wait = op.apply_parts_device(v, w, c, nl_, comm_);
+                if (bsprof_on())
+                    bsprof_add(BsPhase::Apply, bsprof_now() - t0 - wait);
+            }
+            else if (nranks_ > 1) {
                 {
                     CProfScope _kb("mv/krylov-gather");
                     dist_.allgather_device(v, in_->p, cn);
@@ -542,6 +662,10 @@ public:
     void store_block(double* full, int k) override {
         for (int i = 0; i < k; ++i) {
             double* out = full + static_cast<std::size_t>(i) * static_cast<std::size_t>(n_);
+            if (parts_) {
+                gather_parts(x_->p + col(i), out);
+                continue;
+            }
             if (nranks_ > 1) {
                 dist_.allgather_device(x_->p + col(i), out_->p, nl_);
                 check_gpu(cudaMemcpy(out, out_->p, nb(), cudaMemcpyDeviceToHost), "D2H X");
@@ -579,6 +703,73 @@ private:
                 return diag_->p;
         }
     }
+    // The diagonal in parts mode, window by window: src(window, buffer) gives the window's packed
+    // values (the first at the returned pointer).
+    // partial: the term share, each part of a window staged rank after rank and reduce-scattered
+    // into this rank's part; the staging is one window buffer when every rank can allocate it, else
+    // the columns of W in pieces of every part. Else this rank's parts are taken as they are.
+    void diag_windows(const std::function<const double*(const VecWindows::Win&, std::vector<double>&)>& src,
+                      bool partial) {
+        std::vector<double> buf;
+        if (!partial) {
+            std::vector<double> p(nl_, 0.0);
+            for (const VecWindows::Win& x : win_.win) {
+                const double* v = src(x, buf);
+                const long a = x.lo + dist_.rank() * x.part, b = std::min(x.hi, a + x.part);
+                if (a < b)
+                    std::copy(v + (a - x.lo), v + (b - x.lo), p.begin() + x.off);
+            }
+            check_gpu(cudaMemcpy(diag_->p, p.data(), nl_ * sizeof(double), cudaMemcpyHostToDevice), "H2D diag parts");
+            return;
+        }
+        CProfScope _dg("mv/diag-reduce");
+        const std::size_t np = static_cast<std::size_t>(nranks_);
+        const std::size_t want = std::max<std::size_t>(static_cast<std::size_t>(win_.sig_doubles), np);
+        std::unique_ptr<DevBufD> own;
+        int ok = 1;
+        try {
+            own = std::make_unique<DevBufD>(want);
+        }
+        catch (const std::exception&) {
+            ok = 0;
+        }
+        dist_.agree_min(ok);
+        if (!ok && W_->cap * nl_ < np)
+            throw GpuDavidsonFallback("gpu_davidson: no room to stage the diagonal");
+        double* st = ok ? own->p : W_->p;
+        const std::size_t cap = ok ? want : W_->cap * nl_;
+        std::vector<double> h;
+        for (const VecWindows::Win& x : win_.win) {
+            const double* v = src(x, buf);
+            const std::size_t part = static_cast<std::size_t>(x.part), piece = std::min(part, cap / np);
+            for (std::size_t c0 = 0; c0 < part; c0 += piece) {
+                const std::size_t cc = std::min(piece, part - c0);
+                h.assign(cc * np, 0.0);
+                for (std::size_t r = 0; r < np; ++r) {
+                    const long a = x.lo + static_cast<long>(r * part + c0);
+                    const long b = std::min(x.hi, a + static_cast<long>(cc));
+                    if (a < b)
+                        std::copy(v + (a - x.lo), v + (b - x.lo), h.begin() + static_cast<std::ptrdiff_t>(r * cc));
+                }
+                check_gpu(cudaMemcpy(st, h.data(), h.size() * sizeof(double), cudaMemcpyHostToDevice),
+                          "H2D diag piece");
+                dist_.reduce_scatter_device(st, diag_->p + x.off + c0, cc);
+            }
+        }
+    }
+    // This rank's parts of a whole host vector into dst (parts mode).
+    void upload_parts(double* dst, const double* full) const {
+        std::vector<double> p(nl_);
+        parts_of_whole(win_, full, dist_.rank(), p.data());
+        check_gpu(cudaMemcpy(dst, p.data(), nl_ * sizeof(double), cudaMemcpyHostToDevice), "H2D parts");
+    }
+    // The whole vector of n doubles from every rank's parts of a device vector (parts mode).
+    void gather_parts(const double* src, double* full) const {
+        std::vector<double> p(nl_), all(nl_ * static_cast<std::size_t>(nranks_));
+        check_gpu(cudaMemcpy(p.data(), src, nl_ * sizeof(double), cudaMemcpyDeviceToHost), "D2H parts");
+        compop_allgather_doubles(p.data(), all.data(), nl_, comm_);
+        whole_of_parts(win_, all.data(), full);
+    }
     // Slice upload with a zeroed pad tail: the padding entries stay zero in V, W and diag for the
     // whole solve, so they contribute nothing to any dot product, norm or preconditioned step.
     void upload_slice(double* dst, const double* host) const {
@@ -588,8 +779,13 @@ private:
     }
 
     const Distribution& dist_;
-    int n_, nranks_;
-    std::size_t nl_, nfull_; // rows this rank owns; the padded packed length
+    const Comm& comm_;
+    long n_;
+    int nranks_;
+    bool parts_;             // the vectors are held as parts of the operator's windows
+    VecWindows win_;         // the windows (parts mode)
+    std::size_t nflat_;      // the rows of this rank's slice (the interface's rows)
+    std::size_t nl_, nfull_; // rows this rank owns (the slice, or the parts); the padded packed length
     int nli_;
     std::size_t lo_, own_;         // this slice's start; its real (unpadded) entries
     std::size_t k_ = 1, kcap_ = 1; // the roots; the columns per operator apply
@@ -600,8 +796,15 @@ private:
 
 } // namespace
 
-std::unique_ptr<VectorSpace> make_device_space(int n, const Distribution& dist) {
+std::unique_ptr<VectorSpace> make_device_space(long n, const Distribution& dist) {
     return std::make_unique<DeviceSpace>(n, dist);
+}
+
+std::unique_ptr<VectorSpace> make_device_space(long n, const Distribution& dist, const VecWindows& windows) {
+    // every rank must hold the same windows: the collectives of an apply follow them
+    if (dist.size() > 1 && !dist.all_agree(windows.hash()))
+        throw std::logic_error("gpu_davidson: the ranks planned different matvec windows");
+    return std::make_unique<DeviceSpace>(n, dist, &windows);
 }
 
 } // namespace compop

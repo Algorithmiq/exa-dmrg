@@ -64,6 +64,10 @@ struct PlanRequest {
     long chunk_budget = 0; // the caller's U/V budget (doubles); <= 0: none
     int ranks = 1;
     bool may_arm_cd = true; // the cre/des region may be armed for release (the ranks agreed the grow re-hydrates)
+    // A windowed plan (VecWindows; parts > 0): a rank's rows of the windows, and the doubles of one
+    // column of the executor's input buffer and of its σ window buffers, which take the place of
+    // the whole-length Ψ and σ and of the Davidson's whole-length pair.
+    long parts = 0, win_psi = 0, win_sig = 0;
 };
 
 // The U/V and forming budget of one plan and the residency changes it assumes.

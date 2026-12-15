@@ -17,9 +17,6 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
-#include <limits>
-#include <stdexcept>
-#include <string>
 #include <unordered_map>
 
 #include "compop/core/blockvec.hpp"
@@ -58,24 +55,25 @@ std::vector<double> PsiLayout::pack(const DotBlockVec& v) const {
 }
 
 DotBlockVec PsiLayout::unpack(const std::vector<double>& packed) const {
-    // The block list in layout order first, then every block built from its range in parallel.
+    // The block list in canonical order first, then every block built from its range in parallel.
     DotBlockVec v;
-    for (const Blk& b : blk)
+    for (std::size_t i = 0; i < blk.size(); ++i) {
+        const Blk& b = blk[static_cast<std::size_t>(canonical(i))];
         v.blk[static_cast<std::size_t>(b.cc)].blocks.push_back({b.r0, b.c0, DenseMatrix()});
+    }
     std::vector<DenseMatrix*> dst;
     dst.reserve(blk.size());
     std::array<std::size_t, 16> at{};
-    for (const Blk& b : blk) {
-        const std::size_t cc = static_cast<std::size_t>(b.cc);
+    for (std::size_t i = 0; i < blk.size(); ++i) {
+        const std::size_t cc = static_cast<std::size_t>(blk[static_cast<std::size_t>(canonical(i))].cc);
         dst.push_back(&v.blk[cc].blocks[at[cc]++].m);
     }
     const long nb = static_cast<long>(blk.size());
 #pragma omp parallel for schedule(dynamic, 8)
     for (long i = 0; i < nb; ++i) {
-        const Blk& b = blk[static_cast<std::size_t>(i)];
+        const Blk& b = blk[static_cast<std::size_t>(canonical(static_cast<std::size_t>(i)))];
         const auto first = packed.begin() + b.off;
-        *dst[static_cast<std::size_t>(i)] =
-            DenseMatrix(b.rows, b.cols, std::vector<double>(first, first + static_cast<long>(b.rows) * b.cols));
+        *dst[static_cast<std::size_t>(i)] = DenseMatrix(b.rows, b.cols, std::vector<double>(first, first + b.size()));
     }
     return v;
 }
@@ -146,23 +144,63 @@ void PsiLayout::unpack_cols(const double* wide, int a, double* cols) const {
     }
 }
 
-PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs) {
+PsiLayout psi_layout_u1(const SZ& target,
+                        const std::vector<SecRange>& Ls,
+                        const std::vector<SecRange>& Rs,
+                        PsiOrder order) {
+    const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
     PsiLayout L;
-    long long off = 0;
-    for_each_canonical_block(symmetry_rules(SymMode::U1), target, Ls, Rs, [&](int cc, int li, int rj) {
+    L.order = order;
+    // the blocks in canonical order with their sys dot-extended labels
+    std::vector<SZ> q;
+    for_each_canonical_block(u1, target, Ls, Rs, [&](int cc, int li, int rj) {
         const SecRange& l = Ls[static_cast<std::size_t>(li)];
         const SecRange& r = Rs[static_cast<std::size_t>(rj)];
-        L.blk.push_back({cc, li, rj, l.start, r.start, l.len, r.len, static_cast<int>(off)});
-        off += static_cast<long long>(l.len) * r.len;
+        L.blk.push_back({cc, li, rj, l.start, r.start, l.len, r.len, 0});
+        q.push_back(l.q + u1.dot_qn(cc / u1.n_dot_states));
     });
-    // A wrap would corrupt every block offset silently, so it aborts instead: the bond's
-    // variational space needs 64-bit offsets throughout the plan and the packing kernels.
-    if (off > static_cast<long long>(std::numeric_limits<int>::max()))
-        throw std::runtime_error(
-            "comp plan: the packed psi/sigma vector needs " + std::to_string(off)
-            + " doubles, past the 32-bit offset limit of " + std::to_string(std::numeric_limits<int>::max())
-            + " — the plan descriptors and pack/unpack kernels require 64-bit offsets for this bond");
-    L.total = static_cast<int>(off);
+    // the groups by label
+    std::vector<SZ> labels(q);
+    std::sort(labels.begin(), labels.end());
+    labels.erase(std::unique(labels.begin(), labels.end()), labels.end());
+    for (std::size_t i = 0; i < L.blk.size(); ++i)
+        L.blk[i].grp = static_cast<int>(std::lower_bound(labels.begin(), labels.end(), q[i]) - labels.begin());
+    L.grp.resize(labels.size());
+    for (std::size_t g = 0; g < labels.size(); ++g)
+        L.grp[g].q = labels[g];
+    if (order == PsiOrder::QGroup) {
+        // the canonical order inside a group (a stable sort by group)
+        std::vector<int> by(L.blk.size());
+        for (std::size_t i = 0; i < by.size(); ++i)
+            by[i] = static_cast<int>(i);
+        std::stable_sort(by.begin(), by.end(), [&L](int a, int b) {
+            return L.blk[static_cast<std::size_t>(a)].grp < L.blk[static_cast<std::size_t>(b)].grp;
+        });
+        std::vector<PsiLayout::Blk> sorted;
+        sorted.reserve(L.blk.size());
+        L.canon.assign(L.blk.size(), 0);
+        for (std::size_t j = 0; j < by.size(); ++j) {
+            sorted.push_back(L.blk[static_cast<std::size_t>(by[j])]);
+            L.canon[static_cast<std::size_t>(by[j])] = static_cast<int>(j);
+        }
+        L.blk = std::move(sorted);
+    }
+    const bool contiguous = order == PsiOrder::QGroup;
+    long off = 0;
+    for (std::size_t j = 0; j < L.blk.size(); ++j) {
+        PsiLayout::Blk& b = L.blk[j];
+        PsiLayout::Group& g = L.grp[static_cast<std::size_t>(b.grp)];
+        if (contiguous && (j == 0 || L.blk[j - 1].grp != b.grp)) {
+            g.b0 = static_cast<int>(j);
+            g.off = off;
+        }
+        if (contiguous)
+            g.b1 = static_cast<int>(j) + 1;
+        g.len += b.size();
+        b.off = off;
+        off += b.size();
+    }
+    L.total = off;
     return L;
 }
 
@@ -178,17 +216,15 @@ PsiLayout psi_layout_su2(const CompH& h) {
                     {a, b});
         }
     PsiLayout L;
-    long long off = 0;
+    long off = 0;
     for (int cc = 0; cc < 16; ++cc)
         for (const auto& [a, b] : per_cc[static_cast<std::size_t>(cc)]) {
             const CoupledEntry& ea = h.cbL.e[static_cast<std::size_t>(a)];
             const CoupledEntry& eb = h.cbR.e[static_cast<std::size_t>(b)];
-            L.blk.push_back({cc, a, b, ea.start, eb.start, ea.len, eb.len, static_cast<int>(off)});
-            off += static_cast<long long>(ea.len) * eb.len;
+            L.blk.push_back({cc, a, b, ea.start, eb.start, ea.len, eb.len, off});
+            off += static_cast<long>(ea.len) * eb.len;
         }
-    if (off > static_cast<long long>(std::numeric_limits<int>::max()))
-        throw std::runtime_error("su2 plan: the packed wavefunction exceeds the 32-bit offsets of the plan");
-    L.total = static_cast<int>(off);
+    L.total = off;
     return L;
 }
 

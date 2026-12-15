@@ -23,6 +23,7 @@ target_sources(
       TYPE HEADERS
       FILES
         internal.cuh
+        lane.cuh
         port.hpp
         util.hpp
 )

@@ -54,6 +54,11 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
     f.i(p.total_U);
     f.i(p.total_V);
     f.i(p.total_sig);
+    if (p.windowed()) { // the windows and their chunks
+        f.u(p.vw.hash());
+        for (int c : p.win_chunk)
+            f.i(c);
+    }
     f.i(static_cast<long long>(p.ops.size()));
     for (const OperandHandle& o : p.ops) {
         f.i(static_cast<int>(o.size));

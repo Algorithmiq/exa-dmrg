@@ -30,6 +30,7 @@
 #include "compop/matvec/executor.hpp" // gpu_comp_take_key_flops
 #include "compop/memory/report.hpp"
 #include "compop/memory/run_memory.hpp"
+#include "compop/solver/psi_dist.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
@@ -174,8 +175,15 @@ void BondStep::half(const Mirror& m, int sweep, bool measuring, double lam) {
     gap_bond_ = -1;
     pred_ = StateBlock();
     ops_.begin_half(); // the block chain starts fresh each half (the seed block is not GPU-grown)
+    // The isometries written in the background before this half (by the warm-up, or the half
+    // before) are complete on disk for every rank before this half's predictions read them, and the
+    // ones this half writes before the checkpoint below reads them.
+    if (store_)
+        store_->iso_saves_done();
     for (int b = m.first(); !m.done(b); b = m.next(b))
         bond(m, b);
+    if (store_)
+        store_->iso_saves_done();
     // The root above the solved ones lies within kRootGapWarn of the highest: the averaged state
     // depends on which of the two the solve keeps.
     if (gap_ < kRootGapWarn && ctx_.comm.root())
@@ -356,7 +364,10 @@ void BondStep::bond(const Mirror& m, int b) {
         const BlockC& cs = fwd ? fresh : far;
         const BlockC& ce = fwd ? far : fresh;
         pred_ = ops_.predict(b, fwd, psi, cs, ce);
-        if (ctx_.cfg.debug && ctx_.comm.root() && !psi.empty() && (pred_.empty() || norm(pred_.root(0)) < 1e-12))
+        // the norms over the ranks (a distributed state holds a part on each)
+        const double pred_n = ctx_.cfg.debug && !pred_.empty() ? std::sqrt(psi_norms2(pred_, ctx_.dist)[0]) : 0.0;
+        const double psi_n = ctx_.cfg.debug && !psi.empty() ? std::sqrt(psi_norms2(psi, ctx_.dist)[0]) : 0.0;
+        if (ctx_.cfg.debug && ctx_.comm.root() && !psi.empty() && (pred_.empty() || pred_n < 1e-12))
             std::fprintf(stderr,
                          "  [PRED-EMPTY] %c s=%d b=%d->%d  structural=%d cs.empty=%d "
                          "ce.empty=%d in-norm=%.3e\n",
@@ -367,7 +378,7 @@ void BondStep::bond(const Mirror& m, int b) {
                          pred_.empty() ? 1 : 0,
                          cs.empty() ? 1 : 0,
                          ce.empty() ? 1 : 0,
-                         norm(psi.root(0)));
+                         psi_n);
     }
     if (prof)
         tim_.predict += now() - tp0 - (tim_.build - build0);

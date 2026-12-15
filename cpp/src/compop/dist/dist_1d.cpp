@@ -59,7 +59,7 @@ int Dist1D::position_owner(long long pos) const {
     return static_cast<int>(pos % size());
 }
 
-std::size_t Dist1D::vector_slice_len(int n) const {
+std::size_t Dist1D::vector_slice_len(long n) const {
     return row_slice_len(n, size());
 }
 

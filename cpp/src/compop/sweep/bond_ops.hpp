@@ -43,6 +43,8 @@
 
 namespace compop {
 
+struct KeptS; // algebra/dotblocks.hpp
+
 // The bond work of a run over the chain in `store`. Bond b has the centre sites b and b+1, the
 // blocks {0..b-1} and {b+2..K-1} (the vacuum block at the chain ends). `sys` names the side a
 // decimation or a grow works on: the system block (a forward half) or the environment block. A
@@ -107,6 +109,13 @@ public:
     std::vector<double> solve_roots(int b, StateBlock& roots);
     // The last solve's Ritz value above its roots, with the core energy (several roots; NaN: none).
     double theta_next() const { return theta_next_; }
+    // Whether the built bond's solve leaves its roots distributed (Config::psi_dist): U(1) above one
+    // rank, not a chain-end bond, not a frozen or dense run.
+    bool parts() const { return parts_; }
+    // Makes a distributed state whole on every rank for `what`, within the host share
+    // Config::psi_gather_share allows (above it every rank stops naming `what`), and books it in the
+    // host forecast of `phase`. Collective for a part; a whole state is left as it is.
+    void gather(StateBlock& psi, const char* what, MemPhase phase);
     // Releases what the build holds once the solve's results are taken.
     void release();
     // The isometry of side sys of bond b, at most M states, from the weighted density of the roots
@@ -182,6 +191,9 @@ private:
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
     // Restarts the stash chain: no block is stashed and both slots are released.
     void stash_reset();
+    // The grow takes its block's complementary S from the matvec's completed S' (grow_s_mv; U(1),
+    // above one rank, on the device). The same on every rank.
+    bool grow_s_kept() const;
     // After a device grow that filled the slot `out` with block `bond`: keeps it as the stash and
     // releases the other slot, or restarts the chain when `out` is empty (the stash did not fit).
     void stash_advance(GpuBondCtx* out, int bond);
@@ -206,6 +218,13 @@ private:
     double noise_lam_ = 0.0;
     int noise_seed_ = 0;
     int grow_dir_ = 0;
+    // The built bond's distributed roots (parts()): with Config::psi_split each q-group's blocks of
+    // one contracted dot state (c2 for the sys density, c1 for the env one) go to a rank, the pieces
+    // balanced by size, and the density pieces add on the sector owners; else each q-group goes to the
+    // rank that decimates the sector of its label on the decimated side (sys: q, env: target − q).
+    bool parts_ = false, part_env_ = false;
+    std::map<SZ, int> part_owner_;
+    std::map<std::pair<SZ, int>, int> part_piece_owner_;
     MemForecast forecast_;
     std::size_t psi_doubles_ = 0; // the bond's two-site state, for the grow's forecast
     BondBudget plan_;             // the bond's agreed plan
@@ -234,6 +253,8 @@ private:
     int g1prev_bond_ = -100, g1fill_ = 0;
     // The built bond between build() and solve().
     std::unique_ptr<Impl> built_;
+    // The matvec's completed comp-S of the half this bond grows, from the solve to the grow.
+    std::unique_ptr<KeptS> kept_s_;
 };
 
 } // namespace compop

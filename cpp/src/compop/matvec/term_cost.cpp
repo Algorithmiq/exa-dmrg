@@ -22,7 +22,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
-#include "compop/matvec/psi_layout.hpp"
+#include "compop/matvec/comp_internal.hpp"
 
 namespace compop {
 
@@ -86,10 +86,10 @@ U1TermCost::U1TermCost(const SZ& target, const std::vector<SecRange>& Ls, const 
       nR_(static_cast<int>(Rs.size())),
       cohort_(16) {
     sigma_.assign(static_cast<std::size_t>(16) * nL_ * nR_, 0);
-    for (const PsiLayout::Blk& b : psi_layout_u1(target, Ls_, Rs_).blk) {
-        cohort_[static_cast<std::size_t>(b.cc)].push_back({b.li, b.rj});
-        sigma_[(static_cast<std::size_t>(b.cc) * nL_ + b.li) * nR_ + b.rj] = 1;
-    }
+    for_each_canonical_block(symmetry_rules(SymMode::U1), target, Ls_, Rs_, [&](int cc, int li, int rj) {
+        cohort_[static_cast<std::size_t>(cc)].push_back({li, rj});
+        sigma_[(static_cast<std::size_t>(cc) * nL_ + li) * nR_ + rj] = 1;
+    });
 }
 
 // Every GEMM the plan runs for t, after prune_chains and order_chains (matvec/chains.cpp), as
