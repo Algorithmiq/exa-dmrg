@@ -123,7 +123,8 @@ The build needs:
 - Python 3.11 or newer,
 - OpenBLAS and OpenMP,
 - an MPI library, which is required also for calculations on a single rank,
-- the CUDA toolkit for the GPU backend.
+- the CUDA toolkit 12.9 or newer for the GPU backend. The configure stops with an older one,
+  saying which version it found.
 
 `pip` builds the engine with CMake through
 [scikit-build-core](https://scikit-build-core.readthedocs.io/) and installs it inside the
@@ -213,10 +214,10 @@ adapt the lines that are marked with `ADAPT`:
 
 ```text
 Bootstrap: docker
-From: nvidia/cuda:12.6.2-devel-ubuntu24.04
-# ADAPT: the CUDA version of the base image. The GPU driver of the machine on which the
-# container will run must support it. `nvidia-smi` prints the driver version: CUDA 12 needs
-# a driver of version 525 or newer. The driver itself is not part of the image. It is taken
+From: nvidia/cuda:12.9.1-devel-ubuntu24.04
+# ADAPT: the CUDA version of the base image, 12.9 or newer. The GPU driver of the machine on
+# which the container will run must support it. `nvidia-smi` prints the driver version: CUDA 12
+# needs a driver of version 525 or newer. The driver itself is not part of the image. It is taken
 # from the host at run time through the option --nv.
 
 # The version of the package, which the build reads from git outside the container:
