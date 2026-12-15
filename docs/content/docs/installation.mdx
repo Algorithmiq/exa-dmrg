@@ -173,18 +173,20 @@ The options of the CMake build go through scikit-build-core, as
   `CMAKE_CXX_COMPILER` and `CMAKE_CUDA_HOST_COMPILER` to a compiler that it supports.
 
 **BLAS and LAPACK.** The build looks for OpenBLAS: its CMake package, under `OpenBLAS_ROOT` or
-`CMAKE_PREFIX_PATH`, then `libopenblas` on the library path. The configure prints what it found
+`CMAKE_PREFIX_PATH`, then `libopenblas` under `OpenBLAS_ROOT` or on the library path. The configure prints what it found
 (`BLAS and LAPACK: OpenBLAS 0.3.26 DYNAMIC_ARCH ... (pthreads)`). Prefer the OpenMP build of
 OpenBLAS: the engine threads its large eigensolves through it, and a single-threaded OpenBLAS,
 which the configure warns about, runs them on one core. For another library:
 
 - `BLA_VENDOR` selects a vendor of CMake's
   [FindBLAS](https://cmake.org/cmake/help/latest/module/FindBLAS.html), for example `FlexiBLAS`
-  or `Intel10_64lp` (MKL): `-Ccmake.define.BLA_VENDOR=FlexiBLAS`. The engine sets the threads of
+  or `Intel10_64lp` (MKL, LP64: the engine calls the 32-bit integer interface):
+  `-Ccmake.define.BLA_VENDOR=FlexiBLAS`. The engine sets the threads of
   OpenBLAS only; another library threads as it does by default.
 - `EXA_DMRG_LAPACK_LIBRARIES` gives the libraries to link, for one that CMake doesn't find, such
   as `/usr/lib64/libopenblaso.so`, the OpenMP build of OpenBLAS on RHEL and its rebuilds.
-  `OPENBLAS_LIB`, which earlier versions read, still works, with a deprecation warning.
+  `OPENBLAS_LIB`, which earlier versions read, still works when you give it, with a deprecation
+  warning; the value that an earlier version cached in a build tree is dropped.
 
 `pip install .` builds in an isolated environment, for which it downloads the build tools from
 PyPI. On the compute nodes of many clusters there is no PyPI. Download the build tools and the

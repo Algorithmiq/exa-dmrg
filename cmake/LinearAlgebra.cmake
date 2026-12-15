@@ -1,23 +1,27 @@
 # BLAS and LAPACK: the target exa_dmrg::lapack, which the engine (cpp/) and the MPO engine
 # (packages/mpo/) link.
 #
-# The engines declare the routines they call themselves (dgemm_, dsyevd_, dgesdd_, and cblas_dgemm
-# where the library has it): they need the library, not its headers. They set the thread count of
+# The engines declare the routines they call themselves (dgemm_, dsyevd_, dgesdd_, cblas_dgemm, and
+# cblas_dgemm_batch where the library has it, as MKL does): they need the library, not its headers. They set the thread count of
 # OpenBLAS (core/matrix.cpp); another library threads as it does by default.
 #
 # The library is the first of these that is set or found:
 # - EXA_DMRG_LAPACK_LIBRARIES, the libraries as given, for one that CMake can't find, such as the
 #   OpenMP build of AlmaLinux's OpenBLAS (/usr/lib64/libopenblaso.so). OPENBLAS_LIB, the variable
-#   of the earlier search, is read as EXA_DMRG_LAPACK_LIBRARIES, with a deprecation warning.
+#   of the earlier search, is read as EXA_DMRG_LAPACK_LIBRARIES, with a deprecation warning, when
+#   it's given (-D, or cmake.define of scikit-build-core); the entry that the earlier search left in
+#   the cache of a build tree is dropped.
 # - BLA_VENDOR, the variable or the environment variable: FindBLAS and FindLAPACK of that vendor
 #   (FlexiBLAS, Intel10_64lp for MKL, NVPL, ...).
 # - OpenBLAS's CMake package (lib/cmake/openblas/OpenBLASConfig.cmake, which OpenBLAS, Homebrew,
 #   Debian and Ubuntu install), under OpenBLAS_ROOT or CMAKE_PREFIX_PATH.
-# - FindBLAS and FindLAPACK of the vendor OpenBLAS: libopenblas on the search path.
+# - FindBLAS and FindLAPACK of the vendor OpenBLAS: libopenblas under OpenBLAS_ROOT, or on the
+#   search path.
 #
-# A test program then checks that the libraries link and solve, and reports which OpenBLAS it is
-# and how it threads: a single-threaded OpenBLAS runs the engine's large LAPACK calls on one core.
-# When cross-compiling without an emulator, the program only links. The module needs
+# A test program then checks that the libraries link, with CBLAS, and solve, and reports which
+# OpenBLAS it is and how it threads: a single-threaded OpenBLAS runs the engine's large LAPACK calls
+# on one core. A wrong solution (an ILP64 library, for example) stops the configure. When
+# cross-compiling without an emulator, the program only links. The module needs
 # OpenMP::OpenMP_CXX (find_package(OpenMP) before it).
 
 set(
@@ -27,7 +31,18 @@ set(
   "BLAS and LAPACK libraries to link, instead of searching for them"
 )
 
-# install scripts that pass -DOPENBLAS_LIB keep the library they name
+# install scripts that pass -DOPENBLAS_LIB keep the library they name. The earlier search's
+# find_library left a FILEPATH entry in the cache; -D makes an untyped one, cmake.define a STRING
+get_property(_openblas_lib_type CACHE OPENBLAS_LIB PROPERTY TYPE)
+if(_openblas_lib_type STREQUAL "FILEPATH")
+  message(
+    STATUS
+    "Dropping OPENBLAS_LIB=${OPENBLAS_LIB}, which the earlier search of OpenBLAS cached. To link "
+    "that library, set EXA_DMRG_LAPACK_LIBRARIES"
+  )
+  unset(OPENBLAS_LIB CACHE)
+  unset(OPENBLAS_LIB)
+endif()
 if(OPENBLAS_LIB AND NOT EXA_DMRG_LAPACK_LIBRARIES)
   message(
     DEPRECATION
@@ -50,7 +65,12 @@ elseif(DEFINED BLA_VENDOR OR DEFINED ENV{BLA_VENDOR})
   # FindLAPACK finds the BLAS of the same vendor, and LAPACK::LAPACK links it
   find_package(LAPACK REQUIRED)
   target_link_libraries(exa_dmrg::lapack INTERFACE LAPACK::LAPACK)
-  set(_lapack_source "FindLAPACK, vendor ${BLA_VENDOR}$ENV{BLA_VENDOR}")
+  # FindBLAS reads the environment variable only when the variable isn't set
+  if(DEFINED BLA_VENDOR)
+    set(_lapack_source "FindLAPACK, vendor ${BLA_VENDOR}")
+  else()
+    set(_lapack_source "FindLAPACK, vendor $ENV{BLA_VENDOR}")
+  endif()
 else()
   # Homebrew's OpenBLAS isn't linked into its prefix
   find_package(
@@ -84,9 +104,17 @@ else()
     target_link_libraries(exa_dmrg::lapack INTERFACE "${_openblas_library}")
     set(_lapack_source "OpenBLAS ${OpenBLAS_VERSION}, ${OpenBLAS_DIR}")
   else()
+    # FindBLAS searches CMAKE_PREFIX_PATH: OpenBLAS_ROOT first, for a prefix without the package
+    set(_saved_prefix_path "${CMAKE_PREFIX_PATH}")
+    foreach(_root IN ITEMS "$ENV{OpenBLAS_ROOT}" "${OpenBLAS_ROOT}")
+      if(_root)
+        list(PREPEND CMAKE_PREFIX_PATH "${_root}")
+      endif()
+    endforeach()
     set(BLA_VENDOR OpenBLAS)
     find_package(LAPACK)
     unset(BLA_VENDOR)
+    set(CMAKE_PREFIX_PATH "${_saved_prefix_path}")
     if(NOT LAPACK_FOUND)
       message(
         FATAL_ERROR
@@ -116,6 +144,9 @@ extern "C" void dsyevd_(const char*, const char*, const int*, double*, const int
                         const int*, int*, const int*, int*);
 extern "C" void dgesdd_(const char*, const int*, const int*, double*, const int*, double*, double*,
                         const int*, double*, const int*, double*, const int*, int*, int*);
+// the engines declare it weak and call it unchecked: here it must link
+extern "C" void cblas_dgemm(int, int, int, int, int, int, double, const double*, int, const double*,
+                            int, double, double*, int);
 
 int main() {
     const int n = 2, lwork = 64, liwork = 32;
@@ -124,7 +155,8 @@ int main() {
     dsyevd_("V", "U", &n, a, &n, w, work, &lwork, iwork, &liwork, &info);
     if (info != 0 || w[0] < 0.999 || w[0] > 1.001 || w[1] < 2.999 || w[1] > 3.001)
         return 1;
-    void (*volatile keep[])() = {reinterpret_cast<void (*)()>(&dgemm_), reinterpret_cast<void (*)()>(&dgesdd_)};
+    void (*volatile keep[])() = {reinterpret_cast<void (*)()>(&dgemm_), reinterpret_cast<void (*)()>(&dgesdd_),
+                                 reinterpret_cast<void (*)()>(&cblas_dgemm)};
     (void)keep;
     using config_fn = char* (*)();
     using parallel_fn = int (*)();
@@ -174,8 +206,8 @@ endif()
 if(NOT _lapack_compiles)
   message(
     FATAL_ERROR
-    "BLAS and LAPACK (${_lapack_source}: ${_lapack_libraries}) don't link with dgemm_, dsyevd_ "
-    "and dgesdd_:\n${_lapack_compile_output}"
+    "BLAS and LAPACK (${_lapack_source}: ${_lapack_libraries}) don't link with dgemm_, dsyevd_, "
+    "dgesdd_ and cblas_dgemm:\n${_lapack_compile_output}"
   )
 endif()
 if(_lapack_run STREQUAL "cross-compiling")
@@ -184,11 +216,19 @@ if(_lapack_run STREQUAL "cross-compiling")
     "BLAS and LAPACK: ${_lapack_libraries}, from ${_lapack_source}. Cross-compiling: the test "
     "program links, but doesn't run"
   )
+elseif(_lapack_run STREQUAL "1")
+  # dsyevd_ returned an error or wrong eigenvalues: the library doesn't take the LP64 Fortran
+  # interface the engines call (ILP64 MKL has the same symbols with 64-bit integers)
+  message(
+    FATAL_ERROR
+    "BLAS and LAPACK (${_lapack_source}: ${_lapack_libraries}) link, but solve a 2x2 eigenproblem "
+    "wrongly: an ILP64 library? The engines call the LP64 interface"
+  )
 elseif(NOT _lapack_run EQUAL 0)
   message(
     WARNING
     "BLAS and LAPACK (${_lapack_source}: ${_lapack_libraries}) link, but the test program "
-    "didn't run, or solved wrongly"
+    "didn't run: ${_lapack_run}"
   )
 elseif(_lapack_output MATCHES "^(.*);([0-2])$")
   set(_openblas_config "${CMAKE_MATCH_1}")
