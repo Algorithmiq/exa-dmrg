@@ -317,9 +317,14 @@ struct Device::Impl {
                 "layout stride");
         }
         else {
+#if CUBLAS_VER_MAJOR > 12 || (CUBLAS_VER_MAJOR == 12 && CUBLAS_VER_MINOR >= 9)
             const std::uint32_t mode = CUBLASLT_BATCH_MODE_POINTER_ARRAY;
             ckl(cublasLtMatrixLayoutSetAttribute(l, CUBLASLT_MATRIX_LAYOUT_BATCH_MODE, &mode, sizeof mode),
                 "layout mode");
+#else
+            cublasLtMatrixLayoutDestroy(l);
+            throw std::runtime_error("the cuBLASLt variants need pointer-array batches (cuBLAS 12.9 or later)");
+#endif
         }
         return l;
     }
