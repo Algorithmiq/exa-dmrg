@@ -170,35 +170,84 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
     };
     // stage-1 slots: (Ψ block, R block data, transposed) → local U offset, ~Ψ offset when R is the
     // identity
-    std::map<std::tuple<int, const DenseMatrix*, bool>, long> uslot;
+    struct SlotKey {
+        int pi;
+        const DenseMatrix* m;
+        bool tr;
+        bool operator==(const SlotKey& o) const { return pi == o.pi && m == o.m && tr == o.tr; }
+    };
+    struct SlotHash {
+        std::size_t operator()(const SlotKey& k) const {
+            return std::hash<const void*>()(k.m) * 1000003u ^ static_cast<std::size_t>(k.pi) * 2u
+                   ^ static_cast<std::size_t>(k.tr);
+        }
+    };
+    std::unordered_map<SlotKey, long, SlotHash> uslot;
     // A source of stage 2: its U slot (or ~Ψ offset), rows and columns.
     struct Src {
         long uo;
         int rows, cols;
     };
-    // The stage-2 inputs of one L block in one R sector: (σ offset, source) → summed weight.
+    // An input of a stage-2 target: σ offset, source, weight.
+    struct In {
+        int soff;
+        long uo;
+        double w;
+    };
+    // The stage-2 inputs of one L block in one R sector, in chain order (summed per (target, source)
+    // once the chains are in).
     struct Group {
         EffBlock L; // m == nullptr: the identity
         int o1len = 0;
-        std::map<std::pair<int, long>, double> in;
-        std::map<long, Src> src;
+        std::vector<In> in;
+        std::unordered_map<long, Src> src;
     };
-    std::map<std::tuple<const DenseMatrix*, bool, int>, std::size_t> gidx; // (L data, transposed, R sector)
+    struct GroupKey {
+        const DenseMatrix* m;
+        bool tr;
+        int rsec;
+        bool operator==(const GroupKey& o) const { return m == o.m && tr == o.tr && rsec == o.rsec; }
+    };
+    struct GroupHash {
+        std::size_t operator()(const GroupKey& k) const {
+            return std::hash<const void*>()(k.m) * 1000003u ^ static_cast<std::size_t>(k.rsec) * 2u
+                   ^ static_cast<std::size_t>(k.tr);
+        }
+    };
+    std::unordered_map<GroupKey, std::size_t, GroupHash> gidx;
     std::vector<Group> groups;
+    // a term's effective blocks by ket sector (the blocks a Ψ block's sector meets)
+    const auto by_ket =
+        [](const std::vector<EffBlock>& B, std::size_t nsec, std::vector<int>& lo, std::vector<int>& idx) {
+            lo.assign(nsec + 1, 0);
+            for (const EffBlock& b : B)
+                ++lo[static_cast<std::size_t>(b.ket) + 1];
+            for (std::size_t s = 1; s <= nsec; ++s)
+                lo[s] += lo[s - 1];
+            idx.assign(B.size(), 0);
+            std::vector<int> fill(lo.begin(), lo.end() - 1);
+            for (std::size_t i = 0; i < B.size(); ++i)
+                idx[static_cast<std::size_t>(fill[static_cast<std::size_t>(B[i].ket)]++)] = static_cast<int>(i);
+        };
+    std::vector<int> llo, lix, rlo, rix;
     for (const HTerm* tptr : ts) {
         const HTerm& t = *tptr;
         const std::vector<EffBlock> BL = effective_blocks_su2(rules_, t, true, h.sysSecs);
         const std::vector<EffBlock> BR = effective_blocks_su2(rules_, t, false, h.envSecs);
+        by_ket(BL, h.sysSecs.size(), llo, lix);
+        by_ket(BR, h.envSecs.size(), rlo, rix);
         for (int pi = 0; pi < static_cast<int>(pbs.size()); ++pi) {
             const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
             const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
             const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
-            for (const EffBlock& L : BL) {
-                if (L.ket != e1.bsec)
-                    continue;
-                for (const EffBlock& R : BR) {
-                    if (R.ket != e2.bsec)
-                        continue;
+            const int l0 = llo[static_cast<std::size_t>(e1.bsec)], l1 = llo[static_cast<std::size_t>(e1.bsec) + 1];
+            const int r0 = rlo[static_cast<std::size_t>(e2.bsec)], r1 = rlo[static_cast<std::size_t>(e2.bsec) + 1];
+            if (l0 == l1 || r0 == r1)
+                continue;
+            for (int li = l0; li < l1; ++li) {
+                const EffBlock& L = BL[static_cast<std::size_t>(lix[static_cast<std::size_t>(li)])];
+                for (int ri = r0; ri < r1; ++ri) {
+                    const EffBlock& R = BR[static_cast<std::size_t>(rix[static_cast<std::size_t>(ri)])];
                     const int rows = e1.len, kR = e2.len, colsU = h.envSecs[static_cast<std::size_t>(R.bra)].len;
                     for (int o1i : entL_[static_cast<std::size_t>(L.bra)]) {
                         const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
@@ -232,7 +281,7 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
                             }
                             Group& g = groups[gi->second];
                             const int soff = sig_off_[static_cast<std::size_t>(o1i) * nER + o2i];
-                            g.in[{soff, ui->second}] += w;
+                            g.in.push_back({soff, ui->second, w});
                             g.src.try_emplace(ui->second, Src{ui->second, rows, colsU});
                         }
                     }
@@ -251,12 +300,22 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
                 tp.pre.push_back({uo, slot, rows, cols, w, true});
         return slot;
     };
-    for (const Group& g : groups) {
-        // the targets with their sources and weights, in σ order
+    for (Group& g : groups) {
+        // the targets with their sources and weights, in σ order: the chains' weights summed per
+        // (target, source) in chain order
+        std::stable_sort(g.in.begin(), g.in.end(), [](const In& x, const In& y) {
+            return x.soff != y.soff ? x.soff < y.soff : x.uo < y.uo;
+        });
         std::map<int, std::vector<std::pair<long, double>>> by_t;
-        for (const auto& [key, w] : g.in)
+        for (std::size_t i = 0; i < g.in.size();) {
+            std::size_t j = i;
+            double w = 0.0;
+            for (; j < g.in.size() && g.in[j].soff == g.in[i].soff && g.in[j].uo == g.in[i].uo; ++j)
+                w += g.in[j].w;
             if (w != 0.0)
-                by_t[key.first].push_back({key.second, w});
+                by_t[g.in[i].soff].push_back({g.in[i].uo, w});
+            i = j;
+        }
         if (!g.L.m) { // the identity: σ += w · U; Ψ sources through a pre-sum slot
             for (const auto& [soff, v] : by_t) {
                 std::vector<std::pair<long, double>> psi;
