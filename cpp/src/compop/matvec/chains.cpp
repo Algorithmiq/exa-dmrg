@@ -27,12 +27,15 @@ namespace compop {
 void prune_chains(UnitChains& tp) {
     if (tp.g1.empty())
         return;
-    // the U slots a stage-2 GEMM or a reduction reads
+    // the U slots a stage-2 GEMM, a pre-sum or a reduction reads
     std::vector<long> read;
     for (const MatvecPlan::G2& e : tp.g2)
-        if (!e.b_psi)
+        if (!e.b_psi && !e.b_v)
             read.push_back(e.b_off);
     for (const MatvecPlan::Red& r : tp.red)
+        if (r.from_u)
+            read.push_back(r.v_off);
+    for (const MatvecPlan::Red& r : tp.pre)
         if (r.from_u)
             read.push_back(r.v_off);
     std::sort(read.begin(), read.end());
@@ -79,10 +82,14 @@ void order_chains(UnitChains& tp) {
     for (std::size_t i = 0; i < n1; ++i)
         w.push_back({tp.g1[i].u_off, static_cast<int>(i)});
     for (std::size_t j = 0; j < n2; ++j)
-        if (!tp.g2[j].b_psi)
+        if (!tp.g2[j].b_psi && !tp.g2[j].b_v)
             r.push_back({tp.g2[j].b_off, static_cast<int>(j)});
+    // the U slots a reduction or a pre-sum reads keep their order
     std::vector<long> by_red;
     for (const MatvecPlan::Red& x : tp.red)
+        if (x.from_u)
+            by_red.push_back(x.v_off);
+    for (const MatvecPlan::Red& x : tp.pre)
         if (x.from_u)
             by_red.push_back(x.v_off);
     std::sort(w.begin(), w.end());
@@ -155,7 +162,7 @@ void order_chains(UnitChains& tp) {
     const auto relocated = [&moved](long off) { return moved.at(off); };
     for (std::size_t j = 0; j < n2; ++j) {
         G2& c = tp.g2[j];
-        if (c.b_psi)
+        if (c.b_psi || c.b_v)
             continue;
         if (writer_of[j] < 0) {
             c.b_off = relocated(c.b_off);
@@ -165,6 +172,9 @@ void order_chains(UnitChains& tp) {
         c = G2{c.color, c.rows, c.cols, p.k, p.b_op, p.b_ld, p.transB, uprime[j], c.v_off, c.sgn, false, true, p.b_row};
     }
     for (MatvecPlan::Red& x : tp.red)
+        if (x.from_u)
+            x.v_off = relocated(x.v_off);
+    for (MatvecPlan::Red& x : tp.pre)
         if (x.from_u)
             x.v_off = relocated(x.v_off);
     tp.g1 = std::move(g1);

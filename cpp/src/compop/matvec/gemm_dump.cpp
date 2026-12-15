@@ -200,7 +200,9 @@ void gemm_dump_write(const std::string& path,
                         e.a_op,
                         e.a_ld,
                         e.transA ? 1 : 0,
-                        e.b_psi ? 1 : 0});
+                        e.b_v     ? 2
+                        : e.b_psi ? 1
+                                  : 0});
     }
     for (const ReduceRun& r : s.red)
         d.redrun.push_back({r.s_off, r.len, r.lo, r.hi, 0});
@@ -209,6 +211,13 @@ void gemm_dump_write(const std::string& path,
         const MatvecPlan::Red& e = p.red[static_cast<std::size_t>(i)];
         d.red.push_back(
             {e.v_off, e.s_off, e.zeta, i, ur[static_cast<std::size_t>(i)], e.rows, e.cols, e.from_u ? 1 : 0, 0});
+    }
+    for (const ReduceRun& r : s.pre)
+        d.prerun.push_back({r.s_off, r.len, r.lo, r.hi, 0});
+    d.pre.reserve(s.pre_order.size());
+    for (int i : s.pre_order) {
+        const MatvecPlan::Red& e = p.pre[static_cast<std::size_t>(i)];
+        d.pre.push_back({e.v_off, e.s_off, e.zeta, i, -1, e.rows, e.cols, e.from_psi ? 2 : 1, 0});
     }
 
     std::FILE* f = std::fopen(path.c_str(), "wb");
@@ -228,6 +237,10 @@ void gemm_dump_write(const std::string& path,
     put(f, "g2", d.g2);
     put(f, "redrun", d.redrun);
     put(f, "red", d.red);
+    if (!d.pre.empty()) {
+        put(f, "prerun", d.prerun);
+        put(f, "pre", d.pre);
+    }
     std::fclose(f);
 }
 
@@ -298,6 +311,10 @@ GemmDump gemm_dump_read(const std::string& path) {
                 get(d.redrun);
             else if (tag == "red")
                 get(d.red);
+            else if (tag == "prerun")
+                get(d.prerun);
+            else if (tag == "pre")
+                get(d.pre);
             else if (tag == "meas")
                 get(d.meas);
             else if (std::fseek(f, static_cast<long>(n * sz), SEEK_CUR) != 0)

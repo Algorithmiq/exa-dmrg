@@ -78,8 +78,9 @@ struct HostRedTask {
 // stage one task per U/V slot runs every GEMM into the slot in colour order (a colour-0 GEMM is
 // the first write of its slot and overwrites it); a heavy slot splits into tiles, and the
 // tasks of a stage run in parallel, heaviest first. COMPOP_HOST_BY_SLOT=0, or slots that overlap,
-// run the colours in order and the entries of one colour in parallel instead. The reductions run
-// per σ block in parallel, in plan order inside a block. Built once per bond, which forms the
+// run the colours in order and the entries of one colour in parallel instead. The pre-sums run per
+// slot between the stages, the reductions per σ block after them, both in parallel over their
+// element ranges and in plan order inside a slot or block. Built once per bond, which forms the
 // formed operands on the host (HostOperands); apply_host is the bond's matvec.
 class HostExecutor final : public LinearOperator {
 public:
@@ -108,8 +109,9 @@ private:
     void run(const double* psi, double* sig, int a = 1) const;
     // Builds the slot tasks; false (by_slot_ off) when two slots of a stage overlap.
     bool build_slot_tasks();
-    // Builds the reduction tasks: per chunk, its runs cut into element ranges, heaviest first.
-    void build_red_tasks();
+    // Builds the tasks of the reductions (or the pre-sums): per chunk, its runs cut into element
+    // ranges, heaviest first.
+    void build_red_tasks(bool pre);
 
     const MatvecPlan& plan_;
     ExecSchedule sched_;
@@ -120,8 +122,8 @@ private:
     std::vector<int> slot_g1_, slot_g2_;
     std::vector<HostSlotTask> g1_tasks_, g2_tasks_;
     std::vector<ChunkTasks> chunk_tasks_;
-    std::vector<HostRedTask> red_tasks_;
-    std::vector<std::pair<int, int>> red_ranges_; // per chunk, its tasks in red_tasks_
+    std::vector<HostRedTask> red_tasks_, pre_tasks_;
+    std::vector<std::pair<int, int>> red_ranges_, pre_ranges_; // per chunk, its tasks
     // U and V, kept across applies (every slot's first write overwrites it)
     mutable std::vector<double> u_buf_, v_buf_;
 };

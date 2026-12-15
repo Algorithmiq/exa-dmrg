@@ -154,7 +154,8 @@ HostExecutor::HostExecutor(const MatvecPlan& plan)
     for (const MatvecPlan::G2& e : plan.g2)
         flop_per_col_ += 2.0 * e.rows * e.cols * e.k;
     by_slot_ = compop_cfg().host_by_slot != 0 && build_slot_tasks();
-    build_red_tasks();
+    build_red_tasks(false);
+    build_red_tasks(true);
 }
 
 namespace {
@@ -273,32 +274,35 @@ bool HostExecutor::build_slot_tasks() {
     return true;
 }
 
-void HostExecutor::build_red_tasks() {
+void HostExecutor::build_red_tasks(bool pre) {
     constexpr int kMinTileElems = 4096;
     const int threads = omp_get_max_threads();
+    const std::vector<ReduceRun>& runs = pre ? sched_.pre : sched_.red;
+    std::vector<HostRedTask>& tasks = pre ? pre_tasks_ : red_tasks_;
     for (const ExecChunk& ck : sched_.chunks) {
-        const int first = static_cast<int>(red_tasks_.size());
+        const int lo = pre ? ck.pre_lo : ck.red_lo, hi = pre ? ck.pre_hi : ck.red_hi;
+        const int first = static_cast<int>(tasks.size());
         double total = 0;
-        for (int g = ck.red_lo; g < ck.red_hi; ++g) {
-            const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
+        for (int g = lo; g < hi; ++g) {
+            const ReduceRun& run = runs[static_cast<std::size_t>(g)];
             total += static_cast<double>(run.len) * (run.hi - run.lo);
         }
         const double target = total / (4.0 * std::max(threads, 1));
-        for (int g = ck.red_lo; g < ck.red_hi; ++g) {
-            const ReduceRun& run = sched_.red[static_cast<std::size_t>(g)];
+        for (int g = lo; g < hi; ++g) {
+            const ReduceRun& run = runs[static_cast<std::size_t>(g)];
             const double work = static_cast<double>(run.len) * (run.hi - run.lo);
             int n = target > 0 ? std::max(1, static_cast<int>(std::ceil(work / target))) : 1;
             n = std::max(1, std::min(n, run.len / kMinTileElems));
             for (int t = 0; t < n; ++t) {
                 const int e0 = static_cast<int>(static_cast<long>(run.len) * t / n);
                 const int e1 = static_cast<int>(static_cast<long>(run.len) * (t + 1) / n);
-                red_tasks_.push_back({g, e0, e1, work * (e1 - e0) / std::max(run.len, 1)});
+                tasks.push_back({g, e0, e1, work * (e1 - e0) / std::max(run.len, 1)});
             }
         }
-        std::stable_sort(red_tasks_.begin() + first, red_tasks_.end(), [](const auto& x, const auto& y) {
+        std::stable_sort(tasks.begin() + first, tasks.end(), [](const auto& x, const auto& y) {
             return x.work > y.work;
         });
-        red_ranges_.push_back({first, static_cast<int>(red_tasks_.size())});
+        (pre ? pre_ranges_ : red_ranges_).push_back({first, static_cast<int>(tasks.size())});
     }
 }
 
@@ -428,7 +432,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
         else {
             const double* A = ops_[e.a_op] + static_cast<long>(e.a_row) * e.a_ld
                               + (e.transA ? static_cast<long>(r0) : static_cast<long>(r0) * e.a_ld);
-            const double* X = (e.b_psi ? P : U) + e.b_off * wa;
+            const double* X = (e.b_psi ? P : e.b_v ? V : U) + e.b_off * wa;
             if (c0 == 0 && c1 == e.cols)
                 gemm_raw(e.transA,
                          false,
@@ -460,6 +464,29 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                              e.cols * a);
         }
     };
+    // The pre-sums of chunk c into their V slots: element ranges of a slot in parallel, its entries
+    // in plan order per element, the first one overwriting the slot.
+    auto pre_sums = [&](std::size_t c) {
+        const int t_lo = pre_ranges_[c].first, t_hi = pre_ranges_[c].second;
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int t = t_lo; t < t_hi; ++t) {
+            const HostRedTask& task = pre_tasks_[static_cast<std::size_t>(t)];
+            const ReduceRun& run = sched_.pre[static_cast<std::size_t>(task.run)];
+            double* dst = V + run.s_off * wa;
+            const long i0 = static_cast<long>(task.e0) * wa, i1 = static_cast<long>(task.e1) * wa;
+            for (int q = run.lo; q < run.hi; ++q) {
+                const MatvecPlan::Red& r =
+                    plan.pre[static_cast<std::size_t>(sched_.pre_order[static_cast<std::size_t>(q)])];
+                const double* src = (r.from_psi ? P : U) + r.v_off * wa;
+                if (q == run.lo)
+                    for (long i = i0; i < i1; ++i)
+                        dst[i] = r.zeta * src[i];
+                else
+                    for (long i = i0; i < i1; ++i)
+                        dst[i] += r.zeta * src[i];
+            }
+        }
+    };
     for (std::size_t c = 0; c < sched_.chunks.size(); ++c) {
         const ExecChunk& ck = sched_.chunks[c];
         if (by_slot_) {
@@ -472,6 +499,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                     g1_tile(e, e.color == 0 ? 0.0 : 1.0, task.r0, task.r1, task.c0, task.c1);
                 }
             }
+            pre_sums(c);
 #pragma omp parallel for schedule(dynamic, 1)
             for (int t = ct.g2_lo; t < ct.g2_hi; ++t) {
                 const HostSlotTask& task = g2_tasks_[static_cast<std::size_t>(t)];
@@ -493,6 +521,7 @@ void HostExecutor::run(const double* P, double* S, int a) const {
                     g1_tile(e, beta, 0, e.rows, 0, e.cols);
                 }
             }
+            pre_sums(c);
             for (int g = ck.g2_lo; g < ck.g2_hi; ++g) {
                 const GemmRun& run = sched_.g2[static_cast<std::size_t>(g)];
                 const double beta = run.color == 0 ? 0.0 : 1.0;
@@ -560,11 +589,20 @@ std::vector<double> replay_plan_host(const MatvecPlan& plan, const std::vector<d
                     C[i * e.cols + j] += e.sgn * s;
                 }
         }
-        // Stage 2: V[v] = sgn · op(A) · B; B = U[b], or the packed Ψ (b_psi — identity-O^R term); or
-        // sgn · U[b] · op(A) (op_right). sgn = the odd-h.c. column parity × the b_psi input parity.
+        // Pre-sums: V[s] = Σ ζ · SRC into the zeroed slot; SRC = U[v], or the packed Ψ (from_psi).
+        for (int pi = ck.pre_lo; pi < ck.pre_hi; ++pi) {
+            const MatvecPlan::Red& r = plan.pre[pi];
+            const double* src = (r.from_psi ? P.data() : U.data()) + r.v_off;
+            double* dst = V.data() + r.s_off;
+            for (long i = 0; i < static_cast<long>(r.rows) * r.cols; ++i)
+                dst[i] += r.zeta * src[i];
+        }
+        // Stage 2: V[v] = sgn · op(A) · B; B = U[b], the packed Ψ (b_psi — identity-O^R term) or a
+        // pre-sum slot (b_v); or sgn · U[b] · op(A) (op_right). sgn = the odd-h.c. column parity × the
+        // b_psi input parity.
         for (int gi = ck.g2_lo; gi < ck.g2_hi; ++gi) {
             const MatvecPlan::G2& e = plan.g2[gi];
-            const double* X = (e.b_psi ? P.data() : U.data()) + e.b_off;
+            const double* X = (e.b_psi ? P.data() : e.b_v ? V.data() : U.data()) + e.b_off;
             double* C = V.data() + e.v_off;
             const double* A = ops[e.a_op] + static_cast<long>(e.a_row) * e.a_ld;
             for (int i = 0; i < e.rows; ++i)

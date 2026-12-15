@@ -36,17 +36,19 @@ struct PlanBudget;
 struct Config;
 struct SymmetryRules;
 
-// The GEMM chains of one unit: its stage-1 and stage-2 entries and reductions with U/V offsets
-// local to the unit, operand ids into its own operand list, and its U/V extents.
+// The GEMM chains of one unit: its stage-1 and stage-2 entries, pre-sums and reductions with U/V
+// offsets local to the unit, operand ids into its own operand list, and its U/V extents (the
+// pre-sum slots are part of the V extent).
 struct UnitChains {
     std::vector<MatvecPlan::G1> g1;
     std::vector<MatvecPlan::G2> g2;
     std::vector<MatvecPlan::Red> red;
+    std::vector<MatvecPlan::Red> pre;
     std::vector<OperandHandle> ops;
     long uloc = 0, vloc = 0;
     // The entries apply row ranges of their blocks (MatvecPlan::sub_blocks).
     bool sub_blocks = false;
-    bool empty() const { return g1.empty() && g2.empty() && red.empty(); }
+    bool empty() const { return g1.empty() && g2.empty() && red.empty() && pre.empty(); }
 };
 
 // Drops the stage-1 entries whose U slot no stage-2 entry or reduction reads (the left operator has

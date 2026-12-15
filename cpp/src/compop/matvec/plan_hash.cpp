@@ -120,6 +120,8 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.op_right);
         if (p.sub_blocks)
             f.i(e.a_row);
+        if (e.b_v) // a plan without pre-sums keeps its fingerprint
+            f.i(2);
     }
     f.i(static_cast<long long>(p.red.size()));
     for (const MatvecPlan::Red& e : p.red) {
@@ -132,6 +134,22 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         if (p.sub_blocks)
             for (int x : {e.r0, e.c0, e.s_rows, e.s_cols})
                 f.i(x);
+    }
+    if (!p.pre.empty()) {
+        f.i(static_cast<long long>(p.pre.size()));
+        for (const MatvecPlan::Red& e : p.pre) {
+            f.i(e.v_off);
+            f.i(e.s_off);
+            f.i(e.rows);
+            f.i(e.cols);
+            f.d(e.zeta);
+            f.i(e.from_u);
+            f.i(e.from_psi);
+        }
+        for (const MatvecPlan::Chunk& c : p.chunks) {
+            f.i(c.pre_lo);
+            f.i(c.pre_hi);
+        }
     }
     f.i(static_cast<long long>(p.chunks.size()));
     for (const MatvecPlan::Chunk& c : p.chunks) {

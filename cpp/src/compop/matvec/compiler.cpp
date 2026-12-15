@@ -348,8 +348,8 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     // equal p.g1/g2/red.size() at pass boundaries; inside a pass the entries are placed first and
     // written afterwards.
     long uoff = 0, voff = 0;
-    int g1lo = 0, g2lo = 0, redlo = 0;
-    long g1cnt = 0, g2cnt = 0, redcnt = 0;
+    int g1lo = 0, g2lo = 0, redlo = 0, prelo = 0;
+    long g1cnt = 0, g2cnt = 0, redcnt = 0, precnt = 0;
     long cw = 0;
     std::unordered_set<const double*> cseen;
     std::vector<int> cw_op;
@@ -361,6 +361,8 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                              static_cast<int>(g2cnt),
                              redlo,
                              static_cast<int>(redcnt)};
+        ck.pre_lo = prelo;
+        ck.pre_hi = static_cast<int>(precnt);
         ck.u_used = uoff; // this chunk's U/V extents (the executor zeroes only these)
         ck.v_used = voff;
         ck.win_doubles = cw;
@@ -373,6 +375,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         g1lo = static_cast<int>(g1cnt);
         g2lo = static_cast<int>(g2cnt);
         redlo = static_cast<int>(redcnt);
+        prelo = static_cast<int>(precnt);
         p.total_U = std::max(p.total_U, uoff);
         p.total_V = std::max(p.total_V, voff);
         uoff = voff = 0;
@@ -404,16 +407,18 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         // Reserve the entries once, extrapolated from the first pass: a reallocation near the
         // final size would itself be the peak.
         if (u0 == 0 && policy_.reserve > 0.0 && nb > 0) {
-            std::size_t b1 = 0, b2 = 0, br = 0;
+            std::size_t b1 = 0, b2 = 0, br = 0, bp = 0;
             for (const UnitChains& tp : tps) {
                 b1 += tp.g1.size();
                 b2 += tp.g2.size();
                 br += tp.red.size();
+                bp += tp.pre.size();
             }
             const double scale = policy_.reserve * static_cast<double>(n) / static_cast<double>(nb);
             p.g1.reserve(static_cast<std::size_t>(b1 * scale));
             p.g2.reserve(static_cast<std::size_t>(b2 * scale));
             p.red.reserve(static_cast<std::size_t>(br * scale));
+            p.pre.reserve(static_cast<std::size_t>(bp * scale));
         }
         const double t_place = timed ? bsprof_now() : 0.0;
         // The operand table of the pass, in unit order: gflat[gmoff[k] + i] is the slot of
@@ -434,7 +439,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         // whose stage-1 entries were all pruned keeps its U extent.
         std::vector<long> baseU(static_cast<std::size_t>(nb)), baseV(static_cast<std::size_t>(nb));
         std::vector<long> o1(static_cast<std::size_t>(nb)), o2(static_cast<std::size_t>(nb)),
-            orr(static_cast<std::size_t>(nb));
+            orr(static_cast<std::size_t>(nb)), opre(static_cast<std::size_t>(nb));
         for (long k = 0; k < nb; ++k) {
             const UnitChains& tp = tps[k];
             if (policy_.skip_empty && tp.empty())
@@ -445,7 +450,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                 for (const OperandHandle& oh : tp.ops)
                     if (!cseen.count(oh.host) && forming_.formed(oh.host))
                         newf += oh.size;
-            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || uoff > 0 || voff > 0;
+            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || precnt > prelo || uoff > 0 || voff > 0;
             if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
                 close_chunk();
             baseU[k] = uoff;
@@ -474,11 +479,13 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
             o1[k] = g1cnt;
             o2[k] = g2cnt;
             orr[k] = redcnt;
+            opre[k] = precnt;
             if (units)
                 p.units.push_back({g1cnt, g2cnt, redcnt});
             g1cnt += static_cast<long>(tp.g1.size());
             g2cnt += static_cast<long>(tp.g2.size());
             redcnt += static_cast<long>(tp.red.size());
+            precnt += static_cast<long>(tp.pre.size());
         }
         if (timed)
             st.place += bsprof_now() - t_place;
@@ -487,6 +494,7 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         p.g1.resize(static_cast<std::size_t>(g1cnt));
         p.g2.resize(static_cast<std::size_t>(g2cnt));
         p.red.resize(static_cast<std::size_t>(redcnt));
+        p.pre.resize(static_cast<std::size_t>(precnt));
         const double t_write = timed ? bsprof_now() : 0.0;
 #pragma omp parallel for schedule(dynamic, 16)
         for (long k = 0; k < nb; ++k) {
@@ -503,7 +511,9 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
             }
             w = o2[k];
             for (MatvecPlan::G2 e : tp.g2) {
-                if (!e.b_psi)
+                if (e.b_v)
+                    e.b_off += bV; // a pre-sum slot of the chunk's V
+                else if (!e.b_psi)
                     e.b_off += bU; // chunk-local U (Ψ offsets are global)
                 e.v_off += bV;
                 e.a_op = gm[e.a_op];
@@ -515,6 +525,14 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                 e.v_off += e.from_u ? bU : bV;
                 p.red[w++] = e;
             }
+            w = opre[k];
+            for (MatvecPlan::Red e : tp.pre) {
+                // the source is U or the packed Ψ (global), the slot lies in the chunk's V
+                if (!e.from_psi)
+                    e.v_off += bU;
+                e.s_off += bV;
+                p.pre[w++] = e;
+            }
         }
         if (timed)
             st.write += bsprof_now() - t_write;
@@ -522,11 +540,12 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
             std::size_t b = 0;
             for (const UnitChains& tp : tps)
                 b += tp.g1.size() * sizeof(MatvecPlan::G1) + tp.g2.size() * sizeof(MatvecPlan::G2)
-                     + tp.red.size() * sizeof(MatvecPlan::Red) + tp.ops.size() * sizeof(OperandHandle);
+                     + (tp.red.size() + tp.pre.size()) * sizeof(MatvecPlan::Red)
+                     + tp.ops.size() * sizeof(OperandHandle);
             st.pass_peak_bytes = std::max(st.pass_peak_bytes, b);
         }
     }
-    if (g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo)
+    if (g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || precnt > prelo)
         close_chunk(); // the last chunk (it may hold no U: identity-R units only)
 
     const double t_forming = timed ? bsprof_now() : 0.0;

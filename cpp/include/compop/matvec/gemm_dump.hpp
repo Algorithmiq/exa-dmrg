@@ -29,8 +29,9 @@ namespace compop {
 
 struct GemmDump {
     // 2: the operand sides of the runs (g1side / g2side); a version-1 file reads with the stage's
-    // own side
-    static constexpr std::int64_t kVersion = 2;
+    // own side. 3: the pre-sums (prerun / pre), G2::b_psi 2 for a stage-2 input from a pre-sum slot
+    // and Red::from_u 2 for a pre-sum of Ψ.
+    static constexpr std::int64_t kVersion = 3;
 
     struct Header {
         std::int64_t version = kVersion;
@@ -113,6 +114,9 @@ struct GemmDump {
     std::vector<G2> g2;
     std::vector<RedRun> redrun;
     std::vector<Red> red;
+    // The pre-sums: V[s_off, s_off + len) = Σ over the entries [lo, hi) of pre (its slot in V).
+    std::vector<RedRun> prerun;
+    std::vector<Red> pre;
     // One record per executor lifetime (empty until it ends).
     std::vector<Meas> meas;
 };

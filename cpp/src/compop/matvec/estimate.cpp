@@ -48,6 +48,10 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
     std::size_t red_groups = p.chunks.empty() ? distinct(p.red.begin(), p.red.end(), s_off) : 0;
     for (const MatvecPlan::Chunk& c : p.chunks)
         red_groups += distinct(p.red.begin() + c.red_lo, p.red.begin() + c.red_hi, s_off);
+    // the pre-sums likewise (one group per slot)
+    std::size_t pre_groups = 0;
+    for (const MatvecPlan::Chunk& c : p.chunks)
+        pre_groups += distinct(p.pre.begin() + c.pre_lo, p.pre.begin() + c.pre_hi, s_off);
     // the forming entries and their groups (one per formed block, per chunk for the window), and
     // the zero-fill list of the blocks formed into d_op
     std::size_t form_groups =
@@ -61,6 +65,8 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
         zero += p.op_formed[i] != 0 && (p.form_resident || p.op_formed[i] == 2) ? 1 : 0;
     d.desc = 24 * (p.g1.size() + p.g2.size()) + 12 * p.red.size() + 4 * (5 * red_groups + 1)
              + 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
+    if (!p.pre.empty())
+        d.desc += 12 * p.pre.size() + 4 * (5 * pre_groups + 1);
     if (p.sub_blocks) { // the reduction runs of the windows' rectangles, their entries and windows
         const std::array<long, 2> rs = reduce_run_sizes(p);
         const std::size_t ne = static_cast<std::size_t>(rs[0]), ng = static_cast<std::size_t>(rs[1]);

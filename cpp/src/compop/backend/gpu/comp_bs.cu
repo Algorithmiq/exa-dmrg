@@ -68,10 +68,11 @@ namespace {
 // element keeps exactly one owner, so the accumulation order is unchanged (deterministic).
 constexpr int kRedChunk = 1024;
 // With a columns every offset and length scales by a (the wide layout), in 64-bit arithmetic, and a
-// work chunk covers a times the elements. With windows (one column per apply) a group of
-// g_rect[4g] > 0 is a rectangle of its σ block (ReduceRun: the block's columns, the rectangle's first
-// row and column and its width, or −1 for the whole block, where each entry adds only inside its
-// window); win holds every entry's window (first row, first column, rows, columns).
+// work chunk covers a times the elements. assign: the groups overwrite their blocks (the pre-sums).
+// With windows (one column per apply) a group of g_rect[4g] > 0 is a rectangle of its σ block
+// (ReduceRun: the block's columns, the rectangle's first row and column and its width, or −1 for the
+// whole block, where each entry adds only inside its window); win holds every entry's window (first
+// row, first column, rows, columns).
 __global__ void red_gather_kernel(const double* V,
                                   const double* U,
                                   double* sig,
@@ -86,7 +87,8 @@ __global__ void red_gather_kernel(const double* V,
                                   const int* win,
                                   int ng,
                                   long nchunk,
-                                  long a) {
+                                  long a,
+                                  int assign) {
     const int cbase = g_cpre[0]; // the descriptors are a slice of the run's global arrays
     for (long ch = blockIdx.x; ch < nchunk; ch += gridDim.x) {
         int blo = 0, bhi = ng - 1;
@@ -123,7 +125,7 @@ __global__ void red_gather_kernel(const double* V,
             continue;
         }
         for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x) {
-            double acc = s[e];
+            double acc = assign ? 0.0 : s[e];
             for (int j = lo; j < hi; ++j) {
                 const int o = voff[j];
                 acc += zeta[j] * (o >= 0 ? V[a * o + e] : U[a * static_cast<long>(~o) + e]);
@@ -134,22 +136,26 @@ __global__ void red_gather_kernel(const double* V,
 }
 
 // The stage pointers of a columns from those of one: a pointer into [base, base + len) moves to
-// base + a · (its offset); one outside it lies in the second buffer base2 and moves the same way
-// there.
+// base + a · (its offset); one outside it lies in the second buffer base2 (in [base2, base2 + len2)
+// when there is a third buffer base3, else in base3) and moves the same way there.
 __global__ void widen_ptr_kernel(const double* const* one,
                                  double** wide,
                                  int n,
                                  const double* base,
                                  long len,
                                  const double* base2,
+                                 long len2,
+                                 const double* base3,
                                  long a) {
     for (int q = blockIdx.x * blockDim.x + threadIdx.x; q < n; q += gridDim.x * blockDim.x) {
         const double* p = one[q];
         const long off = p - base;
-        if (base2 && (off < 0 || off >= len))
+        if (!base2 || (off >= 0 && off < len))
+            wide[q] = const_cast<double*>(base) + a * off;
+        else if (!base3 || (p - base2 >= 0 && p - base2 < len2))
             wide[q] = const_cast<double*>(base2) + a * (p - base2);
         else
-            wide[q] = const_cast<double*>(base) + a * off;
+            wide[q] = const_cast<double*>(base3) + a * (p - base3);
     }
 }
 
@@ -338,13 +344,14 @@ GemmStreams g_gs;
 // Device-buffer pool of the matvec. One GpuExecutor is alive at a time, so the buffers are
 // process-global and reused across bonds; the executor borrows the pointers and frees nothing.
 // Slots: 0 d_op, 1 Ψ, 2 U, 3 V, 4 σ, 5-7 reduction descriptors, 8-11 pointer arrays of the wide
-// layout, 12 the block table of the wide layout, 13-15 unused, 16-18 and 19-21 the stage-1 and
-// stage-2 pointer arrays, 22 the rolling window, 23-27 forming descriptors, 28 the zero list.
+// layout, 12 the block table of the wide layout, 13 the reduction windows, 14, 15 and 29 the pre-sum
+// descriptors, 16-18 and 19-21 the stage-1 and stage-2 pointer arrays, 22 the rolling window, 23-27
+// forming descriptors, 28 the zero list.
 struct PoolSlot {
     void* p = nullptr;
     std::size_t cap = 0;
 };
-PoolSlot g_pool[29];
+PoolSlot g_pool[30];
 // Cumulative operand bytes uploaded by the executor constructors.
 double g_comp_upload = 0.0;
 // Persistent pinned staging pair for the d_op upload (process lifetime, like the pool): fill
@@ -739,6 +746,12 @@ struct GpuExecutor::Impl {
     int aud_bond_applies = 0;
     int* d_rg_elo = nullptr;
     int* d_rg_ehi = nullptr;
+    // The pre-sums in the same gather form: per entry (source, ζ), the source ≥ 0 a Ψ offset and
+    // < 0 a U offset (~offset); per group (one pre-sum slot of V per chunk) its descriptors.
+    int* d_pre_voff = nullptr;
+    double* d_pre_zeta = nullptr;
+    int *d_pg_soff = nullptr, *d_pg_len = nullptr, *d_pg_elo = nullptr, *d_pg_ehi = nullptr, *d_pg_cpre = nullptr;
+    std::vector<int> h_pg_cpre;
 
     // The schedule pipeline runs (its entry orders dropped once bound) and the stage pointer
     // arrays bound to it, in run order.
@@ -1660,6 +1673,44 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         for (std::size_t g = 0; g < ng; ++g)
             im.red_pairs += static_cast<double>(gl[g]) * (ge1[g] - ge0[g]);
     }
+    // Pre-sum descriptors, the same gather form: per entry (source, ζ) in run order, the source a Ψ
+    // offset (≥ 0) or a U offset (~offset); per group (one pre-sum slot of V per chunk) its slot
+    // offset, length, entry range and chunk prefix. No pre-sum has a window.
+    if (!sched.pre.empty()) {
+        const std::size_t ne = sched.pre_order.size(), ng = sched.pre.size();
+        std::vector<int> voff(ne), gi(5 * ng + 1);
+        std::vector<double> zeta(ne);
+        for (std::size_t q = 0; q < ne; ++q) {
+            const MatvecPlan::Red& e = plan.pre[static_cast<std::size_t>(sched.pre_order[q])];
+            voff[q] = static_cast<int>(e.from_psi ? e.v_off : ~e.v_off);
+            zeta[q] = e.zeta;
+        }
+        long acc_ch = 0;
+        for (std::size_t g = 0; g < ng; ++g) {
+            const ReduceRun& run = sched.pre[g];
+            gi[g] = static_cast<int>(run.s_off);
+            gi[ng + g] = run.len;
+            gi[2 * ng + g] = run.lo;
+            gi[3 * ng + g] = run.hi;
+            gi[4 * ng + g] = static_cast<int>(acc_ch);
+            acc_ch += (run.len + kRedChunk - 1) / kRedChunk;
+        }
+        gi[5 * ng] = static_cast<int>(acc_ch);
+        im.d_pre_voff = pool_ints(14, voff.size());
+        im.d_pre_zeta = pool_doubles(15, zeta.size());
+        int* d = pool_ints(29, gi.size());
+        im.d_pg_soff = d;
+        im.d_pg_len = d + ng;
+        im.d_pg_elo = d + 2 * ng;
+        im.d_pg_ehi = d + 3 * ng;
+        im.d_pg_cpre = d + 4 * ng;
+        upload_ints(im.d_pre_voff, voff);
+        upload_doubles(im.d_pre_zeta, zeta);
+        upload_ints(d, gi);
+        im.h_pg_cpre.assign(gi.begin() + 4 * static_cast<long>(ng), gi.end());
+        for (std::size_t g = 0; g < ng; ++g)
+            im.red_pairs += static_cast<double>(gi[ng + g]) * (gi[3 * ng + g] - gi[2 * ng + g]);
+    }
 
     // A stage's device pointer arrays, in run order: Ψ / the stored operand / U at stage 1, the
     // stored operand / U or Ψ / V at stage 2, whatever order an entry's chain runs in (the issue
@@ -1707,7 +1758,7 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                 else {
                     const MatvecPlan::G2& e = plan.g2[i];
                     hA[q] = rows_from(e.a_op, e.a_row, e.a_ld);
-                    hB[q] = (e.b_psi ? im.d_psi : im.d_U) + e.b_off;
+                    hB[q] = (e.b_psi ? im.d_psi : e.b_v ? im.d_V : im.d_U) + e.b_off;
                     hC[q] = im.d_V + e.v_off;
                 }
             }
@@ -1870,15 +1921,23 @@ void GpuExecutor::bind_cols(int a) {
     Impl& im = *impl_;
     if (a == im.bound_a || a == 1)
         return;
-    const auto widen =
-        [](const double* const* one, double** wide, int n, const double* base, long len, const double* base2, long a) {
-            if (n > 0)
-                widen_ptr_kernel<<<std::min((n + 255) / 256, 4096), 256>>>(one, wide, n, base, len, base2, a);
-        };
-    widen(im.d_A1, const_cast<double**>(im.d_A1w), im.n_g1, im.d_psi, im.total_psi, nullptr, a);
-    widen(im.d_C1, im.d_C1w, im.n_g1, im.d_U, im.total_U, nullptr, a);
-    widen(im.d_B2, const_cast<double**>(im.d_B2w), im.n_g2, im.d_psi, im.total_psi, im.d_U, a);
-    widen(im.d_C2, im.d_C2w, im.n_g2, im.d_V, im.total_V, nullptr, a);
+    const auto widen = [](const double* const* one,
+                          double** wide,
+                          int n,
+                          const double* base,
+                          long len,
+                          const double* base2,
+                          long len2,
+                          const double* base3,
+                          long a) {
+        if (n > 0)
+            widen_ptr_kernel<<<std::min((n + 255) / 256, 4096), 256>>>(one, wide, n, base, len, base2, len2, base3, a);
+    };
+    widen(im.d_A1, const_cast<double**>(im.d_A1w), im.n_g1, im.d_psi, im.total_psi, nullptr, 0, nullptr, a);
+    widen(im.d_C1, im.d_C1w, im.n_g1, im.d_U, im.total_U, nullptr, 0, nullptr, a);
+    // stage 2 reads Ψ, U or a pre-sum slot of V
+    widen(im.d_B2, const_cast<double**>(im.d_B2w), im.n_g2, im.d_psi, im.total_psi, im.d_U, im.total_U, im.d_V, a);
+    widen(im.d_C2, im.d_C2w, im.n_g2, im.d_V, im.total_V, nullptr, 0, nullptr, a);
     check_gpu(cudaGetLastError(), "widen pointers");
     im.bound_a = a;
 }
@@ -1889,6 +1948,7 @@ void GpuExecutor::pipeline(int a) {
     g_comp_counts[0] += static_cast<double>(im.n_g1 + im.n_g2) * a;
     g_comp_counts[1] += static_cast<double>(im.run_schedule.g1.size() + im.run_schedule.g2.size());
     g_comp_counts[2] += im.h_rg_cpre.empty() ? 0.0 : static_cast<double>(im.h_rg_cpre.back()) * a;
+    g_comp_counts[2] += im.h_pg_cpre.empty() ? 0.0 : static_cast<double>(im.h_pg_cpre.back()) * a;
     g_comp_counts[3] += im.red_pairs * a;
     for (int i = 0; i < 8; ++i)
         g_comp_fam_flops[i] += im.fam_flops[i] * a;
@@ -2151,8 +2211,41 @@ void GpuExecutor::pipeline(int a) {
             }
         }
 
-        // Stage 2: V = op(O^L) · (U | packed Ψ), or U · op(O^R) for a chain in the other order.
-        // (Identity-O^L terms have no stage-2 entries — the reduction reads their U slots directly.)
+        // Pre-sums: each slot of V = Σ ζ · (U | packed Ψ), in entry order (the gather kernel,
+        // overwriting the slot).
+        const int npg = c.pre_hi - c.pre_lo;
+        if (npg) {
+            const long nchunk = im.h_pg_cpre[c.pre_hi] - im.h_pg_cpre[c.pre_lo];
+            const int blocks = static_cast<int>(std::min<long>(nchunk > 0 ? nchunk : 1, 131072));
+            red_gather_kernel<<<blocks, 128, 0, cudaStream_t{0}>>>(im.d_psi,
+                                                                   ub,
+                                                                   vb,
+                                                                   im.d_pg_soff + c.pre_lo,
+                                                                   im.d_pg_len + c.pre_lo,
+                                                                   im.d_pg_elo + c.pre_lo,
+                                                                   im.d_pg_ehi + c.pre_lo,
+                                                                   im.d_pg_cpre + c.pre_lo,
+                                                                   im.d_pre_voff,
+                                                                   im.d_pre_zeta,
+                                                                   nullptr,
+                                                                   nullptr,
+                                                                   npg,
+                                                                   nchunk,
+                                                                   wa,
+                                                                   /*assign=*/1);
+            double t = prof ? mark("prof sync (pre-sum)") : 0.0;
+            if (prof) {
+                bsprof_add(BsPhase::Kern, t - tp);
+                if (dump)
+                    im.dump_meas.kern_s += t - tp;
+                g_mv_kern[1] += t - tp;
+                tp = t;
+            }
+        }
+
+        // Stage 2: V = op(O^L) · (U | packed Ψ | pre-sum slot), or U · op(O^R) for a chain in the
+        // other order. (Identity-O^L terms have no stage-2 entries — the reduction reads their U
+        // slots directly.)
         run_stage(im.run_schedule.g2,
                   c.g2_lo,
                   c.g2_hi,
@@ -2198,7 +2291,8 @@ void GpuExecutor::pipeline(int a) {
                 im.d_red_win,
                 nrg,
                 nchunk,
-                wa);
+                wa,
+                /*assign=*/0);
         }
         {
             double t = prof ? mark("prof sync (zeta reduction)") : 0.0;

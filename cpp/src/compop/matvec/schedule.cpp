@@ -163,11 +163,12 @@ struct RedFrag {
     std::vector<int> order;
 };
 
-void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
+// red: the plan's reductions or its pre-sums (no windows).
+void reduce_runs(const std::vector<MatvecPlan::Red>& red, int lo, int hi, RedFrag& f) {
     std::unordered_map<int, int> gidx; // σ offset → group (first occurrence)
     std::vector<std::vector<int>> ent; // per group: the plan entries in plan order
     for (int i = lo; i < hi; ++i) {
-        const auto [it, ins] = gidx.emplace(static_cast<int>(plan.red[i].s_off), static_cast<int>(ent.size()));
+        const auto [it, ins] = gidx.emplace(static_cast<int>(red[i].s_off), static_cast<int>(ent.size()));
         if (ins)
             ent.emplace_back();
         ent[it->second].push_back(i);
@@ -195,7 +196,7 @@ void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
         // The entries over the whole block.
         std::vector<int> whole;
         for (const int i : g) {
-            const MatvecPlan::Red& e = plan.red[i];
+            const MatvecPlan::Red& e = red[i];
             if (e.s_rows <= 0) {
                 whole.push_back(i);
                 continue;
@@ -206,8 +207,8 @@ void reduce_runs(const MatvecPlan& plan, int lo, int hi, RedFrag& f) {
         }
         if (!win) { // all entries over the whole block
             ReduceRun run;
-            run.s_off = plan.red[g.front()].s_off;
-            run.len = plan.red[g.front()].block_len();
+            run.s_off = red[g.front()].s_off;
+            run.len = red[g.front()].block_len();
             run.lo = static_cast<int>(f.order.size());
             f.order.insert(f.order.end(), g.begin(), g.end());
             run.hi = static_cast<int>(f.order.size());
@@ -234,7 +235,8 @@ std::array<long, 2> reduce_run_sizes(const MatvecPlan& plan) {
     std::array<long, 2> n{0, 0};
     for (const MatvecPlan::Chunk& ck : plan.chunks) {
         RedFrag f;
-        reduce_runs(plan, ck.red_lo, ck.red_hi, f);
+        reduce_runs(plan.red, ck.red_lo, ck.red_hi, f);
+        reduce_runs(plan.pre, ck.pre_lo, ck.pre_hi, f);
         n[0] += static_cast<long>(f.order.size());
         n[1] += static_cast<long>(f.runs.size());
     }
@@ -292,7 +294,7 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
     // The GEMM runs and the reduction groups, chunk by chunk in parallel (chunks reuse the same
     // U/V offsets, so nothing groups across them), concatenated in chunk order.
     std::vector<Frag> f1(static_cast<std::size_t>(nck)), f2(static_cast<std::size_t>(nck));
-    std::vector<RedFrag> fr(static_cast<std::size_t>(nck));
+    std::vector<RedFrag> fr(static_cast<std::size_t>(nck)), fp(static_cast<std::size_t>(nck));
 #pragma omp parallel for schedule(dynamic, 1)
     for (int c = 0; c < nck; ++c) {
         const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
@@ -310,11 +312,13 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
             ck.g2_hi,
             [&](int i) { return key_g2(plan, plan.g2[static_cast<std::size_t>(i)], st); },
             f2[static_cast<std::size_t>(c)]);
-        reduce_runs(plan, ck.red_lo, ck.red_hi, fr[static_cast<std::size_t>(c)]);
+        reduce_runs(plan.red, ck.red_lo, ck.red_hi, fr[static_cast<std::size_t>(c)]);
+        reduce_runs(plan.pre, ck.pre_lo, ck.pre_hi, fp[static_cast<std::size_t>(c)]);
     }
     s.g1_order.reserve(plan.g1.size());
     s.g2_order.reserve(plan.g2.size());
     s.red_order.reserve(plan.red.size());
+    s.pre_order.reserve(plan.pre.size());
     auto append = [](std::vector<GemmRun>& runs, std::vector<int>& order, Frag& f, int& lo, int& hi) {
         const int base = static_cast<int>(order.size());
         lo = static_cast<int>(runs.size());
@@ -332,17 +336,20 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
         const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
         append(s.g1, s.g1_order, f1[static_cast<std::size_t>(c)], ec.g1_lo, ec.g1_hi);
         append(s.g2, s.g2_order, f2[static_cast<std::size_t>(c)], ec.g2_lo, ec.g2_hi);
-        RedFrag& r = fr[static_cast<std::size_t>(c)];
-        const int base = static_cast<int>(s.red_order.size());
-        ec.red_lo = static_cast<int>(s.red.size());
-        for (ReduceRun run : r.runs) {
-            run.lo += base;
-            run.hi += base;
-            s.red.push_back(run);
-        }
-        ec.red_hi = static_cast<int>(s.red.size());
-        s.red_order.insert(s.red_order.end(), r.order.begin(), r.order.end());
-        r = {};
+        auto append_red = [](std::vector<ReduceRun>& runs, std::vector<int>& order, RedFrag& r, int& lo, int& hi) {
+            const int base = static_cast<int>(order.size());
+            lo = static_cast<int>(runs.size());
+            for (ReduceRun run : r.runs) {
+                run.lo += base;
+                run.hi += base;
+                runs.push_back(run);
+            }
+            hi = static_cast<int>(runs.size());
+            order.insert(order.end(), r.order.begin(), r.order.end());
+            r = {};
+        };
+        append_red(s.red, s.red_order, fr[static_cast<std::size_t>(c)], ec.red_lo, ec.red_hi);
+        append_red(s.pre, s.pre_order, fp[static_cast<std::size_t>(c)], ec.pre_lo, ec.pre_hi);
         ec.u_used = ck.u_used;
         ec.v_used = ck.v_used;
         ec.win_doubles = plan.form_resident ? 0 : ck.win_doubles;

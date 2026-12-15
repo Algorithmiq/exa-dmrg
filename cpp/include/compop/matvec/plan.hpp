@@ -80,8 +80,9 @@ struct MatvecPlan {
 
     // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = ops[a_op] (a_ld-wide),
     // transA; B = U[b_off] (k×cols, ld=cols) — or the packed Ψ at b_off when b_psi (identity-O^R
-    // term: the stage-1 copy is skipped; the input coupling parity rides in sgn). Identity O^L
-    // terms emit no stage-2 entry (the reduction reads U, Red::from_u), so a_op is always ≥ 0.
+    // term: the stage-1 copy is skipped; the input coupling parity rides in sgn), or the pre-sum
+    // slot V[b_off] when b_v (see pre). Identity O^L terms emit no stage-2 entry (the reduction
+    // reads U, Red::from_u), so a_op is always ≥ 0.
     // sgn = the odd-h.c. column parity (-1)^{N_L(ket)} × the b_psi input parity — constant per
     // operand block — as the batched-GEMM group alpha; no parity-scaled operator copies exist.
     // op_right: the other contraction order of a chain, V = sgn · U[b_off] · op(ops[a_op]) — U
@@ -96,6 +97,7 @@ struct MatvecPlan {
         bool b_psi = false;
         bool op_right = false;
         int a_row = 0;
+        bool b_v = false;
     };
     std::vector<G2> g2;
 
@@ -110,9 +112,16 @@ struct MatvecPlan {
         double zeta;
         bool from_u = false;
         int r0 = 0, c0 = 0, s_rows = 0, s_cols = 0;
+        // pre only: SRC is the packed Ψ (an identity O^R)
+        bool from_psi = false;
         int block_len() const { return s_rows > 0 ? s_rows * s_cols : rows * cols; }
     };
     std::vector<Red> red;
+    // The pre-sum between the stages: V[s_off] (a pre-sum slot of the V buffer, rows×cols) =
+    // Σ zeta · SRC over the entries of the slot in plan order; SRC = U[v_off] (from_u) or the packed
+    // Ψ at v_off (from_psi). A stage-2 entry with b_v reads the slot, so several weighted inputs of
+    // one operator block cost one GEMM. The slot is overwritten, and no entry has a window.
+    std::vector<Red> pre;
     // Some entries apply a row range of a block (the matvec by cells): operand rows, stage-1 Ψ
     // columns (a_ld > k) or reduction windows. Such a plan runs one column per apply.
     bool sub_blocks = false;
@@ -121,7 +130,8 @@ struct MatvecPlan {
     // reused across chunks — total_U/total_V is one chunk's worth (bounded), not Σ over all nterm.
     // Within a chunk the g1/g2 u_off/v_off are local to the reused [0,total_U)/[0,total_V) buffers;
     // s_off (into σ) and a_off (into Ψ) stay global. Each Chunk is a contiguous [lo,hi) range into
-    // g1/g2/red. A consumer runs the chunk's g1→U / g2→V / red(+=ζV→σ), reuses, repeats; the first colour
+    // g1/g2/red (and pre). A consumer runs the chunk's g1→U / pre→V / g2→V / red(+=ζV→σ), reuses,
+    // repeats; the first colour
     // of a stage overwrites its U/V slots (β = 0), so the buffers need no zeroing between chunks.
     // Rolling forming: formed comp-op blocks are chunk-local too — win_doubles is the chunk's
     // window footprint, [w_lo,w_hi) slices cwin_op/cwin_off (this chunk's formed op ids + their
@@ -133,6 +143,7 @@ struct MatvecPlan {
                                      // prefixes (total_U/total_V is the max, most chunks use less)
         long win_doubles = 0;
         int w_lo = 0, w_hi = 0, f_lo = 0, f_hi = 0;
+        int pre_lo = 0, pre_hi = 0; // its pre-sum entries
     };
     std::vector<Chunk> chunks;
 
@@ -186,6 +197,7 @@ struct MatvecPlan {
         g1 = {};
         g2 = {};
         red = {};
+        pre = {};
         ops = {};
         chunks = {};
         units = {};

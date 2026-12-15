@@ -69,6 +69,7 @@ struct FormRun {
 struct ExecChunk {
     int g1_lo = 0, g1_hi = 0, g2_lo = 0, g2_hi = 0;
     int red_lo = 0, red_hi = 0;
+    int pre_lo = 0, pre_hi = 0;
     int cform_lo = 0, cform_hi = 0;
     long u_used = 0, v_used = 0, win_doubles = 0;
 };
@@ -79,17 +80,19 @@ struct ExecSchedule {
     int lanes = 1;
     std::vector<GemmRun> g1, g2; // runs, chunk by chunk
     std::vector<ReduceRun> red;
+    std::vector<ReduceRun> pre; // the pre-sums, one run per slot (s_off: its offset in V)
     std::vector<FormRun> form;  // the constructor forming (resident blocks)
     std::vector<FormRun> cform; // the rolling forming, chunk by chunk
     std::vector<ExecChunk> chunks;
     // The plan entries in run order: g1_order[r] indexes plan.g1, and so on.
-    std::vector<int> g1_order, g2_order, red_order, form_order;
+    std::vector<int> g1_order, g2_order, red_order, form_order, pre_order;
     // Drops the entry orders once an executor has bound its addresses to them.
     void release_orders() {
         g1_order = {};
         g2_order = {};
         red_order = {};
         form_order = {};
+        pre_order = {};
     }
 };
 
@@ -111,8 +114,8 @@ enum class ScheduleStrategy : signed char {
     HostColour,
 };
 
-// The reduction entries and runs a schedule of the plan holds (the entries of a σ block with windows
-// counted once per rectangle that reads them).
+// The reduction entries and runs a schedule of the plan holds, the pre-sums included (the entries of
+// a σ block with windows counted once per rectangle that reads them).
 std::array<long, 2> reduce_run_sizes(const MatvecPlan& plan);
 
 // Builds the schedule of a plan under one strategy. lanes: the concurrent lanes of DeviceBatched
