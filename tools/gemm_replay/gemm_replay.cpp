@@ -396,15 +396,24 @@ rp::Program base_program(const Bond& b) {
 // reduction is left. The reductions of U slots and of Ψ and the pre-sums are no GEMMs and left out; a
 // stage-2 entry no reduction reads is dropped. pre_inputs: keep the entries that read a pre-sum slot
 // (its values are those V holds). ok is false when a reduction adds into a window of its block.
-rp::Program sigma_program(const Bond& b, bool pre_inputs, long& dropped, bool& ok) {
+// distinct_u: every chunk's U slots past the chunks before (the U buffer holds them all).
+rp::Program sigma_program(const Bond& b, bool pre_inputs, long& dropped, bool& ok, bool distinct_u = false) {
     const GemmDump& d = b.d;
     rp::Program p;
     dropped = 0;
     ok = true;
+    long ushift = 0;
+    const auto shift = [&](Gemm& g) {
+        for (rp::Ref* r : {&g.a, &g.b, &g.c})
+            if (r->buf == kU)
+                r->off += ushift;
+    };
     for (std::size_t c = 0; c < d.chunks.size(); ++c) {
         std::vector<Gemm> s1, s2;
-        for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0)
+        for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0) {
             s1.push_back(g1_gemm(b, e0));
+            shift(s1.back());
+        }
         std::unordered_map<long, std::vector<std::pair<long, double>>> to; // V block → σ blocks, weights
         for (int r = d.chunks[c].red_lo; r < d.chunks[c].red_hi; ++r) {
             const GemmDump::RedRun& rr = d.redrun[static_cast<std::size_t>(r)];
@@ -428,12 +437,15 @@ rp::Program sigma_program(const Bond& b, bool pre_inputs, long& dropped, bool& o
                 g.color = 1; // every product adds into σ
                 g.alpha *= zeta;
                 g.c = {kSig, s_off};
+                shift(g);
                 s2.push_back(g);
             }
         }
         // the colours of a U slot add onto its zero fill; σ is zeroed once per pass, then every chunk adds
-        p.push_back(schedule(std::move(s1), 1, {kU, 0}, d.chunks[c].u_used));
+        p.push_back(schedule(std::move(s1), 1, {kU, ushift}, d.chunks[c].u_used));
         p.push_back(schedule(std::move(s2), 1, {kSig, 0}, c == 0 ? d.head.total_sig : 0));
+        if (distinct_u)
+            ushift += d.chunks[c].u_used;
     }
     return p;
 }
@@ -1952,6 +1964,16 @@ int run(int argc, char** argv) {
         p_tmerge = twin_merge_program(base, sides, tg, lanes, scr_need, twin_copy, twin_merged);
     }
     b.buf_len[kScr] = std::max(b.buf_len[kScr], scr_need);
+    if (a.want("fused")) { // the U slots of all chunks side by side, where they fit beside the rest
+        long all_u = 0;
+        for (const GemmDump::Chunk& c : b.d.chunks)
+            all_u += c.u_used;
+        long rest = 0;
+        for (const long x : b.buf_len)
+            rest += x;
+        if ((rest - b.buf_len[kU] + all_u) * 8.0 < 70e9)
+            b.buf_len[kU] = std::max(b.buf_len[kU], all_u);
+    }
     rp::Device dev(b.buf_len, a.device, 16);
     std::printf("   device: %s · dense 8192^3 DGEMM %.1f TF\n", dev.describe().c_str(), dev.dense_tf(8192));
 
@@ -2124,6 +2146,35 @@ int run(int argc, char** argv) {
         if (plain) {
             q.issue = rp::Issue::Fused;
             tf = dev.run(sp, q);
+            // the same with every chunk's stages as one step each, the chunks' U slots side by side:
+            // what the chunking costs the fused stages
+            long all_u = 0;
+            for (const GemmDump::Chunk& c : d.chunks)
+                all_u += c.u_used;
+            long dropped_one = 0;
+            const rp::Program spu = all_u <= b.buf_len[kU]
+                                        ? sigma_program(b, true, dropped_one, plain, /*distinct_u=*/true)
+                                        : rp::Program{};
+            rp::Program one(2);
+            for (std::size_t s = 0; s < spu.size(); ++s) {
+                rp::Step& dst = one[s % 2];
+                const rp::Step& src = spu[s];
+                const int base = static_cast<int>(dst.a.size());
+                for (rp::Run r : src.runs) {
+                    r.lo += base;
+                    r.hi += base;
+                    dst.runs.push_back(r);
+                }
+                dst.a.insert(dst.a.end(), src.a.begin(), src.a.end());
+                dst.b.insert(dst.b.end(), src.b.begin(), src.b.end());
+                dst.c.insert(dst.c.end(), src.c.begin(), src.c.end());
+            }
+            one[1].zero = {kSig, 0};
+            one[1].zero_len = d.head.total_sig;
+            const rp::Timing t1 = spu.empty() ? rp::Timing{} : dev.run(one, q);
+            char n1[160];
+            std::snprintf(n1, sizeof n1, "%zu chunks as one (the chunking's cost)", sp.size() / 2);
+            rows.push_back({"fused into sigma, one step per stage, GEMM steps only", t1.gemm_s, flops(one), n1});
             // chunk 0 against the executor's V reduced on the host (the GEMM-fed reductions only)
             long dropped_check = 0;
             const rp::Program sc = sigma_program(b, false, dropped_check, plain);
