@@ -141,7 +141,8 @@ jobs:
 
     # The variant is the package: cpu is exa-dmrg, cu12 and cu13 are exa-dmrg-cu12 and
     # exa-dmrg-cu13, for the Linux platforms of NVIDIA's CUDA libraries: x86_64, and aarch64
-    # for the Grace Hopper superchips (GH200). The x86_64 CUDA wheels are in build-cuda-wheels.
+    # for the Grace Hopper superchips (GH200). The x86_64 CUDA wheels are in build-cuda-wheels,
+    # the macOS wheel in build-macos-wheels.
     strategy:
       fail-fast: false
       # a pull request builds the CPU wheel of linux-intel here and the cu12 one in
@@ -153,8 +154,7 @@ jobs:
           {"os": "linux-intel", "runs-on": "ubuntu-26.04", "variant": "cpu"},
           {"os": "linux-arm", "runs-on": "ubuntu-26.04-arm", "variant": "cpu"},
           {"os": "linux-arm", "runs-on": "ubuntu-26.04-arm", "variant": "cu12"},
-          {"os": "linux-arm", "runs-on": "ubuntu-26.04-arm", "variant": "cu13"},
-          {"os": "macos-15", "runs-on": "macos-15", "variant": "cpu"}
+          {"os": "linux-arm", "runs-on": "ubuntu-26.04-arm", "variant": "cu13"}
           ]' || '[
           {"os": "linux-intel", "runs-on": "ubuntu-26.04", "variant": "cpu"}
           ]') }}
@@ -175,21 +175,20 @@ jobs:
 
       # the OpenBLAS of build-openblas, which the container reaches under /host
       - name: Download OpenBLAS
-        if: ${{ runner.os == 'Linux' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: openblas-${{ matrix.os }}
           path: /tmp/exa-dmrg-openblas
 
       # compiles only what changed since the cache of main's nightly run (.github/actions/ccache);
-      # a release builds without it. On Linux the container installs the same ccache and reaches
-      # the directory under /host ([tool.cibuildwheel.linux] of pyproject.toml)
+      # a release builds without it. The container installs the same ccache and reaches the
+      # directory under /host ([tool.cibuildwheel.linux] of pyproject.toml)
       - name: Restore the compilation cache
         uses: ./.github/actions/ccache
         with:
           mode: restore
           key: wheel-${{ matrix.variant }}
-          dir: ${{ runner.os == 'Linux' && '/tmp/exa-dmrg-ccache' || '' }}
+          dir: /tmp/exa-dmrg-ccache
           max-size: ${{ matrix.variant == 'cpu' && '500M' || '1G' }}
 
       # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
@@ -197,12 +196,11 @@ jobs:
         id: cibuildwheel
         uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
         with:
-          # `build[uv]` needs uv on the host: the macOS runner has none
           extras: uv
         env:
           EXA_DMRG_WHEEL_VARIANT: ${{ matrix.variant }}
           EXA_DMRG_WHEEL_TESTS: ${{ inputs.full-tests && 'full' || 'short' }}
-          EXA_DMRG_OPENBLAS_ARCHIVE: ${{ runner.os == 'Linux' && '/host/tmp/exa-dmrg-openblas/openblas.tar.gz' || '' }}
+          EXA_DMRG_OPENBLAS_ARCHIVE: /host/tmp/exa-dmrg-openblas/openblas.tar.gz
 
       # build.yml deletes the entries that it replaces: a release grants no `actions: write`
       - name: Save the compilation cache
@@ -294,13 +292,67 @@ jobs:
           path: ./wheelhouse/*.whl
           if-no-files-found: error
 
+  # The macOS wheel links Homebrew's OpenBLAS: a job of its own, which doesn't wait for
+  # build-openblas
+  build-macos-wheels:
+    if: ${{ !github.event.pull_request.draft && inputs.all }}
+    name: Build the cpu wheels for macos-15
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0  # such that setuptools_scm can do its job correctly
+          persist-credentials: false
+
+      # compiles only what changed since the cache of main's nightly run (.github/actions/ccache);
+      # a release builds without it
+      - name: Restore the compilation cache
+        uses: ./.github/actions/ccache
+        with:
+          mode: restore
+          key: wheel-cpu
+          max-size: 500M
+
+      # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
+      - name: Build the wheel
+        id: cibuildwheel
+        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        with:
+          # `build[uv]` needs uv on the host: the macOS runner has none
+          extras: uv
+        env:
+          EXA_DMRG_WHEEL_VARIANT: cpu
+          EXA_DMRG_WHEEL_TESTS: ${{ inputs.full-tests && 'full' || 'short' }}
+
+      # build.yml deletes the entries that it replaces: a release grants no `actions: write`
+      - name: Save the compilation cache
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          mode: save
+          prune: false
+          built: ${{ steps.cibuildwheel.outcome == 'success' }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: cibw-wheels-macos-15-cpu
+          path: ./wheelhouse/*.whl
+          if-no-files-found: error
+
   test-wheels:
     # The CPU wheels on the MPIs of clusters, from the oldest version exa-dmrg supports
     # (Ubuntu 22.04 ships Open MPI 4.1.2 and MPICH 4.0; impi-rt 2021.1.1 is the oldest Intel MPI on
     # PyPI) to the newest, with mpi4py's wheel and with mpi4py built against the MPI. The
     # cibuildwheel tests only cover the mpich and openmpi packages of PyPI.
     name: Test the wheel with ${{ matrix.mpi }} (${{ matrix.mpi4py }} mpi4py) on ${{ matrix.runner }}
-    needs: build-wheels
+    needs: [build-wheels, build-macos-wheels]
+    # a pull request skips build-macos-wheels
+    if: ${{ !cancelled() && !failure() && needs.build-wheels.result == 'success' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
