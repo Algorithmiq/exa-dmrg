@@ -327,13 +327,14 @@ Gemm g1_gemm(const Bond& b, int e) {
 Gemm g2_gemm(const Bond& b, int e) {
     const std::size_t i = static_cast<std::size_t>(e);
     const GemmDump::G2& x = b.d.g2[i];
+    const int in = x.b_psi == 1 ? kPsi : (x.b_psi == 2 ? kV : kU); // Ψ, a pre-sum slot or a U slot
     Gemm g = side_gemm(b.g2_left[i] != 0,
                        b.g2_ta[i],
                        b.g2_ld[i],
                        x.rows,
                        x.cols,
                        x.k,
-                       {x.b_psi ? kPsi : kU, x.b_off},
+                       {in, x.b_off},
                        b.opref(x.a_op, b.g2_chunk[i]));
     g.color = x.color;
     g.alpha = b.g2_alpha[i];
@@ -567,9 +568,9 @@ Bands find_bands(const Bond& b) {
         for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0) {
             const std::size_t e = static_cast<std::size_t>(e0);
             const GemmDump::G2& x = d.g2[e];
-            if (x.b_psi) {
+            if (x.b_psi != 0) { // Ψ, or a pre-sum slot (its Ψ block unknown)
                 auto it = at.find(x.b_off);
-                if (it != at.end())
+                if (x.b_psi == 1 && it != at.end())
                     out.ent2[e] = it->second;
                 continue;
             }
@@ -760,6 +761,12 @@ Dead dead_gemms(const Bond& b) {
     Dead out;
     out.d1.assign(d.g1.size(), 0);
     out.d2.assign(d.g2.size(), 0);
+    // the U slots the pre-sums read (the dump has no chunk ranges of the pre-sums: a slot read in
+    // any chunk counts as read in every chunk, so the count of unread GEMMs is a lower bound)
+    std::unordered_set<long> pre_u;
+    for (const GemmDump::Red& x : d.pre)
+        if (x.from_u == 1)
+            pre_u.insert(x.v_off);
     for (std::size_t c = 0; c < d.chunks.size(); ++c) {
         std::unordered_set<long> red_v, red_u, live_u;
         for (int r = d.chunks[c].red_lo; r < d.chunks[c].red_hi; ++r) {
@@ -769,6 +776,7 @@ Dead dead_gemms(const Bond& b) {
                     .insert(d.red[static_cast<std::size_t>(e)].v_off);
         }
         live_u = red_u;
+        live_u.insert(pre_u.begin(), pre_u.end());
         for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0) {
             const GemmDump::G2& x = d.g2[static_cast<std::size_t>(e0)];
             if (!red_v.count(x.v_off)) {
@@ -776,7 +784,7 @@ Dead dead_gemms(const Bond& b) {
                 ++out.g2;
                 out.f2 += 2.0 * x.rows * x.cols * x.k;
             }
-            else if (!x.b_psi)
+            else if (x.b_psi == 0)
                 live_u.insert(x.b_off);
         }
         for (auto [e0, e1] = g1_range(d, c); e0 < e1; ++e0) {
@@ -813,7 +821,7 @@ rp::Program order_program(const Bond& b, int policy, int lanes, OrderStats& os, 
             if (!dead || !dead->d1[static_cast<std::size_t>(e)])
                 prod[d.g1[static_cast<std::size_t>(e)].u_off].push_back(e);
         for (int e = b0; e < b1; ++e)
-            if (!d.g2[static_cast<std::size_t>(e)].b_psi)
+            if (d.g2[static_cast<std::size_t>(e)].b_psi == 0)
                 cons[d.g2[static_cast<std::size_t>(e)].b_off].push_back(e);
         std::vector<char> drop1(static_cast<std::size_t>(a1 - a0), 0), drop2(static_cast<std::size_t>(b1 - b0), 0);
         std::vector<Gemm> s1, s2;
@@ -934,7 +942,7 @@ SlotSectors slot_sectors(const GemmDump& d, std::size_t c) {
         const auto vs = v_to_s.find(x.v_off);
         const GemmDump::Blk* s = vs == v_to_s.end() ? nullptr : blk(vs->second);
         ss.v.emplace(x.v_off, std::make_pair(s ? s->li : -1, s ? s->rj : -1));
-        if (!x.b_psi && s) {
+        if (x.b_psi == 0 && s) {
             auto it = ss.u.find(x.b_off);
             if (it != ss.u.end() && it->second.second < 0)
                 it->second.second = s->rj;
@@ -1088,13 +1096,13 @@ std::vector<rp::BsContraction> ct_stage(const Bond& b,
             }
             else {
                 const GemmDump::G2& x = d.g2[static_cast<std::size_t>(e)];
-                if (x.b_psi) {
+                if (x.b_psi == 1) {
                     if (const auto it = ss.psi_at.find(x.b_off); it != ss.psi_at.end()) {
                         li = d.psi[static_cast<std::size_t>(it->second)].li;
                         rp_ = d.psi[static_cast<std::size_t>(it->second)].rj;
                     }
                 }
-                else if (const auto it = ss.u.find(x.b_off); it != ss.u.end()) {
+                else if (const auto it = ss.u.find(x.b_off); x.b_psi == 0 && it != ss.u.end()) {
                     li = it->second.first;
                     rp_ = it->second.second;
                 }
