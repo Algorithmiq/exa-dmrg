@@ -75,6 +75,13 @@ void addf_ref(DotOp& O,
               double coeff,
               const std::vector<SecRange>& secs,
               int M);
+// The same borrow of an operand with the open (-1)^{N_L} ket scale (Fac::oddL): B·PX ⊗ D.
+void addf_ref_oddL(DotOp& O,
+                   const BlockSparseOp& B,
+                   const DenseMatrix& D,
+                   double coeff,
+                   const std::vector<SecRange>& secs,
+                   int M);
 
 // Structure-only factor insert (zero-weight contribution above one rank, factor mode): find or
 // create the fac for dot D and add src's (tr-mapped) block structure as zeros — the blocks a
@@ -375,10 +382,27 @@ void comp_S_recipe_sys(const RenormBlock& X,
                        std::vector<SContrib>& recipe,
                        std::vector<DenseMatrix>& dots);
 
+// A cross term of a complementary P/Q with one summed index on the site p and the other, g, in X:
+// pair key {i, j, s, t}, term class (0, 1: P; 3, 4: Q), g, the spins u (on X) and v (on p), weight.
+// Class 0 is a_gu(X) with a_v(p) right of the block parity, 1 a_gu(X) with a_v(p) left of it,
+// 3 a_gu(X) with a†_v(p) left of it, 4 a†_gu(X) with a_v(p) right of it (comp_PQ_recipe_env).
+struct PQLeg {
+    std::array<int, 4> key;
+    int cls, g, u, v;
+    double w;
+};
+// The one-leg cross terms taken out of the complementary P/Q: those of the pairs without an index
+// on `site` (the others stay in their P/Q).
+struct PQLegs {
+    int site = -1;
+    std::vector<PQLeg> terms;
+};
+
 // The complementary P/Q forming recipe, env/sys dot order: for every external pair (base-only, P for
 // μ_i < μ_j, Q for μ_i ≤ μ_j with μ = 2·orb + spin; above one rank this rank's pairs, with the matvec
 // by cells those of its grid row) X's own P/Q on the identity dot (a borrow) and the cross terms with
-// one or two summed indices on the site p.
+// one or two summed indices on the site p. With `legs` the cross terms with one index on p go there
+// instead of the recipe (the one-leg regroup of the U(1) matvec), but for the pairs on legs->site.
 // Families P = 5, Q = 6; keys {i, j, s, t}. `bx` must outlive the recipe.
 void comp_PQ_recipe_env(const Distribution& dist,
                         const RenormBlock& X,
@@ -388,7 +412,8 @@ void comp_PQ_recipe_env(const Distribution& dist,
                         const BSBlock& bx,
                         const SiteOperators& so,
                         std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots);
+                        std::vector<DenseMatrix>& dots,
+                        PQLegs* legs = nullptr);
 void comp_PQ_recipe_sys(const Distribution& dist,
                         const RenormBlock& X,
                         int p,
@@ -397,7 +422,8 @@ void comp_PQ_recipe_sys(const Distribution& dist,
                         const BSBlock& bx,
                         const SiteOperators& so,
                         std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots);
+                        std::vector<DenseMatrix>& dots,
+                        PQLegs* legs = nullptr);
 
 // The folded block Hamiltonian H forming recipe (keep_h_fold=true), env/sys dot order: the centre-site h,
 // the renormalized block H and the block-site coupling. Family 4, key {0,0,0,0}.
@@ -537,7 +563,8 @@ CompPQFacs comp_PQ_facs(const RunContext& run,
                         const BSBlock& bx,
                         bool sysSide,
                         bool shells,
-                        std::map<const double*, std::vector<FormEntry>>* forms);
+                        std::map<const double*, std::vector<FormEntry>>* forms,
+                        PQLegs* legs = nullptr);
 
 // The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own
 // recipe: every family formed from the stored operators and projected with C in one chunked

@@ -79,58 +79,118 @@ U1ChainExpander::U1ChainExpander(const SymmetryRules& rules,
                                  + std::string("is not available in SU(2) mode yet"));
 }
 
-void U1ChainExpander::units(const TermList& terms, const Distribution& dist) {
-    units_.clear();
+void U1ChainExpander::make_units(const HTerm& q, std::vector<Unit>& out) const {
     std::vector<std::array<int, 2>> io1, io2;
     std::vector<double> v1, v2;
-    for (const HTerm& q : terms) {
-        dot_transitions(rules_.n_dot_states, q.D1, q.hc, io1, v1);
-        dot_transitions(rules_.n_dot_states, q.D2, q.hc, io2, v2);
-        for (std::size_t a = 0; a < io1.size(); ++a)
-            for (std::size_t b = 0; b < io2.size(); ++b) {
-                const double w = q.coeff * v1[a] * v2[b];
-                if (w == 0.0)
-                    continue;
-                Unit t;
-                t.c1 = io1[a][0];
-                t.c1p = io1[a][1];
-                t.c2 = io2[b][0];
-                t.c2p = io2[b][1];
-                t.w = w;
-                t.OL = q.L; // M_L×M_L block-sparse (nullptr = identity on l)
-                t.OR = q.R; // M_R×M_R block-sparse (nullptr = identity on r)
-                t.hc = q.hc;
-                t.odd = q.sys_jw;
-                t.owner = q.owner;
-                t.key = q.cost_key;
-                t.keep_side = q.keep_side;
-                t.keep = q.keep;
-                units_.push_back(t);
-            }
-    }
+    dot_transitions(rules_.n_dot_states, q.D1, q.hc, io1, v1);
+    dot_transitions(rules_.n_dot_states, q.D2, q.hc, io2, v2);
     // Odd h.c. output coupling parity: the column scale (-1)^{N_L(ket)} is constant per O^L
     // ket sector, i.e. constant per stage-2 GEMM operand block — so every consumer derives it
     // from (hc && odd && OL) + the ket sector's particle-number parity, and on the device it
     // rides as the per-GEMM sign (batched-GEMM alpha, see MatvecPlan::G2::sgn). Units keep
     // pointing at the original operator — no parity-scaled operator copies exist anywhere.
     // Only the c1'-dot part of the parity is constant per unit, so it folds into the weight here.
-    {
-        const double sdot[4] = {1.0, -1.0, -1.0, 1.0}; // (-1)^{N_dot(c)}
-        for (Unit& tm : units_)
-            if (tm.hc && tm.odd && tm.OL)
-                tm.w *= sdot[tm.c1p];
+    const double sdot[4] = {1.0, -1.0, -1.0, 1.0}; // (-1)^{N_dot(c)}
+    for (std::size_t a = 0; a < io1.size(); ++a)
+        for (std::size_t b = 0; b < io2.size(); ++b) {
+            const double w = q.coeff * v1[a] * v2[b];
+            if (w == 0.0)
+                continue;
+            Unit t;
+            t.c1 = io1[a][0];
+            t.c1p = io1[a][1];
+            t.c2 = io2[b][0];
+            t.c2p = io2[b][1];
+            t.w = w;
+            t.OL = q.L; // M_L×M_L block-sparse (nullptr = identity on l)
+            t.OR = q.R; // M_R×M_R block-sparse (nullptr = identity on r)
+            t.hc = q.hc;
+            t.odd = q.sys_jw;
+            t.owner = q.owner;
+            t.key = q.cost_key;
+            t.keep_side = q.keep_side;
+            t.keep = q.keep;
+            if (t.hc && t.odd && t.OL)
+                t.w *= sdot[t.c1p];
+            out.push_back(t);
+        }
+}
+
+void U1ChainExpander::units(const TermList& terms, const Distribution& dist, bool by_key) {
+    units_.clear();
+    std::vector<long> term_of; // the term of every unit (the grouping by term)
+    for (std::size_t q = 0; q < terms.size(); ++q) {
+        const std::size_t n0 = units_.size();
+        make_units(terms[q], units_);
+        term_of.resize(units_.size(), static_cast<long>(q));
+        (void)n0;
     }
     // Sorted by output dot-block (c1',c2') so the per-output reduction groups are contiguous.
-    std::stable_sort(units_.begin(), units_.end(), [this](const Unit& a, const Unit& b) {
-        return rules_.dot_pair(a.c1p, a.c2p) < rules_.dot_pair(b.c1p, b.c2p);
+    std::vector<long> order(units_.size());
+    for (std::size_t i = 0; i < order.size(); ++i)
+        order[i] = static_cast<long>(i);
+    std::stable_sort(order.begin(), order.end(), [this](long a, long b) {
+        const Unit& x = units_[static_cast<std::size_t>(a)];
+        const Unit& y = units_[static_cast<std::size_t>(b)];
+        return rules_.dot_pair(x.c1p, x.c2p) < rules_.dot_pair(y.c1p, y.c2p);
     });
+    {
+        std::vector<Unit> sorted;
+        std::vector<long> tsorted;
+        sorted.reserve(units_.size());
+        tsorted.reserve(units_.size());
+        for (const long i : order) {
+            sorted.push_back(std::move(units_[static_cast<std::size_t>(i)]));
+            tsorted.push_back(term_of[static_cast<std::size_t>(i)]);
+        }
+        units_ = std::move(sorted);
+        term_of = std::move(tsorted);
+    }
     // The rank's units: the (identical-on-every-rank) list grouped by owner (2-index terms follow
     // the pair owner — the map that splits the P/Q forming and the grow, so a rank's units only
     // touch operators it owns, forms or stashes), this rank's contiguous owner range. The stable
     // sort keeps the output-block order within each owner.
-    const auto [lo, hi] = dist.slice_units(units_, [](const Unit& t) { return t.owner; });
+    std::vector<std::pair<Unit, long>> tagged;
+    tagged.reserve(units_.size());
+    for (std::size_t i = 0; i < units_.size(); ++i)
+        tagged.push_back({std::move(units_[i]), term_of[i]});
+    const auto [lo, hi] = dist.slice_units(tagged, [](const std::pair<Unit, long>& t) { return t.first.owner; });
+    units_.clear();
+    term_of.clear();
+    for (auto& t : tagged) {
+        units_.push_back(std::move(t.first));
+        term_of.push_back(t.second);
+    }
     lo_ = static_cast<long>(lo);
     hi_ = static_cast<long>(hi);
+    // The groups of this rank's units in order of first appearance: one cost key and one row
+    // restriction (a unit without a key groups alone), or one term.
+    std::map<std::tuple<long, const KeepRows*, int>, std::size_t> gid;
+    std::vector<std::vector<long>> members;
+    for (long i = lo_; i < hi_; ++i) {
+        const Unit& t = units_[static_cast<std::size_t>(i)];
+        const long k = by_key ? (t.key >= 0 ? t.key : -2 - i) : term_of[static_cast<std::size_t>(i)];
+        const auto [it, fresh] = gid.try_emplace({k, t.keep.get(), t.keep_side}, members.size());
+        if (fresh)
+            members.emplace_back();
+        members[it->second].push_back(i);
+    }
+    gidx_.clear();
+    glo_.assign(1, 0);
+    for (const std::vector<long>& m : members) {
+        gidx_.insert(gidx_.end(), m.begin(), m.end());
+        glo_.push_back(static_cast<long>(gidx_.size()));
+    }
+}
+
+void U1ChainExpander::operands(long g, std::vector<const BlockSparseOp*>& out) const {
+    for (long i = 0; i < glo_[static_cast<std::size_t>(g) + 1] - glo_[static_cast<std::size_t>(g)]; ++i) {
+        const Unit& t = member(g, i);
+        if (t.OR)
+            out.push_back(t.OR);
+        if (t.OL)
+            out.push_back(t.OL);
+    }
 }
 
 void U1ChainExpander::prepare() {
@@ -153,19 +213,22 @@ void U1ChainExpander::prepare() {
 void U1ChainExpander::release_units() {
     units_ = {};
     lo_ = hi_ = 0;
+    gidx_ = {};
+    glo_ = {0};
     layout_ = {};
     coff_ = {};
     cohort_ = {};
     prepared_ = false;
 }
 
-std::string U1ChainExpander::describe(long u) const {
-    const Unit& tm = unit(u);
+std::string U1ChainExpander::describe(long g) const {
+    const Unit& tm = member(g, 0);
     char buf[256];
     std::snprintf(buf,
                   sizeof buf,
-                  "t=%ld owner=%d OL=%d OR=%d hc=%d odd=%d w=%.3g OLp=%p ORp=%p",
-                  lo_ + u,
+                  "group=%ld units=%ld owner=%d OL=%d OR=%d hc=%d odd=%d w=%.3g OLp=%p ORp=%p",
+                  g,
+                  glo_[static_cast<std::size_t>(g) + 1] - glo_[static_cast<std::size_t>(g)],
                   tm.owner,
                   tm.OL != nullptr,
                   tm.OR != nullptr,
@@ -177,25 +240,43 @@ std::string U1ChainExpander::describe(long u) const {
     return buf;
 }
 
-// One unit's chains, with U/V offsets local to the unit and a per-unit operator dedup. A unit that
+void U1ChainExpander::expand(long g, UnitChains& tp) const {
+    std::vector<const Unit*> us;
+    for (long i = 0; i < glo_[static_cast<std::size_t>(g) + 1] - glo_[static_cast<std::size_t>(g)]; ++i)
+        us.push_back(&member(g, i));
+    expand_units(us, tp);
+}
+
+void U1ChainExpander::expand_term(const HTerm& t, UnitChains& tp) const {
+    std::vector<Unit> own;
+    make_units(t, own);
+    std::vector<const Unit*> us;
+    for (const Unit& u : own)
+        us.push_back(&u);
+    expand_units(us, tp);
+}
+
+// A group's chains, with U/V offsets local to the group and a per-group operator dedup. A unit that
 // applies rows [lo, hi) of its operator's sector s (Unit::rows) runs those rows only: on the R side
 // a plain term writes the columns [lo, hi) of its U slot's sector (a reduction window on σ's
 // columns) and an h.c. term contracts the Ψ columns [lo, hi) into the whole U slot; on the L side a
 // plain term writes the rows [lo, hi) of its V slot's sector (a window on σ's rows) and an h.c.
-// term reads the Ψ rows [lo, hi) into its U slot and contracts them into the whole V slot.
-void U1ChainExpander::expand(long u, UnitChains& tp) const {
+// term reads the Ψ rows [lo, hi) into its U slot and contracts them into the whole V slot. The
+// units of a group share their row restriction.
+//
+// Stage 1 writes U(l, r') = sgn · Σ_r Ψ(l, r) · op(O^R) once per (O^R, h.c., input dot pair, input
+// parity, l, r') for all units of the group. Stage 2 and the reduction run per class of units with
+// one O^L, h.c., output parity and output dot pair, and per output R sector r': V(l', r') =
+// Σ_l op(O^L) · U(l, r') and σ(l', r') += w · V per unit, or, where two units of the class read one
+// slot (l, r'), first the pre-sums W(l, r') = Σ_u w_u U_u(l, r') and then one V and one reduction
+// for the class (the weight of a unit does not depend on the output block).
+void U1ChainExpander::expand_units(const std::vector<const Unit*>& us, UnitChains& tp) const {
     const std::vector<SecRange>& Ls = Ls_;
     const std::vector<SecRange>& Rs = Rs_;
     const int nL = static_cast<int>(Ls.size()), nR = static_cast<int>(Rs.size());
-    const Unit& tm = unit(u);
-    const int cc = rules_.dot_pair(tm.c1, tm.c2), ccp = rules_.dot_pair(tm.c1p, tm.c2p);
-    const bool negIn = tm.odd && !tm.hc;
-    // The rows of the L sector a U slot holds (an h.c. L-side range) and the columns of the R sector
-    // it holds (a plain R-side range); the rows of an L sector a V slot holds (a plain L-side range).
-    auto u_rows = [&](int li) { return tm.hc ? tm.rows(0, li, Ls[li].len) : std::pair<int, int>{0, Ls[li].len}; };
-    auto u_cols = [&](int rj) { return !tm.hc ? tm.rows(1, rj, Rs[rj].len) : std::pair<int, int>{0, Rs[rj].len}; };
-    auto v_rows = [&](int lp) { return !tm.hc ? tm.rows(0, lp, Ls[lp].len) : std::pair<int, int>{0, Ls[lp].len}; };
-    std::unordered_map<const double*, int> lop; // per-unit op dedup → local index
+    if (us.empty())
+        return;
+    std::unordered_map<const double*, int> lop; // per-group op dedup → local index
     // Registers the virtual size: for a compact shell the d_op slot must be the full
     // brows×bcols block (the GPU forms the values there); the host holds only the diag.
     auto ladd = [&](const BlockSparseOp& O, int o) -> int {
@@ -208,134 +289,126 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
         lop.emplace(oh.host, id);
         return id;
     };
-    // Slot maps. Negative values are the identity-skip encodings (~offset): a uslot entry
-    // < 0 is Ψ-backed (identity O^R — stage 2 reads the packed Ψ there, no stage-1 copy);
-    // a vslot entry < 0 is U-backed (identity O^L — the reduction reads U there, no
-    // stage-2 copy). At most one side of a unit is the identity (build_comp emits no
-    // 1⊗1 µ), so a Ψ-backed slot never reaches the reduction directly.
-    std::map<std::pair<int, int>, long> uslot, vslot;
-    std::set<std::pair<int, int>> upsgn; // Ψ-backed slots with a negative input parity
+    // The rows of the L sector a U slot holds (an h.c. L-side range) and the columns of the R sector
+    // it holds (a plain R-side range); the rows of an L sector a V slot holds (a plain L-side range).
+    // The same for every unit of the group but for h.c.
+    auto u_rows = [&](const Unit& tm, int li) {
+        return tm.hc ? tm.rows(0, li, Ls[li].len) : std::pair<int, int>{0, Ls[li].len};
+    };
+    auto u_cols = [&](const Unit& tm, int rj) {
+        return !tm.hc ? tm.rows(1, rj, Rs[rj].len) : std::pair<int, int>{0, Rs[rj].len};
+    };
+    auto v_rows = [&](const Unit& tm, int lp) {
+        return !tm.hc ? tm.rows(0, lp, Ls[lp].len) : std::pair<int, int>{0, Ls[lp].len};
+    };
+    // A unit's stage-1 slot: L sector, output R sector, U offset (or ~Ψ offset for an identity O^R)
+    // and the input parity of a Ψ-backed slot.
+    struct Slot {
+        int li, rs;
+        long uo;
+        double us;
+    };
+    // stage-1 slots shared by the group: (O^R, h.c., input dot pair, input parity, l, r') → U offset
+    // and the unit that writes it (the first to reach it; its loop covers every block of the slot)
+    std::map<std::tuple<const BlockSparseOp*, bool, int, int, int, int>, std::pair<long, std::size_t>> shared;
     std::map<long, int> colorU, colorV;
-    auto getU = [&](int li, int rj2, int rows, int cols) {
-        auto it = uslot.find({li, rj2});
-        if (it != uslot.end())
-            return it->second;
-        const long o = tp.uloc;
-        uslot[{li, rj2}] = o;
-        tp.uloc += rows * cols;
-        return o;
-    };
-    auto getV = [&](int li2, int rj2, int rows, int cols) {
-        auto it = vslot.find({li2, rj2});
-        if (it != vslot.end())
-            return it->second;
-        const long o = tp.vloc;
-        vslot[{li2, rj2}] = o;
-        tp.vloc += rows * cols;
-        return o;
-    };
-    // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
-    for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
-        const int li = cb.li, rj = cb.rj, Rrj = Rs[rj].len;
-        const auto [l0, l1] = u_rows(li);
-        if (l0 >= l1)
-            continue; // no O^L row of this sector reads the slot
-        const int Ll = l1 - l0;
-        const long a_off = cb.off + static_cast<long>(l0) * Rrj;
-        if (l1 - l0 < Ls[li].len)
-            tp.sub_blocks = true;
-        const double sgn = (negIn && ((Ls[li].q.n + rules_.dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
-        if (!tm.OR) {
-            // Identity O^R: skip the stage-1 copy — stage 2 reads the packed Ψ block
-            // directly (Ψ offsets are global, so no U space is consumed); the input
-            // coupling parity folds into the stage-2 GEMM sign.
-            uslot[{li, rj}] = ~a_off;
-            if (sgn < 0)
-                upsgn.insert({li, rj});
-            continue;
-        }
-        const BlockSparseOp& O = *tm.OR;
-        for (int o = 0; o < O.nblocks(); ++o) {
-            const auto [r0, r1] = tm.rows(1, O.bra[o], Rs[O.bra[o]].len);
-            if (r0 >= r1)
-                continue;
-            if (r1 - r0 < Rs[O.bra[o]].len)
+    std::vector<std::vector<Slot>> slots(us.size());
+    for (std::size_t k = 0; k < us.size(); ++k) {
+        const Unit& tm = *us[k];
+        const int cc = rules_.dot_pair(tm.c1, tm.c2);
+        const bool negIn = tm.odd && !tm.hc;
+        const int par = negIn ? 1 + (rules_.dot_qn(tm.c1).n & 1) : 0;
+        std::map<std::pair<int, int>, std::size_t> mine; // (l, r') → index in slots[k]
+        auto slot = [&](int li, int rs, long uo, double sg) {
+            if (mine.try_emplace({li, rs}, slots[k].size()).second)
+                slots[k].push_back({li, rs, uo, sg});
+        };
+        // Stage 1: U(li, r'-sec) = sgn · Ψ(li,rj) · op(O^R).
+        for (const Cb& cb : cohort_[static_cast<std::size_t>(cc)]) {
+            const int li = cb.li, rj = cb.rj, Rrj = Rs[rj].len;
+            const auto [l0, l1] = u_rows(tm, li);
+            if (l0 >= l1)
+                continue; // no O^L row of this sector reads the slot
+            const int Ll = l1 - l0;
+            const long a_off = cb.off + static_cast<long>(l0) * Rrj;
+            if (l1 - l0 < Ls[li].len)
                 tp.sub_blocks = true;
-            if (!tm.hc && O.ket[o] == rj) {
-                const int rpr = O.bra[o], Rb = r1 - r0;
-                const long uo = getU(li, rpr, Ll, Rb);
-                tp.g1.push_back(
-                    {colorU[uo]++, Ll, Rb, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, uo, false, r0});
+            const double sgn = (negIn && ((Ls[li].q.n + rules_.dot_qn(tm.c1).n) & 1)) ? -1.0 : 1.0;
+            if (!tm.OR) {
+                // Identity O^R: skip the stage-1 copy — stage 2 or a pre-sum reads the packed Ψ block
+                // directly (Ψ offsets are global, so no U space is consumed); the input coupling
+                // parity rides in the reader's sign or weight.
+                slot(li, rj, ~a_off, sgn);
+                continue;
             }
-            else if (tm.hc && O.bra[o] == rj) {
-                const int rpr = O.ket[o], Rk = Rs[rpr].len;
-                const long uo = getU(li, rpr, Ll, Rk);
-                tp.g1.push_back({colorU[uo]++,
-                                 Ll,
-                                 Rk,
-                                 r1 - r0,
-                                 a_off + r0,
-                                 Rrj,
-                                 sgn,
-                                 ladd(O, o),
-                                 O.bcols(o),
-                                 false,
-                                 uo,
-                                 false,
-                                 r0});
+            const BlockSparseOp& O = *tm.OR;
+            for (int o = 0; o < O.nblocks(); ++o) {
+                const auto [r0, r1] = tm.rows(1, O.bra[o], Rs[O.bra[o]].len);
+                if (r0 >= r1)
+                    continue;
+                if (r1 - r0 < Rs[O.bra[o]].len)
+                    tp.sub_blocks = true;
+                const bool plain = !tm.hc && O.ket[o] == rj, adj = tm.hc && O.bra[o] == rj;
+                if (!plain && !adj)
+                    continue;
+                const int rpr = plain ? O.bra[o] : O.ket[o];
+                const int cols = plain ? r1 - r0 : Rs[rpr].len;
+                // the slot of (O^R, h.c., cc, parity, li, r'): the unit that creates it writes all of it
+                const auto [it, fresh] =
+                    shared.try_emplace({tm.OR, tm.hc, cc, par, li, rpr}, std::make_pair(tp.uloc, k));
+                if (fresh)
+                    tp.uloc += static_cast<long>(Ll) * cols;
+                const long uo = it->second.first;
+                slot(li, rpr, uo, 1.0);
+                if (it->second.second != k)
+                    continue; // another unit of the group writes it
+                if (plain)
+                    tp.g1.push_back(
+                        {colorU[uo]++, Ll, r1 - r0, Rrj, a_off, Rrj, sgn, ladd(O, o), O.bcols(o), true, uo, false, r0});
+                else
+                    tp.g1.push_back({colorU[uo]++,
+                                     Ll,
+                                     Rs[rpr].len,
+                                     r1 - r0,
+                                     a_off + r0,
+                                     Rrj,
+                                     sgn,
+                                     ladd(O, o),
+                                     O.bcols(o),
+                                     false,
+                                     uo,
+                                     false,
+                                     r0});
             }
         }
     }
-    // Stage 2: V(l'-sec, r'-sec) = op(O^L) · U. sOL: the odd-h.c. column parity
-    // (-1)^{N_L(ket)} — constant per operand block — rides as the per-GEMM sign
-    // (see units()).
-    const bool sOL = tm.hc && tm.odd && tm.OL;
-    for (const auto& [key, uo] : uslot) {
-        const int li = key.first, rj2 = key.second;
-        const auto [c0, c1] = u_cols(rj2);
-        const int Lli = u_rows(li).second - u_rows(li).first, Rc = c1 - c0;
-        const bool upsi = uo < 0; // identity-O^R unit: B = packed Ψ
-        const long boff = upsi ? ~uo : uo;
-        const double us = (upsi && upsgn.count(key)) ? -1.0 : 1.0;
-        if (!tm.OL) {
-            // Identity O^L: skip the stage-2 copy — the reduction reads this U slot
-            // directly (O^R is non-null here, so u is a real GEMM output, never Ψ-backed).
-            vslot[{li, rj2}] = ~uo;
-            continue;
-        }
-        const BlockSparseOp& O = *tm.OL;
-        for (int o = 0; o < O.nblocks(); ++o) {
-            const auto [q0, q1] = tm.rows(0, O.bra[o], Ls[O.bra[o]].len);
-            if (q0 >= q1)
-                continue;
-            if (q1 - q0 < Ls[O.bra[o]].len)
-                tp.sub_blocks = true;
-            if (!tm.hc && O.ket[o] == li) {
-                const int lpr = O.bra[o], Lb = q1 - q0;
-                const long v = getV(lpr, rj2, Lb, Rc);
-                tp.g2.push_back(
-                    {colorV[v]++, Lb, Rc, Lli, ladd(O, o), O.bcols(o), false, boff, v, us, upsi, false, q0});
-            }
-            else if (tm.hc && O.bra[o] == li) {
-                const int lpr = O.ket[o], Lk = Ls[lpr].len;
-                const long v = getV(lpr, rj2, Lk, Rc);
-                const double s2 = ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us;
-                tp.g2.push_back(
-                    {colorV[v]++, Lk, Rc, q1 - q0, ladd(O, o), O.bcols(o), true, boff, v, s2, upsi, false, q0});
-            }
+    // Stage 2 and the reductions per class: (O^L, h.c., output parity, output dot pair, r'), in the
+    // order of first appearance (a plan never depends on where its operators live).
+    using ClassKey = std::tuple<const BlockSparseOp*, bool, bool, int, int>;
+    std::map<ClassKey, std::size_t> cidx;
+    std::vector<std::pair<ClassKey, std::vector<std::pair<std::size_t, std::size_t>>>> classes; // → (unit, slot)
+    for (std::size_t k = 0; k < us.size(); ++k) {
+        const Unit& tm = *us[k];
+        const bool sOL = tm.hc && tm.odd && tm.OL;
+        const int ccp = rules_.dot_pair(tm.c1p, tm.c2p);
+        for (std::size_t q = 0; q < slots[k].size(); ++q) {
+            const ClassKey ck{tm.OL, tm.hc, sOL, ccp, slots[k][q].rs};
+            const auto [it, fresh] = cidx.try_emplace(ck, classes.size());
+            if (fresh)
+                classes.push_back({ck, {}});
+            classes[it->second].second.push_back({k, q});
         }
     }
-    // Reduction: σ[ccp](l'-sec, r'-sec) += ζ · SRC (V, or U for an identity-O^L unit); a slot over
-    // a row range of its L sector or a column range of its R sector adds to that window of σ.
-    for (const auto& [key, v] : vslot) {
-        const int so = coff_[static_cast<std::size_t>((ccp * nL + key.first) * nR + key.second)];
+    // σ(ccp)(l, r) += ζ · SRC: V, or U for from_u; a slot over a row range of its L sector or a column
+    // range of its R sector adds to that window of σ.
+    auto reduce = [&](const Unit& tm, int ccp, int l, int r, long src, bool fu, double zeta) {
+        const int so = coff_[static_cast<std::size_t>((ccp * nL + l) * nR + r)];
         if (so < 0)
-            continue;
-        const bool fu = v < 0;
-        const int Lr = Ls[key.first].len, Rr = Rs[key.second].len;
-        const auto [r0, r1] = fu ? u_rows(key.first) : v_rows(key.first);
-        const auto [c0, c1] = u_cols(key.second);
-        MatvecPlan::Red e{fu ? ~v : v, so, r1 - r0, c1 - c0, tm.w, fu};
+            return;
+        const int Lr = Ls[l].len, Rr = Rs[r].len;
+        const auto [r0, r1] = fu ? u_rows(tm, l) : v_rows(tm, l);
+        const auto [c0, c1] = u_cols(tm, r);
+        MatvecPlan::Red e{src, so, r1 - r0, c1 - c0, zeta, fu};
         if (r1 - r0 < Lr || c1 - c0 < Rr) {
             e.r0 = r0;
             e.c0 = c0;
@@ -344,6 +417,106 @@ void U1ChainExpander::expand(long u, UnitChains& tp) const {
             tp.sub_blocks = true;
         }
         tp.red.push_back(e);
+    };
+    for (const auto& [ck, mem] : classes) {
+        const auto& [OL, hc, sOL, ccp, rs] = ck;
+        const Unit& t0 = *us[mem.front().first]; // the class's windows: h.c. and the group's rows
+        const auto [c0, c1] = u_cols(t0, rs);
+        const int Rc = c1 - c0;
+        if (!OL) {
+            // Identity O^L: the reduction reads the U slot; a Ψ slot (the identity on both blocks)
+            // through a pre-sum slot of its weighted Ψ blocks.
+            std::map<int, std::vector<std::pair<long, double>>> psi; // l → (Ψ offset, weight)
+            for (const auto& [k, q] : mem) {
+                const Slot& sl = slots[k][q];
+                if (sl.uo >= 0)
+                    reduce(t0, ccp, sl.li, rs, sl.uo, true, us[k]->w);
+                else
+                    psi[sl.li].push_back({~sl.uo, us[k]->w * sl.us});
+            }
+            for (const auto& [li, v] : psi) {
+                const auto [l0, l1] = u_rows(t0, li);
+                const long w = tp.vloc;
+                tp.vloc += static_cast<long>(l1 - l0) * Rc;
+                for (const auto& [off, z] : v)
+                    tp.pre.push_back({off, w, l1 - l0, Rc, z, false, 0, 0, 0, 0, true});
+                reduce(t0, ccp, li, rs, w, false, 1.0);
+            }
+            continue;
+        }
+        const BlockSparseOp& O = *OL;
+        // V(l', r') += op(O^L) · B over the blocks of O^L that read the L sector li: B = U, the packed
+        // Ψ (upsi) or a pre-sum slot (bv); us0: the input parity of a Ψ input.
+        auto stage2 = [&](int li, long boff, bool upsi, bool bv, double us0, std::map<int, long>& vslot) {
+            const int Lli = u_rows(t0, li).second - u_rows(t0, li).first;
+            for (int o = 0; o < O.nblocks(); ++o) {
+                const auto [q0, q1] = t0.rows(0, O.bra[o], Ls[O.bra[o]].len);
+                if (q0 >= q1)
+                    continue;
+                if (q1 - q0 < Ls[O.bra[o]].len)
+                    tp.sub_blocks = true;
+                const bool plain = !hc && O.ket[o] == li, adj = hc && O.bra[o] == li;
+                if (!plain && !adj)
+                    continue;
+                const int lpr = plain ? O.bra[o] : O.ket[o];
+                const int rows = plain ? q1 - q0 : Ls[lpr].len;
+                const auto [it, fresh] = vslot.try_emplace(lpr, tp.vloc);
+                if (fresh)
+                    tp.vloc += static_cast<long>(rows) * Rc;
+                const long v = it->second;
+                // sOL: the odd-h.c. column parity (-1)^{N_L(ket)}, constant per operand block
+                const double sg = plain ? us0 : ((sOL && (Ls[O.ket[o]].q.n & 1)) ? -1.0 : 1.0) * us0;
+                tp.g2.push_back({colorV[v]++,
+                                 rows,
+                                 Rc,
+                                 plain ? Lli : q1 - q0,
+                                 ladd(O, o),
+                                 O.bcols(o),
+                                 !plain,
+                                 boff,
+                                 v,
+                                 sg,
+                                 upsi,
+                                 false,
+                                 q0,
+                                 bv});
+            }
+        };
+        // the class's slots by L sector: a sector two units read takes the pre-sums
+        std::map<int, std::vector<std::pair<std::size_t, std::size_t>>> by_l;
+        for (const auto& kq : mem)
+            by_l[slots[kq.first][kq.second].li].push_back(kq);
+        if (by_l.size() < mem.size()) {
+            std::map<int, long> vslot;
+            for (const auto& [li, src] : by_l) {
+                const auto [l0, l1] = u_rows(t0, li);
+                const long w = tp.vloc;
+                tp.vloc += static_cast<long>(l1 - l0) * Rc;
+                for (const auto& [k, q] : src) {
+                    const Slot& sl = slots[k][q];
+                    if (sl.uo < 0)
+                        tp.pre.push_back({~sl.uo, w, l1 - l0, Rc, us[k]->w * sl.us, false, 0, 0, 0, 0, true});
+                    else
+                        tp.pre.push_back({sl.uo, w, l1 - l0, Rc, us[k]->w, true});
+                }
+                stage2(li, w, false, true, 1.0, vslot);
+            }
+            for (const auto& [lpr, v] : vslot)
+                reduce(t0, ccp, lpr, rs, v, false, 1.0);
+            continue;
+        }
+        // one unit per slot: its own V and its weight on the reduction
+        for (std::size_t a = 0; a < mem.size();) {
+            const std::size_t k = mem[a].first;
+            std::map<int, long> vslot;
+            for (; a < mem.size() && mem[a].first == k; ++a) {
+                const Slot& sl = slots[k][mem[a].second];
+                const bool upsi = sl.uo < 0;
+                stage2(sl.li, upsi ? ~sl.uo : sl.uo, upsi, false, upsi ? sl.us : 1.0, vslot);
+            }
+            for (const auto& [lpr, v] : vslot)
+                reduce(*us[k], ccp, lpr, rs, v, false, us[k]->w);
+        }
     }
 }
 

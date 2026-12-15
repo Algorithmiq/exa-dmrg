@@ -59,6 +59,8 @@ const ConfigField kFields[] = {
     {"no_compshell", ConfigType::Bool, offsetof(Config, no_compshell)},
     {"gpu_chunk_doubles", ConfigType::Long, offsetof(Config, gpu_chunk_doubles)},
     {"plan_batch", ConfigType::Int, offsetof(Config, plan_batch)},
+    {"matvec_group", ConfigType::Int, offsetof(Config, matvec_group)},
+    {"matvec_one_leg", ConfigType::Int, offsetof(Config, matvec_one_leg)},
     {"matvec_graph", ConfigType::Tristate, offsetof(Config, matvec_graph)},
     {"gpu_managed", ConfigType::Tristate, offsetof(Config, gpu_managed)},
     {"formpq_resident", ConfigType::Tristate, offsetof(Config, formpq_resident)},

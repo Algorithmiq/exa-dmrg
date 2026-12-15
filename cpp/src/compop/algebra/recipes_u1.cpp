@@ -406,7 +406,8 @@ void comp_PQ_recipe_env(const Distribution& dist,
                         const BSBlock& bx,
                         const SiteOperators& so,
                         std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots) {
+                        std::vector<DenseMatrix>& dots,
+                        PQLegs* legs) {
     const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
     const DenseMatrix oP = so.parity.to_dense();
@@ -431,6 +432,10 @@ void comp_PQ_recipe_env(const Distribution& dist,
     // term class: 0 = a_lu on X with oP·a_v, 1 = a_ku on X with a_v·oP, 2 = a_u·a_v on the site,
     // 3 = a_lu on X with a†_v·oP, 4 = a†_ku on X with oP·a_v, 5 = a†_u·a_v on the site
     auto rec = [&](int fam, const std::array<int, 4>& k, int cls, int g, int u, int v, double w) {
+        if (legs && cls != 2 && cls != 5 && k[0] != legs->site && k[1] != legs->site) {
+            legs->terms.push_back({k, cls, g, u, v, w});
+            return;
+        }
         const BlockSparseOp* src = nullptr;
         int did = 0;
         switch (cls) {
@@ -474,7 +479,8 @@ void comp_PQ_recipe_sys(const Distribution& dist,
                         const BSBlock& bx,
                         const SiteOperators& so,
                         std::vector<SContrib>& recipe,
-                        std::vector<DenseMatrix>& dots) {
+                        std::vector<DenseMatrix>& dots,
+                        PQLegs* legs) {
     const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
     const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
     DotIndex didx(dots);
@@ -496,6 +502,10 @@ void comp_PQ_recipe_sys(const Distribution& dist,
     };
     // term class as in comp_PQ_recipe_env; PX·op → parBra, op·PX → parKet
     auto rec = [&](int fam, const std::array<int, 4>& k, int cls, int g, int u, int v, double w) {
+        if (legs && cls != 2 && cls != 5 && k[0] != legs->site && k[1] != legs->site) {
+            legs->terms.push_back({k, cls, g, u, v, w});
+            return;
+        }
         switch (cls) {
             case 0: // a_lu on X, a_v on the site: op·PX
                 recipe.push_back({k, a[v], &bx.des(loc(X, g), u), w, false, false, true, fam});
@@ -771,8 +781,11 @@ void filter_sh_recipe(const Distribution& dist, std::vector<SContrib>& recipe, c
     }
     // keep as zero (matvec: unprojected S needs rank-uniform structure → flat merge)
     for (SContrib& c : recipe)
-        if (foreign(c))
+        if (foreign(c)) {
+            c.zeroed = true;
+            c.w_owned = c.w;
             c.w = 0.0;
+        }
 }
 
 void filter_pair_outputs(const Distribution& dist, const SymmetryRules& rules, std::vector<SContrib>& recipe) {
@@ -860,16 +873,17 @@ CompPQFacs comp_PQ_facs(const RunContext& run,
                         const BSBlock& bx,
                         bool sysSide,
                         bool shells,
-                        std::map<const double*, std::vector<FormEntry>>* forms) {
+                        std::map<const double*, std::vector<FormEntry>>* forms,
+                        PQLegs* legs) {
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     {
         CProfScope _t("compPQ/recipe");
         const SiteOperators so = make_site_operators();
         if (sysSide)
-            comp_PQ_recipe_sys(run.dist, X, p, ints, externals, bx, so, recipe, dots);
+            comp_PQ_recipe_sys(run.dist, X, p, ints, externals, bx, so, recipe, dots, legs);
         else
-            comp_PQ_recipe_env(run.dist, X, p, ints, externals, bx, so, recipe, dots);
+            comp_PQ_recipe_env(run.dist, X, p, ints, externals, bx, so, recipe, dots, legs);
     }
     CProfScope _t("compPQ/reduce");
     auto ops = reduce_recipe(run.sym, recipe, dots, bx.secs, bx.M, shells, forms);

@@ -62,8 +62,8 @@ struct Fac {
     bool oddL = false;
     // The identity of its first source, on every rank whether or not the rank holds its values.
     OpId src_id;
-    // SU(2): the factor is ident_w times the block's identity (every contribution the identity of
-    // the block, none transposed or with a parity), so a term may read the identity instead of it.
+    // The factor is ident_w times the block's identity (every contribution the identity of the
+    // block, none transposed or with a parity), so a term may read the identity instead of it.
     bool ident = false;
     double ident_w = 0.0;
     const BlockSparseOp& ref() const { return src ? *src : block; } // borrow-transparent read
@@ -104,8 +104,9 @@ struct SysDotOps {
     int M = 0;             // = X.dim() (block dim, not 4M)
     std::map<std::array<int, 2>, DotOp> cre, S;
     std::map<std::array<int, 4>, DotOp> A, B, P, Q;
-    // SU(2) one-leg factors of the pair coupling: keyed (l, type, 2k, owner) on the normal half (the
-    // pair sums), (l, type, 2k, 0) on the complementary half (comp_PQ_recipe_su2).
+    // The one-leg factors of the pair coupling: the pair sums on the normal half, the operators of
+    // one orbital l of the block on the complementary half. SU(2): keyed (l, type, 2k, owner) and
+    // (l, type, 2k, 0) (comp_PQ_recipe_su2); U(1): (l, class, u, v) on both (PQLeg).
     std::map<std::array<int, 4>, DotOp> leg;
     DotOp H;
     // Identity / JW-parity diagonal on X's basis, owned once per side so borrow-facs can reference

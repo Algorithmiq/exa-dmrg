@@ -103,6 +103,13 @@ struct Config {
     // COMPOP_PLAN_BATCH: plan units per batch of the plan compiler; <= 0 = 32768. RunOptions.plan_batch takes
     // precedence.
     int plan_batch = 0;
+    // COMPOP_MATVEC_GROUP: the matvec expands the terms of one cost key together (they share the stage-1 products and
+    // the pre-sums of a stage-2 operator block); 0 = every term on its own. -1/1 = on.
+    int matvec_group = -1;
+    // COMPOP_MATVEC_ONE_LEG: the pair coupling applies its terms with one summed index on a centre site per orbital
+    // of the complementary block, against pair sums formed on the normal half. -1 = where it applies fewer products
+    // (and never with the matvec by cells), 0 = off, 1 = on wherever it applies.
+    int matvec_one_leg = -1;
     // COMPOP_MATVEC_GRAPH: the device matvec launches each GEMM stage of a chunk as a CUDA graph captured once per bond
     // (the same kernels, one launch instead of one host call per batched GEMM). -1/1 = on, 0 = direct calls.
     int matvec_graph = -1;

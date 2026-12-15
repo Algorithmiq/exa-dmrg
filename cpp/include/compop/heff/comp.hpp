@@ -104,6 +104,8 @@ struct CompH {
 // halves is formed there from the owned sources (resolved against ab_ctx) and the complementary
 // factors are shells; otherwise everything is materialized on the host. The comp half's P'/Q' are
 // read from its block (formed ahead) or expanded from its A/B.
+// one_leg: the one-leg regroup of the pair coupling, 0 off, 1 on wherever it applies, -1 the run's
+// matvec_one_leg (whose -1 puts it where it applies fewer products).
 // Collective above one rank: the comp-S completion, the S split and the SU(2) term check run
 // collectives, so every rank calls it for the same bond.
 CompH build_comp(const RunContext& run,
@@ -117,7 +119,8 @@ CompH build_comp(const RunContext& run,
                  bool sys_normal = true,
                  bool comp_shell = false,
                  const GpuBondCtx* ab_ctx = nullptr,
-                 bool device = true);
+                 bool device = true,
+                 int one_leg = -1);
 
 // The bond matvec over a CompH, which is moved in and owned here (the term operator pointers stay
 // valid); the device executor lets it go (release_host_operands). The run's chain expander

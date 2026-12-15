@@ -105,6 +105,8 @@ void tag_operands(const RunContext& run, CompH& h, const RenormBlock& Lb, const 
             tagdot(kv.second, fam_code(Fam::P));
         for (const auto& kv : X.Q)
             tagdot(kv.second, fam_code(Fam::Q));
+        for (const auto& kv : X.leg)
+            tagdot(kv.second, fam_code(Fam::P));
         tagdot(X.H, fam_code(Fam::H));
     };
     tag_sysenv(h.sys);
@@ -405,6 +407,58 @@ void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool regio
     }
 }
 
+// The factors of the one-leg regroup (see build_comp) from the cross terms taken out of the
+// complementary P/Q, keyed (l, class, u, v) on both halves: on the complementary half the stored
+// a_lu (a†_lu for class 4) on the site operator of its class, on the normal half the weighted sum
+// of the pairs' A (classes 0, 1) or B (classes 3, 4) on the identity dot. The complementary
+// factors are borrows: in env order the parity lives in the dot, in sys order it is the factor's
+// open ket scale (a class 1 or 3 operand is PX·a = −a·PX).
+void form_one_leg(const SymmetryRules& rules,
+                  bool sys_normal,
+                  const RenormBlock& Lb,
+                  const RenormBlock& Rb,
+                  const BSBlock& bxL,
+                  const BSBlock& bxR,
+                  const std::vector<PQLeg>& legs,
+                  bool comp_shell,
+                  CompH& h) {
+    const SiteOperators so = make_site_operators();
+    const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
+    const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
+    const DenseMatrix oP = so.parity.to_dense();
+    const RenormBlock& Xc = sys_normal ? Rb : Lb;
+    const RenormBlock& Xn = sys_normal ? Lb : Rb;
+    const BSBlock& bc = sys_normal ? bxR : bxL;
+    const BSBlock& bn = sys_normal ? bxL : bxR;
+    std::map<std::array<int, 4>, DotOp>& comp = sys_normal ? h.env.leg : h.sys.leg;
+    std::map<std::array<int, 4>, DotOp>& normal = sys_normal ? h.sys.leg : h.env.leg;
+    std::vector<SContrib> recipe;
+    const std::vector<DenseMatrix> dots = {so.identity.to_dense()};
+    recipe.reserve(legs.size());
+    for (const PQLeg& x : legs) {
+        const std::array<int, 4> key{x.g, x.cls, x.u, x.v};
+        if (const auto [it, fresh] = comp.try_emplace(key); fresh) {
+            const int a = loc(Xc, x.g);
+            const BlockSparseOp& op = x.cls == 4 ? Xc.cre[a][x.u] : Xc.des[a][x.u];
+            const bool right = x.cls == 0 || x.cls == 4; // the site operator right of the parity
+            if (sys_normal)
+                addf_ref(it->second,
+                         op,
+                         right ? matmul(oP, oa[x.v]) : matmul(x.cls == 1 ? oa[x.v] : oc[x.v], oP),
+                         1.0,
+                         bc.secs,
+                         bc.M);
+            else
+                addf_ref_oddL(it->second, op, x.cls == 3 ? oc[x.v] : oa[x.v], right ? 1.0 : -1.0, bc.secs, bc.M);
+        }
+        const bool a = x.cls < 2;
+        const double mult = a ? 2.0 : (x.key[0] == x.key[1] && x.key[2] == x.key[3] ? 0.5 : 1.0);
+        recipe.push_back({key, 0, &(a ? Xn.A : Xn.B).m.at(x.key), mult * x.w, false, false, false, kLegCode});
+    }
+    for (auto& [fk, O] : reduce_recipe(rules, recipe, dots, bn.secs, bn.M, comp_shell, &h.comp_forms))
+        normal[fk.second] = std::move(O);
+}
+
 } // namespace
 
 CompH build_comp(const RunContext& run,
@@ -418,8 +472,11 @@ CompH build_comp(const RunContext& run,
                  bool sys_normal,
                  bool comp_shell,
                  const GpuBondCtx* ab_ctx,
-                 bool device) {
+                 bool device,
+                 int one_leg) {
     const Distribution& dist = run.dist;
+    if (one_leg < 0)
+        one_leg = run.cfg.matvec_one_leg;
     // sys externals = env orbitals {c2}∪R; env externals = sys orbitals L∪{c1}.
     std::vector<int> sysExt = {c2};
     for (int o : Rb.e.orbs)
@@ -457,7 +514,7 @@ CompH build_comp(const RunContext& run,
                 form_split_s_su2(h, post, form_s, forming, run);
             };
         CProfScope _t("build/su2-terms");
-        return build_comp_su2(dist, Lb, c1, Rb, c2, ints, SZ{n_elec, two_sz}, sys_normal, forming, &fs, split);
+        return build_comp_su2(dist, Lb, c1, Rb, c2, ints, SZ{n_elec, two_sz}, sys_normal, forming, &fs, split, one_leg);
     }
     CompH h;
     h.target = SZ{n_elec, two_sz};
@@ -535,21 +592,42 @@ CompH build_comp(const RunContext& run,
     };
     if (!split_on)
         form_comp_s({}, {});
+    // The one-leg regroup of the pair coupling. The cross terms of a complementary P_k/Q_k with one
+    // summed index on the site and the other, l, in the complementary block are, per pair k, a formed
+    // sum over l. With the regroup they leave P_k/Q_k: the complementary half keeps per (class, l,
+    // u, v) the stored a_lu or a†_lu on its dot (a borrow), and the normal half forms the pair sum
+    // Σ_k mult_k · w_k F_k over this rank's pairs of its block (F = A for P, B for Q; a diagonal
+    // B·Q pair, hermitian, at half weight with its transpose), so the coupling applies one stored
+    // operator per orbital and class instead of one formed sum per pair. The pairs on the normal
+    // half's site keep their cross terms: their pair sums would each need a factor per site
+    // operator. On where the pairs per rank outnumber four times the orbitals of the complementary
+    // block, off for the matvec by cells (its rows are cut per pair); the same on every rank.
+    const RenormBlock& Xn = sys_normal ? Lb : Rb;
+    const RenormBlock& Xc = sys_normal ? Rb : Lb;
+    const bool leg_on = [&] {
+        if (dist.cells() || Xc.e.orbs.empty() || Xn.e.orbs.empty())
+            return false;
+        if (one_leg >= 0)
+            return one_leg == 1;
+        const long nso = 2L * static_cast<long>(Xn.e.orbs.size());
+        return nso * (nso + 1) / 2 > 4L * dist.size() * static_cast<long>(Xc.e.orbs.size());
+    }();
+    PQLegs legs;
+    legs.site = sys_normal ? c1 : c2;
     {
         CProfScope _cpqf("build/compPQ-form");
         // comp-P/Q live on the complementary side only: sys_normal ⇒ env carries P/Q, else sys does.
         // Above one rank only this rank's pairs (the 2-index µ-terms that read them are owner-sliced
         // by the same pair owner).
-        if (sys_normal) {
-            CompPQFacs pq = comp_PQ_facs(run, Rb, c2, ints, envExt, bxR, /*sysSide=*/false, comp_shell, &h.comp_forms);
-            h.env.P = std::move(pq.P);
-            h.env.Q = std::move(pq.Q);
-        }
-        else {
-            CompPQFacs pq = comp_PQ_facs(run, Lb, c1, ints, sysExt, bxL, /*sysSide=*/true, comp_shell, &h.comp_forms);
-            h.sys.P = std::move(pq.P);
-            h.sys.Q = std::move(pq.Q);
-        }
+        PQLegs* lp = leg_on ? &legs : nullptr;
+        CompPQFacs pq = sys_normal ? comp_PQ_facs(run, Rb, c2, ints, envExt, bxR, false, comp_shell, &h.comp_forms, lp)
+                                   : comp_PQ_facs(run, Lb, c1, ints, sysExt, bxL, true, comp_shell, &h.comp_forms, lp);
+        (sys_normal ? h.env.P : h.sys.P) = std::move(pq.P);
+        (sys_normal ? h.env.Q : h.sys.Q) = std::move(pq.Q);
+    }
+    if (leg_on) {
+        CProfScope _leg("build/one-leg");
+        form_one_leg(run.sym, sys_normal, Lb, Rb, bxL, bxR, legs.terms, comp_shell, h);
     }
     CProfScope _asm("build/assembly"); // secs setup + the sys⊗env μ-term emission (to fn return)
     h.ML = h.sys.M;
@@ -618,17 +696,20 @@ CompH build_comp(const RunContext& run,
 
     // sys⊗env factor product → term. contract + optional h.c. Fac::ptr() is borrow-transparent:
     // a borrow-fac contributes the stored operator pointer — the plan's operand table has one slot
-    // per host pointer, so every fac sharing a stored block uploads it once.
+    // per host pointer, so every fac sharing a stored block uploads it once. A factor that is a
+    // multiple of its block's identity (Fac::ident) enters as the identity, except on the side the
+    // matvec by cells restricts to rows (masked: 0 = L, 1 = R) and on the L side of an odd h.c. term,
+    // whose output parity rides on the L operand.
     auto emit = [&](const std::vector<Fac>& sf,
                     const std::vector<Fac>& ef,
                     double sign,
                     bool odd,
                     bool with_hc,
                     int owner,
-                    int key) {
+                    int key,
+                    int masked = -1) {
         for (const Fac& s : sf)
             for (const Fac& e : ef) {
-                const double c = sign * s.coeff * e.coeff;
                 // oddL borrow: (src·PX) ⊗ dot ≡ odd flag + dot·oP (the c1-coupling identity).
                 // The oP-folded dot lives in mu_dots (deque — stable addresses) so the fac's own
                 // dot stays pure for the factor projection.
@@ -638,10 +719,14 @@ CompH build_comp(const RunContext& run,
                     h.mu_dots.push_back(matmul(s.dot, oPmu));
                     sd = &h.mu_dots.back();
                 }
-                h.terms.push_back(u1_term(s.ptr(), sd, &e.dot, e.ptr(), c, false, q_odd, owner));
-                h.terms.back().cost_key = key;
-                if (with_hc) {
-                    h.terms.push_back(u1_term(s.ptr(), sd, &e.dot, e.ptr(), c, true, q_odd, owner));
+                const bool idR = e.ident && masked != 1;
+                for (const bool hc : {false, true}) {
+                    if (hc && !with_hc)
+                        break;
+                    const bool idL = s.ident && !s.oddL && masked != 0 && !(hc && q_odd);
+                    const double c = sign * (idL ? s.ident_w : s.coeff) * (idR ? e.ident_w : e.coeff);
+                    h.terms.push_back(
+                        u1_term(idL ? nullptr : s.ptr(), sd, &e.dot, idR ? nullptr : e.ptr(), c, hc, q_odd, owner));
                     h.terms.back().cost_key = key;
                 }
             }
@@ -649,11 +734,26 @@ CompH build_comp(const RunContext& run,
 
     // H^S ⊗ 1  and  1 ⊗ H^E (one side identity → null operators)
     for (const Fac& s : h.sys.H.facs) {
-        h.terms.push_back(u1_term(s.ptr(), &s.dot, nullptr, nullptr, s.coeff, false, false, rr_owner()));
+        const bool id = s.ident && !s.oddL;
+        h.terms.push_back(u1_term(id ? nullptr : s.ptr(),
+                                  &s.dot,
+                                  nullptr,
+                                  nullptr,
+                                  id ? s.ident_w : s.coeff,
+                                  false,
+                                  false,
+                                  rr_owner()));
         h.terms.back().cost_key = (rrobin - 1) * 8 + 4;
     }
     for (const Fac& e : h.env.H.facs) {
-        h.terms.push_back(u1_term(nullptr, nullptr, &e.dot, e.ptr(), e.coeff, false, false, rr_owner()));
+        h.terms.push_back(u1_term(nullptr,
+                                  nullptr,
+                                  &e.dot,
+                                  e.ident ? nullptr : e.ptr(),
+                                  e.ident ? e.ident_w : e.coeff,
+                                  false,
+                                  false,
+                                  rr_owner()));
         h.terms.back().cost_key = (rrobin - 1) * 8 + 4;
     }
 
@@ -865,10 +965,28 @@ CompH build_comp(const RunContext& run,
                                 sys_normal ? (a ? h.sys.A : h.sys.B).at(k).facs : (a ? h.sys.P : h.sys.Q).at(k).facs;
                             const std::vector<Fac>& ef =
                                 sys_normal ? (a ? h.env.P : h.env.Q).at(k).facs : (a ? h.env.A : h.env.B).at(k).facs;
-                            emit(sf, ef, mult, false, hc, pq_term_owner(mi, mj, ow), pkey(mi, mj, 0));
+                            emit(sf,
+                                 ef,
+                                 mult,
+                                 false,
+                                 hc,
+                                 pq_term_owner(mi, mj, ow),
+                                 pkey(mi, mj, 0),
+                                 dist.cells() ? (sys_normal ? 1 : 0) : -1);
                             // this rank's share: the rows of its column of the P/Q side's operators
                             mask_cells(n0, mi, mj, sys_normal ? Rb : Lb, sys_normal ? 1 : 0);
                         });
+        // the one-leg terms of this rank's pairs, per (l, class, u, v), with their transpose
+        for (const auto& [key, C] : sys_normal ? h.env.leg : h.sys.leg) {
+            const DotOp& N = (sys_normal ? h.sys.leg : h.env.leg).at(key);
+            emit(sys_normal ? N.facs : C.facs,
+                 sys_normal ? C.facs : N.facs,
+                 1.0,
+                 false,
+                 true,
+                 dist.rank(),
+                 key[0] * 8 + 5);
+        }
     };
 
     if (!split_on) {

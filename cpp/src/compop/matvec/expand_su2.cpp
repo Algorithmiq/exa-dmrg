@@ -81,7 +81,7 @@ void SU2ChainExpander::prepare() {
     prepared_ = true;
 }
 
-void SU2ChainExpander::units(const TermList& terms, const Distribution& dist) {
+void SU2ChainExpander::units(const TermList& terms, const Distribution& dist, bool by_key) {
     terms_ = &terms;
     owned_.clear();
     const int rank = dist.rank();
@@ -93,7 +93,7 @@ void SU2ChainExpander::units(const TermList& terms, const Distribution& dist) {
     unit_lo_.assign(1, 0);
     for (std::size_t i = 1; i < owned_.size(); ++i) {
         const int k = terms[static_cast<std::size_t>(owned_[i])].cost_key;
-        if (k < 0 || k != terms[static_cast<std::size_t>(owned_[i - 1])].cost_key)
+        if (!by_key || k < 0 || k != terms[static_cast<std::size_t>(owned_[i - 1])].cost_key)
             unit_lo_.push_back(static_cast<long>(i));
     }
     unit_lo_.push_back(static_cast<long>(owned_.size()));

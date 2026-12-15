@@ -68,7 +68,11 @@ protected:
 
 // The Abelian expansion. A term's centre-site operators are numbers per dot-state transition
 // (c1, c2) → (c1', c2'), so every term splits into its transitions — the units — with the weight
-// coeff · D1(c1', c1) · D2(c2', c2), and every chain of a unit carries that weight.
+// coeff · D1(c1', c1) · D2(c2', c2), and every chain of a unit carries that weight. The plan expands
+// the units in groups (those of one cost key and one row restriction): the group's units share the
+// stage-1 products U = Ψ · op(O^R) with the same operator, input dot pair and input parity, and
+// where several units apply one O^L into one output dot pair and R sector over common U slots,
+// their weighted U slots are summed first (pre-sums), so O^L acts once.
 class U1ChainExpander final : public ChainExpander {
 public:
     // One dot-state-resolved term: O^L · Ψ(c1, c2) · op(O^R) → σ(c1', c2'), weight w.
@@ -99,18 +103,16 @@ public:
                     int MR);
     // The units of a term list: every term's dot-state transitions, stable-sorted by output dot
     // pair, then grouped by owner (dist); this rank's units are its owner range. At one rank the
-    // list is not regrouped and every unit is this rank's.
-    void units(const TermList& terms, const Distribution& dist);
-    long size() const override { return hi_ - lo_; }
+    // list is not regrouped and every unit is this rank's. by_key: a group holds the units of one
+    // cost key (and row restriction), else those of one term.
+    void units(const TermList& terms, const Distribution& dist, bool by_key = true);
+    // The groups the plan expands.
+    long size() const override { return static_cast<long>(glo_.size()) - 1; }
     long total() const override { return static_cast<long>(units_.size()); }
-    // This rank's unit u.
+    // This rank's units, and unit u of them.
+    long n_units() const { return hi_ - lo_; }
     const Unit& unit(long u) const { return units_[static_cast<std::size_t>(lo_ + u)]; }
-    void operands(long u, std::vector<const BlockSparseOp*>& out) const override {
-        if (unit(u).OR)
-            out.push_back(unit(u).OR);
-        if (unit(u).OL)
-            out.push_back(unit(u).OL);
-    }
+    void operands(long g, std::vector<const BlockSparseOp*>& out) const override;
     // The L / R block sectors.
     const std::vector<SecRange>& Ls() const { return Ls_; }
     const std::vector<SecRange>& Rs() const { return Rs_; }
@@ -118,19 +120,31 @@ public:
     void prepare() override;
     void release_units() override;
 
-    void expand(long u, UnitChains& out) const override;
+    void expand(long g, UnitChains& out) const override;
+    // The chains of one term's units as a group of their own (the term cost); after prepare.
+    void expand_term(const HTerm& t, UnitChains& out) const;
     bool has_cost_keys() const override { return true; }
-    int cost_key(long u) const override { return unit(u).key; }
-    std::string describe(long u) const override;
+    int cost_key(long g) const override { return member(g, 0).key; }
+    std::string describe(long g) const override;
     DotBlockVec diagonal() const override;
 
 private:
+    // The dot-state transitions of term q as units (appended to out).
+    void make_units(const HTerm& q, std::vector<Unit>& out) const;
+    void expand_units(const std::vector<const Unit*>& us, UnitChains& out) const;
+    // Unit i of group g.
+    const Unit& member(long g, long i) const {
+        return units_[static_cast<std::size_t>(gidx_[static_cast<std::size_t>(glo_[static_cast<std::size_t>(g)] + i)])];
+    }
+
     const SymmetryRules& rules_;
     SZ target_;
     std::vector<SecRange> Ls_, Rs_;
     int ML_ = 0, MR_ = 0;
     std::vector<Unit> units_;
     long lo_ = 0, hi_ = 0;
+    // group g: the units units_[gidx_[glo_[g]]], ..., units_[gidx_[glo_[g + 1] - 1]]
+    std::vector<long> gidx_, glo_{0};
     bool prepared_ = false;
     // coff_[(cc · nL + li) · nR + rj]: the packed σ offset of a block (−1 outside the layout);
     // cohort_[cc]: the layout blocks of dot pair cc.
@@ -159,8 +173,8 @@ public:
     // The packed layout and its lookup tables, before the first expand.
     void prepare() override;
     // The units: the terms of the list this rank owns (dist), in list order, a unit per run of one
-    // cost key. The list must outlive the expander.
-    void units(const TermList& terms, const Distribution& dist);
+    // cost key (by_key), else per term. The list must outlive the expander.
+    void units(const TermList& terms, const Distribution& dist, bool by_key = true);
     // Every term of the list as a unit of its own.
     void units(const TermList& terms);
     long size() const override { return static_cast<long>(unit_lo_.size()) - 1; }

@@ -42,6 +42,10 @@ int main(int argc, char** argv) {
     omp_set_num_threads(1); // deterministic reductions
     unsetenv("COMPOP_GPU"); // CPU matvec — deterministic
     unsetenv("COMPOP_OOC");
+    // Every term expanded on its own: grouping the terms of a cost key shares the operators the
+    // restricted problem holds once and the UHF problem per spin, so their sums would run in
+    // different orders.
+    setenv("COMPOP_MATVEC_GROUP", "0", 1);
     const int M = 20, sweeps = 3;
 
     const double e_r = run_dmrg(fd, fd.nelec, fd.ms2, M, sweeps).energy;

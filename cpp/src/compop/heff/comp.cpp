@@ -65,12 +65,12 @@ void CompMatvec::build(const RunContext& run, CompH&& src) {
     MR = h.MR;
     if (rules.spin_adapted()) {
         auto ex = std::make_unique<SU2ChainExpander>(rules, h);
-        ex->units(h.terms, dist);
+        ex->units(h.terms, dist, run.cfg.matvec_group != 0);
         ex_ = std::move(ex);
     }
     else {
         auto ex = std::make_unique<U1ChainExpander>(rules, h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
-        ex->units(h.terms, dist);
+        ex->units(h.terms, dist, run.cfg.matvec_group != 0);
         ex_ = std::move(ex);
     }
     nterm = static_cast<int>(ex_->total());
@@ -112,7 +112,7 @@ DotBlockVec CompMatvec::apply_bs(const DotBlockVec& psi) const {
 
     // This rank's units only (see build): under MPI the result is a partial σ that the caller
     // completes; with a 1-rank communicator every unit.
-    for (long t = 0; t < ex.size(); ++t) {
+    for (long t = 0; t < ex.n_units(); ++t) {
         const U1ChainExpander::Unit& tm = ex.unit(t);
         const int cc = rules.dot_pair(tm.c1, tm.c2), ccp = rules.dot_pair(tm.c1p, tm.c2p);
         const bool negIn = tm.odd && !tm.hc; // input sys-coupling parity (else on the output side)

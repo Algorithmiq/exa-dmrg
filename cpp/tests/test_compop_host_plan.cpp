@@ -18,7 +18,9 @@
 // HostExecutor, which forms the shells on the host — matches the map-based apply_bs over the
 // materialized factors on a fixed random ψ to 1e-12 relative to max|σ|. The same holds for the
 // host plan over the materialized factors and for the plan replay, and the preconditioner
-// diagonal of the shells matches the materialized one. Host only, one rank.
+// diagonal of the shells matches the materialized one. The same over the integrals as a degenerate
+// UHF problem (alpha = beta = the restricted block), whose operators are separate objects per spin.
+// Host only, one rank.
 //
 // Usage: test_compop_host_plan <fcidump> <max block dim, 0: no cap>
 
@@ -54,7 +56,7 @@ std::vector<int> complement(int K, int lo, int hi) {
 
 // The Mmax states whose particle number lies closest to the block's share of the electrons (n_fill),
 // the smaller |2Sz| first, so the target sector stays reachable.
-RenormBlock cap_block(RenormBlock blk, int Mmax, double n_fill) {
+RenormBlock cap_block(const SymmetryRules& rules, RenormBlock blk, int Mmax, double n_fill) {
     if (Mmax <= 0 || blk.dim() <= Mmax)
         return blk;
     std::vector<int> order(static_cast<std::size_t>(blk.dim()));
@@ -70,7 +72,7 @@ RenormBlock cap_block(RenormBlock blk, int Mmax, double n_fill) {
     DenseMatrix C(blk.dim(), static_cast<int>(keep.size()), 0.0);
     for (int c = 0; c < static_cast<int>(keep.size()); ++c)
         C(keep[c], c) = 1.0;
-    return truncate_block(u1, blk, C);
+    return truncate_block(rules, blk, C);
 }
 
 double max_abs(const DotBlockVec& v) {
@@ -100,47 +102,42 @@ double max_diff(const DotBlockVec& a, const DotBlockVec& b) {
     return d;
 }
 
-} // namespace
-
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <fcidump> <max block dim, 0: no cap>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const int cap = std::atoi(argv[2]);
+// Every bond of the chain of fd under the symmetry mode: the worst relative deviation, the doubles
+// formed on the host and the bonds without a target-sector wavefunction.
+void check_chain(const FCIDUMP& fd, SymMode mode, int cap, double& worst, long& formed, int& empty) {
+    const SymmetryRules& rules = symmetry_rules(mode);
+    const RunContext& run = test_run(mode);
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
-    const RenormBlock vac = init_vacuum_block(u1, complement(K, -1, -1));
+    const RenormBlock vac = init_vacuum_block(rules, complement(K, -1, -1));
     const double fill = static_cast<double>(fd.nelec) / K; // electrons per orbital
-    double worst = 0.0;
-    long formed = 0;
-    int empty = 0; // bonds without a target-sector wavefunction
     for (int b = 0; b <= K - 2; ++b) {
         RenormBlock L = vac;
         if (b > 0) {
-            L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
+            L = init_renorm_block(rules, 0, ints, complement(K, 0, 0));
             for (int p = 1; p <= b - 1; ++p)
-                L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), cap, fill * (p + 1));
+                L = cap_block(rules, grow_renorm(run, L, p, ints, complement(K, 0, p), none), cap, fill * (p + 1));
         }
         RenormBlock R = vac;
         if (b < K - 2) {
-            R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
+            R = init_renorm_block(rules, K - 1, ints, complement(K, K - 1, K - 1));
             for (int q = K - 2; q >= b + 2; --q)
-                R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none),
+                R = cap_block(rules,
+                              grow_renorm_left(run, R, q, ints, complement(K, q, K - 1), none),
                               cap,
                               fill * (K - q));
         }
         for (const bool sys_normal : {true, false}) {
-            CompMatvec oracle; // materialized factors
-            oracle.build(
-                test_run(),
-                build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false, nullptr, false));
+            CompMatvec oracle; // materialized factors, the pair coupling per pair
+            oracle.build(run,
+                         build_comp(run, L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, false, nullptr, false, 0));
             CompMatvec shells; // the production host build
-            shells.build(
-                test_run(),
-                build_comp(test_run(), L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, false));
+            shells.build(run,
+                         build_comp(run, L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, false));
+            CompMatvec leg; // the one-leg regroup of the pair coupling wherever it applies
+            leg.build(run,
+                      build_comp(run, L, b, R, b + 1, ints, fd.nelec, fd.ms2, sys_normal, true, nullptr, false, 1));
             DotBlockVec psi = oracle.diagonal(); // the canonical structure, filled below
             unsigned long s = 0x9e3779b97f4a7c15UL + static_cast<unsigned long>(b) * 977 + (sys_normal ? 1 : 0);
             for (BlockVec& bv : psi.blk)
@@ -163,10 +160,14 @@ int main(int argc, char** argv) {
             const double d_replay = max_diff(shells.apply_bs_via_plan(plan, psi), ref) / scale;
             const double d_diag =
                 max_diff(shells.diagonal(), oracle.diagonal()) / std::max(max_abs(oracle.diagonal()), 1e-300);
-            const double d = std::max({d_shell, d_mat, d_replay, d_diag});
+            const double d_leg =
+                std::max(max_diff(leg.apply(psi), ref) / scale,
+                         max_diff(leg.diagonal(), oracle.diagonal()) / std::max(max_abs(oracle.diagonal()), 1e-300));
+            const double d = std::max({d_shell, d_mat, d_replay, d_diag, d_leg});
             worst = std::max(worst, d);
-            std::printf("bond %d %s ML %d MR %d: max|σ| %.3e, %zu forming entries · rel |σ_shell − σ_ref| %.3e · "
-                        "materialized %.3e · replay %.3e · diag %.3e\n",
+            std::printf("%s bond %d %s ML %d MR %d: max|σ| %.3e, %zu forming entries · rel |σ_shell − σ_ref| %.3e · "
+                        "materialized %.3e · replay %.3e · diag %.3e · one-leg %.3e\n",
+                        fd.uhf ? "uhf" : "u1",
                         b,
                         sys_normal ? "NC" : "CN",
                         oracle.ML,
@@ -176,9 +177,32 @@ int main(int argc, char** argv) {
                         d_shell,
                         d_mat,
                         d_replay,
-                        d_diag);
+                        d_diag,
+                        d_leg);
         }
     }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 3) {
+        std::printf("usage: %s <fcidump> <max block dim, 0: no cap>\n", argv[0]);
+        return 2;
+    }
+    const FCIDUMP fd = read_fcidump(argv[1]);
+    const int cap = std::atoi(argv[2]);
+    double worst = 0.0;
+    long formed = 0;
+    int empty = 0; // bonds without a target-sector wavefunction
+    check_chain(fd, SymMode::U1, cap, worst, formed, empty);
+    // degenerate UHF: alpha = beta = the restricted block, the alpha-beta block the same block
+    FCIDUMP fu = fd;
+    fu.uhf = true;
+    fu.h1b = fd.h1e;
+    fu.h2bb = fd.h2e;
+    fu.h2ab = fd.h2e;
+    check_chain(fu, SymMode::UHF_U1, cap, worst, formed, empty);
     std::printf("worst relative deviation %.3e, %ld doubles formed on the host, %d empty bonds\n",
                 worst,
                 formed,

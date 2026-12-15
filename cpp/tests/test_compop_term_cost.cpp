@@ -79,10 +79,11 @@ RenormBlock cap_block(RenormBlock blk, int Mmax, bool sorted) {
     return truncate_block(u1, blk, C);
 }
 
-// The plan's GEMM flops per cost key of a term list.
+// The plan's GEMM flops per cost key of a term list, every term expanded as a group of its own (the
+// unit of the term cost).
 std::map<int, double> expanded(const CompH& h, const TermList& terms) {
     U1ChainExpander ex(u1, h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
-    ex.units(terms, test_run().dist);
+    ex.units(terms, test_run().dist, /*by_key=*/false);
     ex.prepare();
     std::map<int, double> f;
     for (long u = 0; u < ex.size(); ++u) {

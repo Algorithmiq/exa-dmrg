@@ -30,6 +30,7 @@
 namespace compop {
 
 class SU2ChainExpander;
+class U1ChainExpander;
 
 struct CompH;
 struct SymmetryRules;
@@ -37,8 +38,9 @@ struct SymmetryRules;
 class U1TermCost {
 public:
     U1TermCost(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs);
+    ~U1TermCost();
     // The flops of term t over all of its dot-state transitions: the sum of 2·m·n·k of the GEMMs
-    // the plan runs for it.
+    // the plan runs for it as a group of its own.
     double flops(const HTerm& t) const;
     // The flops of t whose O^L (s_left) or O^R is a comp-S factor, added to rows[the row sector of
     // the S block each GEMM serves]; rows has one entry per sector of that side. moved adds that
@@ -47,15 +49,7 @@ public:
     void s_rows(const HTerm& t, bool s_left, std::vector<double>& rows, double moved = 0.0, double each = 0.0) const;
 
 private:
-    template <class Visit>
-    void walk(const HTerm& t, Visit&& visit) const;
-
-    std::vector<SecRange> Ls_, Rs_;
-    int nL_ = 0, nR_ = 0;
-    // cohort_[cc]: the (L sector, R sector) of every Ψ block of dot pair cc, in layout order;
-    // sigma_[(cc · nL + l) · nR + r]: σ has the block (l, r) of dot pair cc.
-    std::vector<std::vector<std::array<int, 2>>> cohort_;
-    std::vector<char> sigma_;
+    std::unique_ptr<U1ChainExpander> ex_;
 };
 
 // The same for SU(2) terms: the chains the SU(2) expander runs for the term as a unit of its own.

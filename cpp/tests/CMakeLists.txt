@@ -1347,6 +1347,33 @@ set_tests_properties(
     ENVIRONMENT
       "COMPOP_S_SPLIT=2;COMPOP_S_SPLIT_PARTS=4;${COMPOP_MPI_ENV}"
 )
+# The one-leg regroup of the pair coupling forced on every bond where it applies
+# (COMPOP_MATVEC_ONE_LEG=1), above one rank on the host and on the device: each rank applies the
+# pair sums of its own pairs. Lossless H4: the energy is the reference.
+add_test(
+  NAME compop_sweep_one_leg_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+)
+set_tests_properties(
+  compop_sweep_one_leg_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "COMPOP_MATVEC_ONE_LEG=1;${COMPOP_MPI_ENV}"
+)
+add_test(
+  NAME compop_sweep_gpu_one_leg_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+)
+set_tests_properties(
+  compop_sweep_gpu_one_leg_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "COMPOP_GPU=1;COMPOP_MATVEC_ONE_LEG=1;${COMPOP_MPI_ENV}"
+)
 add_test(
   NAME compop_sweep_gpu_ssplit_mpi2
   COMMAND
@@ -1711,6 +1738,8 @@ set_tests_properties(
   compop_sweep_ssplit_mpi2
   compop_sweep_gpu_ssplit_mpi2
   compop_sweep_gpu_ssplit_np4
+  compop_sweep_one_leg_mpi2
+  compop_sweep_gpu_one_leg_mpi2
   PROPERTIES
     SKIP_REGULAR_EXPRESSION
       "SKIP:"

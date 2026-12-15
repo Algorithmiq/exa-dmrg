@@ -181,7 +181,7 @@ std::vector<RecipeKey> reduce_core(const SymmetryRules& rules,
                 did.push_back(g.did);
                 const SContrib& c0 = *g.cs.front();
                 f.src_id = c0.src->id.get();
-                if (su2 && !g.borrow) {
+                if (!g.borrow) {
                     bool id = true;
                     double sw = 0.0;
                     for (const SContrib* cp : g.cs) {
