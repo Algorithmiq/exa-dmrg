@@ -97,6 +97,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # Dependabot moves the cibuildwheel action without the digests of openblas-archive.sh
+      - name: Check the manylinux image of OpenBLAS
+        run: python3 tools/cibw/check_manylinux_pin.py
+
       # main saves the archive under the hash of the scripts, which pin the version of OpenBLAS and
       # its CPU list, and the other runs restore it. A release (its ref is a tag) builds it: no
       # entry written by another run reaches a release
