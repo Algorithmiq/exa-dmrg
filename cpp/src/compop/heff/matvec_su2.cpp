@@ -145,8 +145,11 @@ void reduce_side(CompH& h,
         if (owner_partial)
             for (std::size_t c = s0; c < recipe.size(); ++c) {
                 const int ow = source_owner(recipe[c].src, X, dist);
-                if ((ow >= 0 ? ow : dist.replicated_owner()) != dist.rank())
+                if ((ow >= 0 ? ow : dist.replicated_owner()) != dist.rank()) {
+                    recipe[c].zeroed = true;
+                    recipe[c].w_owned = recipe[c].w;
                     recipe[c].w = 0.0;
+                }
             }
     }
     const std::size_t h0 = recipe.size();
@@ -157,8 +160,11 @@ void reduce_side(CompH& h,
     if (owner_partial)
         for (std::size_t c = h0; c < recipe.size(); ++c) {
             const int ow = source_owner(recipe[c].src, X, dist);
-            if (ow >= 0 && ow != dist.rank())
+            if (ow >= 0 && ow != dist.rank()) {
+                recipe[c].zeroed = true;
+                recipe[c].w_owned = recipe[c].w;
                 recipe[c].w = 0.0;
+            }
         }
     if (!normal)
         comp_PQ_recipe_su2(X,
@@ -224,11 +230,11 @@ void agree_terms(const CompH& h, const Distribution& dist, std::size_t s_lo, std
 
 HTerm su2_cross_term(const Fac& s, const Fac& e, double sign, bool env_odd, int owner) {
     HTerm t;
-    t.L = s.ptr();
+    t.L = s.ident ? nullptr : s.ptr();
     t.D1 = &s.dot;
     t.D2 = &e.dot;
-    t.R = e.ptr();
-    t.coeff = sign * s.coeff * e.coeff;
+    t.R = e.ident ? nullptr : e.ptr();
+    t.coeff = sign * (s.ident ? s.ident_w : s.coeff) * (e.ident ? e.ident_w : e.coeff);
     t.sym.kL = static_cast<signed char>(s.two_k_src);
     t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
     t.sym.kSys = static_cast<signed char>(s.two_k_out);
@@ -365,9 +371,9 @@ CompH build_comp_su2(const Distribution& dist,
     if (const DotOp* HS = side_op(h.sys, recipe_code(Fam::H), {0, 0, 0, 0}, false))
         for (const Fac& s : HS->facs) {
             HTerm t;
-            t.L = s.ptr();
+            t.L = s.ident ? nullptr : s.ptr();
             t.D1 = &s.dot;
-            t.coeff = s.coeff;
+            t.coeff = s.ident ? s.ident_w : s.coeff;
             t.sym.kL = static_cast<signed char>(s.two_k_src);
             t.sym.kC1 = static_cast<signed char>(s.two_k_dot);
             t.sym.swapL = s.hc_pair;
@@ -380,8 +386,8 @@ CompH build_comp_su2(const Distribution& dist,
         for (const Fac& e : HE->facs) {
             HTerm t;
             t.D2 = &e.dot;
-            t.R = e.ptr();
-            t.coeff = e.coeff;
+            t.R = e.ident ? nullptr : e.ptr();
+            t.coeff = e.ident ? e.ident_w : e.coeff;
             t.sym.kC2 = static_cast<signed char>(e.two_k_dot);
             t.sym.kR = static_cast<signed char>(e.two_k_src);
             t.sym.swapR = e.hc_pair;

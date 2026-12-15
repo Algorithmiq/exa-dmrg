@@ -62,6 +62,10 @@ struct Fac {
     bool oddL = false;
     // The identity of its first source, on every rank whether or not the rank holds its values.
     OpId src_id;
+    // SU(2): the factor is ident_w times the block's identity (every contribution the identity of
+    // the block, none transposed or with a parity), so a term may read the identity instead of it.
+    bool ident = false;
+    double ident_w = 0.0;
     const BlockSparseOp& ref() const { return src ? *src : block; } // borrow-transparent read
     const BlockSparseOp* ptr() const { return src ? src : &block; }
 };

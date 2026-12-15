@@ -281,6 +281,10 @@ struct SContrib {
     // The contribution is a stored operator on its own (X's P/Q on the identity dot): the factor-list
     // reducer borrows it instead of forming it. The device grow treats it as any contribution.
     bool borrow = false;
+    // Set when an owner split zeroed w on this rank (the factor is completed over the ranks after
+    // the reduction): its weight before.
+    bool zeroed = false;
+    double w_owned = 0.0;
 };
 
 // --- SU(2) growth recipes (recipes_su2.cpp): the same SContrib, ranks set, spatial coupling order ---

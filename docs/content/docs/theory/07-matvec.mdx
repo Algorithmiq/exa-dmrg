@@ -170,7 +170,8 @@ produces the `MatvecPlan`
 ([`cpp/include/compop/matvec/plan.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/matvec/plan.hpp)),
 whose three stages are the lists `G1` (stage-1 products into the buffer of $U$), `G2`
 (stage-2 products into $V$) and `Red` (the reduction into $\sigma$, with `from_u` marking
-terms with an identity $O^L$). Before the merge, `prune_chains` drops the unread stage-1
+terms with an identity $O^L$); between the two products a spin-adapted plan adds the pre-sums
+`pre` (@sec-mv-su2). Before the merge, `prune_chains` drops the unread stage-1
 products of a term and `order_chains` chooses the order of each chain
 ([`cpp/src/compop/matvec/chains.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/chains.cpp)).
 A chain in the order @eq-twostage-left carries `G1::op_left` on its stage-1 and `G2::op_right`
@@ -472,17 +473,40 @@ which the plan is built, the operators of both halves extended by their sites, t
 and the forming instructions, are freed as soon as the executor exists on the GPU, before
 the Davidson iterations begin.
 
-## Spin-adapted runs
+## Spin-adapted runs [#sec-mv-su2]
 
 With SU(2) symmetry the terms of the effective Hamiltonian are products of tensor
 operators, and @eq-dottrans to @eq-term acquire the coupling factors of
 [chapter 16](/theory/16-spin-adaptation#sec-su2-weights). A factor depends on the sectors of
 the input and of the output block, so a term is not split into dot transitions with one
 weight each. Its expansion gives one chain per block of $\Psi$, pair of operator blocks and
-output block, and the coupling factor is part of the weight of the chain's reduction. This
-expansion is the only part of the product that differs between the two symmetries. The
-term list, the plan compiler with the choice of the order, the forming of the complementary
-operators, the executors and the Davidson solver are shared.
+output block, and the coupling factor is part of the weight of the chain's reduction.
+
+Many of these chains apply the same operator block and end in the same output block with
+different weights: the inputs differ in the states of the sites and in how their spins
+couple. The expansion therefore takes the terms of one coupling (the factor products of one
+operator pair and their transposes) together, computes each product $\Psi\,(O^R)^{\mathsf T}$
+of them once, and, per block of $O^L$ and output sector of the right block, chooses between
+two forms of stage 2. Either $O^L$ acts on every input and the reduction weights the results,
+or the weighted inputs of each output block are added first,
+
+<Equation id="eq-presum">
+
+$$
+\bar U \;=\; \sum_j w_j\, U_j ,
+\qquad
+\sigma \;\mathrel{+}=\; O^L\, \bar U ,
+$$
+
+</Equation>
+
+so that $O^L$ acts once per output block. The expansion takes the form with fewer products.
+A factor that is a multiple of the identity of its block, such as the part of a
+complementary operator that acts on the site alone, enters its term as the identity, so no
+product with an identity matrix is computed. This expansion, with the pre-sums @eq-presum,
+is the only part of the product that differs between the two symmetries. The term list, the
+plan compiler with the choice of the order, the forming of the complementary operators, the
+executors and the Davidson solver are shared.
 
 <Callout title="In the code">
 
@@ -491,8 +515,11 @@ operators, the executors and the Davidson solver are shared.
 builds the `CompH` of a spin-adapted bond, and `CompMatvec` expands it with
 `SU2ChainExpander`
 ([`cpp/src/compop/matvec/expand_su2.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/matvec/expand_su2.cpp)),
-which takes the weight of a chain from `chain_weight_su2`. `apply_su2` evaluates the terms
-directly and is the reference of the tests.
+which takes the weight of a chain from `chain_weight_su2`; a unit is a run of terms with one
+`HTerm::cost_key`. The pre-sums @eq-presum are the plan's list `pre`, which stage-2 products
+read with `G2::b_v`, and `SU2TermCost` counts the products of a term from the same expansion.
+A factor that is a multiple of the identity carries `Fac::ident`. `apply_su2` evaluates the
+terms directly and is the reference of the tests.
 
 </Callout>
 

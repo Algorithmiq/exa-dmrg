@@ -181,6 +181,18 @@ std::vector<RecipeKey> reduce_core(const SymmetryRules& rules,
                 did.push_back(g.did);
                 const SContrib& c0 = *g.cs.front();
                 f.src_id = c0.src->id.get();
+                if (su2 && !g.borrow) {
+                    bool id = true;
+                    double sw = 0.0;
+                    for (const SContrib* cp : g.cs) {
+                        const OpId oid = cp->src->id.get();
+                        id = id && oid.named() && oid.fam == Fam::IX && !cp->tr && !cp->parBra && !cp->parKet
+                             && !cp->hc_pair;
+                        sw += cp->zeroed ? cp->w_owned : cp->w; // the factor is completed over the ranks
+                    }
+                    f.ident = id;
+                    f.ident_w = id ? sw : 0.0;
+                }
                 // the factor is a stored operator: borrow it (in SU(2) mode also a single trivial
                 // contribution)
                 if (g.borrow

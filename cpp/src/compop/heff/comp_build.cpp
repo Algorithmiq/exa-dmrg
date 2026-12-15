@@ -212,6 +212,7 @@ void keep_rows(std::vector<Fac>& facs, const std::vector<std::pair<int, int>>& r
         }
         if (b.blk.empty())
             continue;
+        f.ident = false; // some rows of the identity are no identity
         f.block = std::move(b);
         f.src = nullptr;
         kept.push_back(std::move(f));
