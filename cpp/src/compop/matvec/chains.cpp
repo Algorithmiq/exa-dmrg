@@ -16,6 +16,7 @@
 // them.
 #include <algorithm>
 #include <cstddef>
+#include <numeric>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -140,7 +141,43 @@ void order_chains(UnitChains& tp) {
     // Old U slot → new offset.
     std::unordered_map<long, long> moved;
     long uloc = 0;
-    for (std::size_t i = 0; i < n1; ++i) {
+    // The U slots in the order of their writers' shapes and operands, then of the first writer's Ψ offset:
+    // the slots one operator fills from Ψ rows that follow one another lie one after another, so the executor
+    // runs them as one taller block. A slot's writers keep their order (the first one overwrites).
+    std::vector<std::size_t> ord;
+    ord.reserve(n1);
+    {
+        std::unordered_map<long, std::size_t> slot_of; // old U offset → slot
+        std::vector<std::vector<std::size_t>> writers;
+        for (std::size_t i = 0; i < n1; ++i)
+            if (!swap[i]) {
+                const auto [it, fresh] = slot_of.try_emplace(tp.g1[i].u_off, writers.size());
+                if (fresh)
+                    writers.emplace_back();
+                writers[it->second].push_back(i);
+            }
+        // per slot its writers' shape, operand and Ψ stride
+        std::vector<std::vector<long>> sig(writers.size());
+        for (std::size_t s = 0; s < writers.size(); ++s)
+            for (const std::size_t i : writers[s]) {
+                const G1& e = tp.g1[i];
+                sig[s].insert(sig[s].end(),
+                              {e.b_op, e.transB ? 1L : 0L, e.b_ld, e.b_row, e.cols, e.k, e.a_ld, e.sgn < 0 ? 1L : 0L});
+            }
+        std::vector<std::size_t> slots(writers.size());
+        std::iota(slots.begin(), slots.end(), std::size_t{0});
+        std::sort(slots.begin(), slots.end(), [&](std::size_t x, std::size_t y) {
+            if (sig[x] != sig[y])
+                return sig[x] < sig[y];
+            return tp.g1[writers[x].front()].a_off < tp.g1[writers[y].front()].a_off;
+        });
+        for (const std::size_t s : slots)
+            ord.insert(ord.end(), writers[s].begin(), writers[s].end());
+        for (std::size_t i = 0; i < n1; ++i)
+            if (swap[i])
+                ord.push_back(i);
+    }
+    for (const std::size_t i : ord) {
         const G1& p = tp.g1[i];
         if (!swap[i]) {
             const auto [it, fresh] = moved.try_emplace(p.u_off, uloc);

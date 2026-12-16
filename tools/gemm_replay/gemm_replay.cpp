@@ -2255,6 +2255,28 @@ int run(int argc, char** argv) {
         timed("stacked both", p_st12, rp::Issue::Batched, n12);
         timed("stacked both, grouped GEMM", p_st12, rp::Issue::Grouped, n12);
         timed("stacked both, as one CUDA graph per pass", p_st12, rp::Issue::Graph, n12);
+        {
+            // the stacked GEMMs as blocks of the tile kernel, the stages timed apart (compare "fused: one tile
+            // kernel per stage")
+            rp::Options q = o;
+            q.issue = rp::Issue::Fused;
+            q.sync_steps = true;
+            q.tile_min_blocks = 4;
+            const auto stages = [](const rp::Timing& t) {
+                double s1 = 0, s2 = 0;
+                for (std::size_t i = 0; i < t.step_s.size(); ++i)
+                    (i % 2 ? s2 : s1) += t.step_s[i];
+                char c[64];
+                std::snprintf(c, sizeof c, "stage 1 %.1f ms, stage 2 %.1f ms", s1 * 1e3, s2 * 1e3);
+                return std::string(c);
+            };
+            const rp::Timing t1 = dev.run(p_st1, q);
+            rows.push_back(
+                {"stacked stage 1, tile kernel", t1.gemm_s, flops(p_st1), std::string(n1) + "; " + stages(t1)});
+            const rp::Timing t12 = dev.run(p_st12, q);
+            rows.push_back(
+                {"stacked both, tile kernel", t12.gemm_s, flops(p_st12), std::string(n12) + "; " + stages(t12)});
+        }
         double pm = 0;
         for (const auto& [k, v] : bd.chans)
             pm += v;

@@ -234,15 +234,35 @@ struct Device::Impl {
                     }
                     segs[it->second].push_back({ha[i], hbp[i], r.alpha, r.lda, r.ldb, r.ta, r.tb, r.k});
                 }
-            std::vector<double*> seg_c(segs.size());
-            for (const auto& [c, g] : seg_of)
-                seg_c[g] = c;
+            // the blocks in address order, runs that continue one another merged (as the executor)
+            std::vector<double*> bc;
+            std::vector<std::array<int, 3>> mnl;
+            std::vector<int> beta, lo(1, 0), alo;
+            std::vector<tile::Prod> flat;
+            for (const auto& [c, g] : seg_of) {
+                const Run& r0 = *seg_run[g];
+                bc.push_back(c);
+                mnl.push_back({r0.m, r0.n, r0.ldc});
+                beta.push_back(r0.overwrite ? 0 : 1);
+                flat.insert(flat.end(), segs[g].begin(), segs[g].end());
+                lo.push_back(static_cast<int>(flat.size()));
+            }
+            alo.assign(bc.size() + 1, 0);
+            std::vector<char> keep;
+            tile::merge_runs(bc, mnl, beta, flat, lo, alo, keep);
             std::vector<tile::Tile> tiles;
             std::vector<tile::Prod> prods;
-            for (std::size_t g = 0; g < segs.size(); ++g) {
-                const Run& r0 = *seg_run[g];
-                tile::add_block(tiles, prods, seg_c[g], r0.m, r0.n, r0.ldc, r0.overwrite ? 0 : 1, segs[g], {});
-            }
+            for (std::size_t g = 0; g < bc.size(); ++g)
+                if (keep[g])
+                    tile::add_block(tiles,
+                                    prods,
+                                    bc[g],
+                                    mnl[g][0],
+                                    mnl[g][1],
+                                    mnl[g][2],
+                                    beta[g],
+                                    std::vector<tile::Prod>(flat.begin() + lo[g], flat.begin() + lo[g + 1]),
+                                    {});
             tile::order_tiles(tiles);
             FusedStep& f = fused[si];
             f.n = static_cast<int>(tiles.size());

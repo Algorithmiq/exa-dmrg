@@ -18,9 +18,12 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
+#include <vector>
 
 #include "compop/core/blockvec.hpp"
 #include "compop/core/coupled.hpp"
@@ -146,15 +149,40 @@ void PsiLayout::unpack_cols(const double* wide, int a, double* cols) const {
     }
 }
 
+namespace {
+
+// The packed offsets of L's blocks (kept in their canonical order): the blocks of one R block sector
+// (sector_of) one under the other, ordered by their R entry, dot pair and L entry, so that an operator
+// on the R block meets the Ψ blocks of its sector as one tall matrix. Returns the packed length.
+template <class SectorOf>
+long long place_by_column(PsiLayout& L, SectorOf sector_of) {
+    std::vector<std::size_t> order(L.blk.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        const PsiLayout::Blk& a = L.blk[x];
+        const PsiLayout::Blk& b = L.blk[y];
+        return std::make_tuple(sector_of(a), a.rj, a.cc, a.li) < std::make_tuple(sector_of(b), b.rj, b.cc, b.li);
+    });
+    long long off = 0;
+    for (const std::size_t i : order) {
+        PsiLayout::Blk& b = L.blk[i];
+        b.off = static_cast<int>(off);
+        off += static_cast<long long>(b.rows) * b.cols;
+    }
+    return off;
+}
+
+} // namespace
+
 PsiLayout psi_layout_u1(const SZ& target, const std::vector<SecRange>& Ls, const std::vector<SecRange>& Rs) {
     PsiLayout L;
-    long long off = 0;
     for_each_canonical_block(symmetry_rules(SymMode::U1), target, Ls, Rs, [&](int cc, int li, int rj) {
         const SecRange& l = Ls[static_cast<std::size_t>(li)];
         const SecRange& r = Rs[static_cast<std::size_t>(rj)];
-        L.blk.push_back({cc, li, rj, l.start, r.start, l.len, r.len, static_cast<int>(off)});
-        off += static_cast<long long>(l.len) * r.len;
+        L.blk.push_back({cc, li, rj, l.start, r.start, l.len, r.len, 0});
     });
+    // packed by R sector: an operator on the R block reads the Ψ blocks of one sector as one tall matrix
+    const long long off = place_by_column(L, [](const PsiLayout::Blk& b) { return b.rj; });
     // A wrap would corrupt every block offset silently, so it aborts instead: the bond's
     // variational space needs 64-bit offsets throughout the plan and the packing kernels.
     if (off > static_cast<long long>(std::numeric_limits<int>::max()))
@@ -178,14 +206,15 @@ PsiLayout psi_layout_su2(const CompH& h) {
                     {a, b});
         }
     PsiLayout L;
-    long long off = 0;
     for (int cc = 0; cc < 16; ++cc)
         for (const auto& [a, b] : per_cc[static_cast<std::size_t>(cc)]) {
             const CoupledEntry& ea = h.cbL.e[static_cast<std::size_t>(a)];
             const CoupledEntry& eb = h.cbR.e[static_cast<std::size_t>(b)];
-            L.blk.push_back({cc, a, b, ea.start, eb.start, ea.len, eb.len, static_cast<int>(off)});
-            off += static_cast<long long>(ea.len) * eb.len;
+            L.blk.push_back({cc, a, b, ea.start, eb.start, ea.len, eb.len, 0});
         }
+    // packed by the block sector of the R entry (an operator on the R block acts on the sector)
+    const long long off =
+        place_by_column(L, [&h](const PsiLayout::Blk& b) { return h.cbR.e[static_cast<std::size_t>(b.rj)].bsec; });
     if (off > static_cast<long long>(std::numeric_limits<int>::max()))
         throw std::runtime_error("su2 plan: the packed wavefunction exceeds the 32-bit offsets of the plan");
     L.total = static_cast<int>(off);

@@ -56,8 +56,9 @@ struct UnitChains {
 void prune_chains(UnitChains& tp);
 // Per chain (a U slot with one stage-1 writer, read by stage-2 entries only), the contraction order
 // with fewer FLOPs: U = Ψ · op(O^R) then V = op(O^L) · U, or U'_c = op(O^L_c) · Ψ per reader c then
-// V_c = U'_c · op(O^R) (G1::op_left, G2::op_right). The U slots are laid out afresh in stage-1 order.
-// A function of the entries' shapes alone.
+// V_c = U'_c · op(O^R) (G1::op_left, G2::op_right). The U slots are laid out afresh, grouped by their
+// writers' operands and shapes and in the order of their Ψ rows, the stage-1 entries in that order.
+// A function of the entries alone.
 void order_chains(UnitChains& tp);
 
 // How the compile merges the units.

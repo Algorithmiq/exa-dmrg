@@ -405,6 +405,16 @@ adds the products of its block into registers on the FP64 tensor cores, the next
 operands copied into shared memory while the current ones multiply, and writes the tile once. A
 stage is then one kernel per chunk, $V$ receives only the pre-sums, and no reduction runs.
 
+The stage-1 blocks are made tall where the data allow it. The packed $\Psi$ holds the blocks of one
+block sector of the R side one under the other, so an operator block on the R side meets the
+$\Psi$ blocks of its sector as one matrix of the same width; the plan lays out the $U$ slots of one
+operator in the order of their $\Psi$ rows, and the executor joins the blocks that continue one
+another (the next block's rows of $U$ and of $\Psi$ right below, the same operator) into one taller
+block. Every element still adds the same products in the same order, now in fewer and fuller
+tiles. On Hopper GPUs the tile kernel runs the FP64 tensor-core instruction with 16 × 8 × 8
+fragments, a quarter of the instructions of the 8 × 8 × 4 one per flop; it finishes a tile
+through shared memory, so that each warp stores whole rows.
+
 <Callout title="In the code">
 
 `tile_kernel` and its tile programs (`tile::Tile`, `tile::Prod`, `tile::for_each_tile`)
@@ -412,7 +422,8 @@ stage is then one kernel per chunk, $V$ receives only the pre-sums, and no reduc
 run the fused stages; `GpuExecutor` builds the programs of every chunk when it binds the plan
 and uses them for the applies of one column whose plan has no reduction windows (the tuning key
 `matvec_fused`). The applies of several columns and the matrix–vector product by cells run the
-batched GEMMs, $V$ and the reduction.
+batched GEMMs, $V$ and the reduction. The packing by R sector is `psi_layout_su2` and
+`psi_layout_u1`, the slot order `order_chains`, the joining `tile::merge_runs`.
 
 </Callout>
 

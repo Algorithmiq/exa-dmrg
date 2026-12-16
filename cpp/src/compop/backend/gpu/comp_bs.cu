@@ -1568,13 +1568,18 @@ void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule
     im.d_U = static_cast<double*>(pool_get_shrink(2, static_cast<std::size_t>(im.total_U) * kc * sizeof(double)));
     im.d_V = static_cast<double*>(pool_get_shrink(3, static_cast<std::size_t>(im.total_V) * kc * sizeof(double)));
     im.d_sig = pool_doubles(4, static_cast<std::size_t>(im.total_sig) * kc);
-    if (im.kcap > 1) { // the packed blocks, for the gather into and the scatter out of the wide layout
+    if (im.kcap > 1) { // the packed blocks in offset order, for the gather into and the scatter out of the wide layout
         im.n_blk = static_cast<int>(plan.psi.blk.size());
+        std::vector<std::pair<int, int>> oc; // (offset, columns)
+        oc.reserve(plan.psi.blk.size());
+        for (const PsiLayout::Blk& b : plan.psi.blk)
+            oc.push_back({b.off, b.cols});
+        std::sort(oc.begin(), oc.end());
         im.h_blk_off.resize(static_cast<std::size_t>(im.n_blk) + 1);
         im.h_blk_cols.resize(static_cast<std::size_t>(im.n_blk));
         for (int b = 0; b < im.n_blk; ++b) {
-            im.h_blk_off[static_cast<std::size_t>(b)] = plan.psi.blk[static_cast<std::size_t>(b)].off;
-            im.h_blk_cols[static_cast<std::size_t>(b)] = plan.psi.blk[static_cast<std::size_t>(b)].cols;
+            im.h_blk_off[static_cast<std::size_t>(b)] = oc[static_cast<std::size_t>(b)].first;
+            im.h_blk_cols[static_cast<std::size_t>(b)] = oc[static_cast<std::size_t>(b)].second;
         }
         im.h_blk_off[static_cast<std::size_t>(im.n_blk)] = plan.psi.total;
         std::vector<int> both(im.h_blk_off);
@@ -1899,16 +1904,33 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                             const std::vector<double*>& c,
                             const std::vector<std::array<int, 3>>& mnl, // m, n, ldc
                             const std::vector<int>& beta) {
-            const std::size_t t0 = tiles.size();
-            const int base = static_cast<int>(prods.size());
-            prods.insert(prods.end(), by_block.begin(), by_block.end());
+            const std::size_t t0 = tiles.size(), nb = lo.size() - 1;
+            // runs of blocks that continue one another as one block
+            std::vector<std::array<int, 3>> rmnl(mnl);
+            std::vector<char> keep;
+            tile::merge_runs(c, rmnl, beta, by_block, lo, alo, keep);
+            // the products of each block with depth (one of no depth adds nothing), their steps
+            std::vector<int> plo(nb + 1), steps(nb, 0);
+            plo[0] = static_cast<int>(prods.size());
+            for (std::size_t b = 0; b < nb; ++b) {
+                for (int x = lo[b]; x < lo[b + 1] && keep[b]; ++x) {
+                    const tile::Prod& p = by_block[static_cast<std::size_t>(x)];
+                    if (p.k > 0) {
+                        prods.push_back(p);
+                        steps[b] += (p.k + tile::kK - 1) / tile::kK;
+                    }
+                }
+                plo[b + 1] = static_cast<int>(prods.size());
+            }
             const int abase = static_cast<int>(prods.size());
             prods.insert(prods.end(), adds.begin(), adds.end());
-            for (std::size_t b = 0; b + 1 < lo.size(); ++b) {
+            for (std::size_t b = 0; b < nb; ++b) {
+                if (!keep[b])
+                    continue;
                 long work = alo[b + 1] - alo[b];
-                for (int x = lo[b]; x < lo[b + 1]; ++x)
-                    work += by_block[static_cast<std::size_t>(x)].k;
-                const auto [m, n, ldc] = mnl[b];
+                for (int x = plo[b]; x < plo[b + 1]; ++x)
+                    work += prods[static_cast<std::size_t>(x)].k;
+                const auto [m, n, ldc] = rmnl[b];
                 tile::for_each_tile(m, n, [&](int m0, int n0, int mt, int nt, int shape) {
                     tiles.push_back({c[b],
                                      work,
@@ -1918,11 +1940,12 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                                      mt,
                                      nt,
                                      beta[b],
-                                     base + lo[b],
-                                     base + lo[b + 1],
+                                     plo[b],
+                                     plo[b + 1],
                                      abase + alo[b],
                                      abase + alo[b + 1],
-                                     shape});
+                                     shape,
+                                     steps[b]});
                 });
             }
             // the launch order only: every tile sums its products in their order whichever runs first
