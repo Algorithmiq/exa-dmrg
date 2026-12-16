@@ -147,6 +147,8 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.b_cPQ = cprof_get("build/compPQ-form");
     s.b_csm = cprof_get("build/compS-merge");
     s.b_csfg = cprof_get("build/compS-form-gpu");
+    s.b_split = cprof_get("build/compS-split");
+    s.b_su2t = cprof_get("build/su2-terms");
     s.csg_bsb = cprof_get("compSg/bsblock");
     s.csg_rec = cprof_get("compSg/recipe");
     s.csg_form = cprof_get("compSg/form");
@@ -1144,7 +1146,17 @@ void prof_emit_summary(const RunContext &ctx,
             b_csfg - dl(a.csg_bsb, b.csg_bsb) - csg_rec - csg_form - csg_red - csg_unp - dl(a.csg_rdir, b.csg_rdir)
                 - csg_col);
     }
-    kid(2, "(other)", "[CPU]", d_build - b_fpq - b_sys - b_env - b_cS - b_cPQ - b_asm - b_csm - b_csfg);
+    // the S split's costs and placement (the comp-S forming nested in it is the row above), and the
+    // SU(2) terms around it
+    const double b_split = dl(a.b_split, b.b_split), b_su2t = dl(a.b_su2t, b.b_su2t);
+    const double b_scost = b_split > 0.0 ? nz(b_split - b_csfg) : 0.0;
+    const double b_terms = nz(b_su2t - b_split);
+    kid(2, "S split (costs, placement)", "[CPU]", b_scost);
+    kid(2, "SU(2) terms", "[CPU]", b_terms);
+    kid(2,
+        "(other)",
+        "[CPU]",
+        d_build - b_fpq - b_sys - b_env - b_cS - b_cPQ - b_asm - b_csm - b_csfg - b_scost - b_terms);
     // matvec [GPU·CPU·IO] — Davidson; children are the resource split, echoed
     // inline on the header
     const double d_mv = dl(a.mv, b.mv);

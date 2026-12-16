@@ -18,7 +18,6 @@
 #include <array>
 #include <map>
 #include <numeric>
-#include <set>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
@@ -183,10 +182,12 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
         }
     };
     std::unordered_map<SlotKey, long, SlotHash> uslot;
-    // A source of stage 2: its U slot (or ~Ψ offset), rows and columns.
+    // A source of stage 2: its U slot (or ~Ψ offset), rows and columns, and the V offset of op(L) ·
+    // source once a GEMM computes it (-1 before).
     struct Src {
         long uo;
         int rows, cols;
+        long v;
     };
     // An input of a stage-2 target: σ offset, source, weight.
     struct In {
@@ -249,6 +250,9 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
                 for (int ri = r0; ri < r1; ++ri) {
                     const EffBlock& R = BR[static_cast<std::size_t>(rix[static_cast<std::size_t>(ri)])];
                     const int rows = e1.len, kR = e2.len, colsU = h.envSecs[static_cast<std::size_t>(R.bra)].len;
+                    // the U slot and the group of (L, R), found at the first chain with a weight
+                    long uo = 0;
+                    Group* g = nullptr;
                     for (int o1i : entL_[static_cast<std::size_t>(L.bra)]) {
                         const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
                         for (int o2i : entR_[static_cast<std::size_t>(R.bra)]) {
@@ -259,121 +263,190 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
                                              * L.scale * R.scale;
                             if (w == 0.0)
                                 continue;
-                            // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
-                            const auto [ui, fresh] = uslot.try_emplace({pi, R.m, R.tr}, 0L);
-                            if (fresh) {
-                                if (!R.m)
-                                    ui->second = ~static_cast<long>(pb.off); // stage 2 reads the packed Ψ block
-                                else {
-                                    ui->second = tp.uloc;
-                                    tp.uloc += static_cast<long>(rows) * colsU;
-                                    // op(B) = (effective R block)ᵀ: the stored block untransposed when the
-                                    // effective block is its transpose, transposed otherwise
-                                    tp.g1.push_back(
-                                        {0, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, ui->second});
+                            if (!g) {
+                                // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
+                                const auto [ui, fresh] = uslot.try_emplace({pi, R.m, R.tr}, 0L);
+                                if (fresh) {
+                                    if (!R.m)
+                                        ui->second = ~static_cast<long>(pb.off); // stage 2 reads the packed Ψ block
+                                    else {
+                                        ui->second = tp.uloc;
+                                        tp.uloc += static_cast<long>(rows) * colsU;
+                                        // op(B) = (effective R block)ᵀ: the stored block untransposed when the
+                                        // effective block is its transpose, transposed otherwise
+                                        tp.g1.push_back(
+                                            {0, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, ui->second});
+                                    }
                                 }
+                                uo = ui->second;
+                                const auto [gi, gnew] = gidx.try_emplace({L.m, L.tr, R.bra}, groups.size());
+                                if (gnew) {
+                                    groups.emplace_back();
+                                    groups.back().L = L;
+                                    groups.back().o1len = o1.len;
+                                }
+                                g = &groups[gi->second];
+                                g->src.try_emplace(uo, Src{uo, rows, colsU, -1});
                             }
-                            const auto [gi, gnew] = gidx.try_emplace({L.m, L.tr, R.bra}, groups.size());
-                            if (gnew) {
-                                groups.emplace_back();
-                                groups.back().L = L;
-                                groups.back().o1len = o1.len;
-                            }
-                            Group& g = groups[gi->second];
-                            const int soff = sig_off_[static_cast<std::size_t>(o1i) * nER + o2i];
-                            g.in.push_back({soff, ui->second, w});
-                            g.src.try_emplace(ui->second, Src{ui->second, rows, colsU});
+                            g->in.push_back({sig_off_[static_cast<std::size_t>(o1i) * nER + o2i], uo, w});
                         }
                     }
                 }
             }
         }
     }
-    // A pre-sum slot of rows × cols with its inputs, the slot's V offset.
-    auto pre_sum = [&](const std::vector<std::pair<long, double>>& v, int rows, int cols) {
+    // A pre-sum slot of rows × cols with its inputs [b, e), the slot's V offset.
+    auto pre_sum = [&](const In* b, const In* e, int rows, int cols) {
         const long slot = tp.vloc;
         tp.vloc += static_cast<long>(rows) * cols;
-        for (const auto& [uo, w] : v)
-            if (uo < 0)
-                tp.pre.push_back({~uo, slot, rows, cols, w, false, 0, 0, 0, 0, true});
+        for (const In* x = b; x != e; ++x)
+            if (x->uo < 0)
+                tp.pre.push_back({~x->uo, slot, rows, cols, x->w, false, 0, 0, 0, 0, true});
             else
-                tp.pre.push_back({uo, slot, rows, cols, w, true});
+                tp.pre.push_back({x->uo, slot, rows, cols, x->w, true});
         return slot;
     };
-    for (Group& g : groups) {
-        // the targets with their sources and weights, in σ order: the chains' weights summed per
-        // (target, source) in chain order
+    // Per group the targets with their sources and weights, in σ order: the chains' weights summed per
+    // (target, source) in chain order, in place in g.in; tlo[g] the targets' ranges, pslot[g] their
+    // pre-sum slots (-1: none).
+    const std::size_t ng = groups.size();
+    std::vector<std::vector<std::size_t>> tlo(ng);
+    std::vector<std::vector<long>> pslot(ng);
+    std::vector<long> single, all;
+    for (std::size_t gi = 0; gi < ng; ++gi) {
+        Group& g = groups[gi];
         std::stable_sort(g.in.begin(), g.in.end(), [](const In& x, const In& y) {
             return x.soff != y.soff ? x.soff < y.soff : x.uo < y.uo;
         });
-        std::map<int, std::vector<std::pair<long, double>>> by_t;
+        std::vector<std::size_t>& lo = tlo[gi];
+        std::size_t n = 0;
         for (std::size_t i = 0; i < g.in.size();) {
-            std::size_t j = i;
+            const int soff = g.in[i].soff;
+            const long uo = g.in[i].uo;
             double w = 0.0;
-            for (; j < g.in.size() && g.in[j].soff == g.in[i].soff && g.in[j].uo == g.in[i].uo; ++j)
-                w += g.in[j].w;
-            if (w != 0.0)
-                by_t[g.in[i].soff].push_back({g.in[i].uo, w});
-            i = j;
+            for (; i < g.in.size() && g.in[i].soff == soff && g.in[i].uo == uo; ++i)
+                w += g.in[i].w;
+            if (w != 0.0) {
+                if (n == 0 || g.in[n - 1].soff != soff)
+                    lo.push_back(n);
+                g.in[n++] = {soff, uo, w};
+            }
         }
+        g.in.resize(n);
+        lo.push_back(n);
+        const std::size_t nt = lo.size() - 1;
+        pslot[gi].assign(nt, -1);
+        if (!g.L.m)
+            continue;
+        // the GEMMs either way: one per source, or one per target with several sources plus one per
+        // source of the single-source targets
+        single.clear();
+        all.clear();
+        long multi = 0;
+        for (std::size_t k = 0; k < nt; ++k) {
+            if (lo[k + 1] - lo[k] > 1)
+                ++multi;
+            else
+                single.push_back(g.in[lo[k]].uo);
+        }
+        for (const In& in : g.in)
+            all.push_back(in.uo);
+        for (std::vector<long>* v : {&single, &all}) {
+            std::sort(v->begin(), v->end());
+            v->erase(std::unique(v->begin(), v->end()), v->end());
+        }
+        if (multi + static_cast<long>(single.size()) < static_cast<long>(all.size()))
+            for (std::size_t k = 0; k < nt; ++k)
+                if (lo[k + 1] - lo[k] > 1)
+                    pslot[gi][k] = 0; // a pre-sum, its slot placed below
+    }
+    // The pre-sum slots of the unit, those with the same sources side by side whatever their group
+    // (the device sums them in one pass over the sources).
+    {
+        std::vector<std::pair<std::size_t, std::size_t>> pre_t; // (group, target)
+        for (std::size_t gi = 0; gi < ng; ++gi)
+            for (std::size_t k = 0; k < pslot[gi].size(); ++k)
+                if (pslot[gi][k] == 0)
+                    pre_t.push_back({gi, k});
+        const auto range = [&](const std::pair<std::size_t, std::size_t>& t) {
+            const std::vector<In>& v = groups[t.first].in;
+            const std::vector<std::size_t>& lo = tlo[t.first];
+            return std::make_pair(v.data() + lo[t.second], v.data() + lo[t.second + 1]);
+        };
+        std::stable_sort(pre_t.begin(), pre_t.end(), [&](const auto& x, const auto& y) {
+            const auto [xb, xe] = range(x);
+            const auto [yb, ye] = range(y);
+            return std::lexicographical_compare(xb, xe, yb, ye, [](const In& a, const In& b) { return a.uo < b.uo; });
+        });
+        for (const auto& t : pre_t) {
+            const auto [b, e] = range(t);
+            const Src& x = groups[t.first].src.at(b->uo);
+            pslot[t.first][t.second] = pre_sum(b, e, x.rows, x.cols);
+        }
+    }
+    std::vector<In> psi; // a target's Ψ sources
+    for (std::size_t gi = 0; gi < ng; ++gi) {
+        Group& g = groups[gi];
+        const std::vector<std::size_t>& lo = tlo[gi];
+        const std::size_t nt = lo.size() - 1;
         if (!g.L.m) { // the identity: σ += w · U; Ψ sources through a pre-sum slot
-            for (const auto& [soff, v] : by_t) {
-                std::vector<std::pair<long, double>> psi;
-                for (const auto& [uo, w] : v) {
-                    const Src& x = g.src.at(uo);
-                    if (uo >= 0)
-                        tp.red.push_back({uo, soff, x.rows, x.cols, w, true});
+            for (std::size_t k = 0; k < nt; ++k) {
+                psi.clear();
+                for (std::size_t x = lo[k]; x < lo[k + 1]; ++x) {
+                    const In& in = g.in[x];
+                    const Src& src = g.src.at(in.uo);
+                    if (in.uo >= 0)
+                        tp.red.push_back({in.uo, in.soff, src.rows, src.cols, in.w, true});
                     else
-                        psi.push_back({uo, w});
+                        psi.push_back(in);
                 }
                 if (!psi.empty()) {
-                    const Src& x = g.src.at(psi.front().first);
-                    tp.red.push_back({pre_sum(psi, x.rows, x.cols), soff, x.rows, x.cols, 1.0, false});
+                    const Src& src = g.src.at(psi.front().uo);
+                    const long slot = pre_sum(psi.data(), psi.data() + psi.size(), src.rows, src.cols);
+                    tp.red.push_back({slot, psi.front().soff, src.rows, src.cols, 1.0, false});
                 }
             }
             continue;
         }
-        // the GEMMs either way: one per source, or one per target with several sources plus one per
-        // source of the single-source targets
-        std::set<long> single;
-        long multi = 0;
-        for (const auto& [soff, v] : by_t) {
-            if (v.size() > 1)
-                ++multi;
-            else
-                single.insert(v.front().first);
-        }
-        std::set<long> all;
-        for (const auto& [soff, v] : by_t)
-            for (const auto& x : v)
-                all.insert(x.first);
-        const bool presum = multi + static_cast<long>(single.size()) < static_cast<long>(all.size());
-        std::map<long, long> vof; // source → its V = op(L) · source
+        // a source's V = op(L) · source, its GEMM made at the first use
         auto v_of = [&](long uo) {
-            const auto [it, fresh] = vof.try_emplace(uo, 0L);
-            if (fresh) {
-                const Src& x = g.src.at(uo);
-                it->second = tp.vloc;
+            Src& x = g.src.at(uo);
+            if (x.v < 0) {
+                x.v = tp.vloc;
                 tp.vloc += static_cast<long>(g.o1len) * x.cols;
                 const bool upsi = uo < 0;
                 tp.g2.push_back(
-                    {0, g.o1len, x.cols, x.rows, opid(g.L), g.L.cols, g.L.tr, upsi ? ~uo : uo, it->second, 1.0, upsi});
+                    {0, g.o1len, x.cols, x.rows, opid(g.L), g.L.cols, g.L.tr, upsi ? ~uo : uo, x.v, 1.0, upsi});
             }
-            return it->second;
+            return x.v;
         };
-        for (const auto& [soff, v] : by_t) {
-            const Src& x = g.src.at(v.front().first);
-            if (presum && v.size() > 1) {
-                const long slot = pre_sum(v, x.rows, x.cols);
+        for (std::size_t k = 0; k < nt; ++k) {
+            const In* b = g.in.data() + lo[k];
+            const In* e = g.in.data() + lo[k + 1];
+            const int soff = b->soff;
+            const Src& x = g.src.at(b->uo);
+            if (pslot[gi][k] >= 0) {
                 const long vo = tp.vloc;
                 tp.vloc += static_cast<long>(g.o1len) * x.cols;
-                tp.g2.push_back(
-                    {0, g.o1len, x.cols, x.rows, opid(g.L), g.L.cols, g.L.tr, slot, vo, 1.0, false, false, 0, true});
+                tp.g2.push_back({0,
+                                 g.o1len,
+                                 x.cols,
+                                 x.rows,
+                                 opid(g.L),
+                                 g.L.cols,
+                                 g.L.tr,
+                                 pslot[gi][k],
+                                 vo,
+                                 1.0,
+                                 false,
+                                 false,
+                                 0,
+                                 true});
                 tp.red.push_back({vo, soff, g.o1len, x.cols, 1.0, false});
                 continue;
             }
-            for (const auto& [uo, w] : v)
-                tp.red.push_back({v_of(uo), soff, g.o1len, x.cols, w, false});
+            for (const In* in = b; in != e; ++in)
+                tp.red.push_back({v_of(in->uo), soff, g.o1len, x.cols, in->w, false});
         }
     }
 }

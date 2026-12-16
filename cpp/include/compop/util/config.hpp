@@ -110,9 +110,9 @@ struct Config {
     // of the complementary block, against pair sums formed on the normal half. -1 = where it applies fewer products
     // (and never with the matvec by cells), 0 = off, 1 = on wherever it applies.
     int matvec_one_leg = -1;
-    // COMPOP_MATVEC_FUSED: the device matvec runs stage 2 of a chunk as one tile kernel straight into σ, the reduction
-    // included (applies of one column, plans without reduction windows); -1/1 = on, 0 = the batched stage 2, V and the
-    // reduction.
+    // COMPOP_MATVEC_FUSED: the device matvec runs each GEMM stage of a chunk as one tile kernel and stage 2 straight
+    // into σ, the reduction included (applies of one column, plans without reduction windows); -1/1 = on, 0 = the
+    // batched GEMMs, V and the reduction.
     int matvec_fused = -1;
     // COMPOP_MATVEC_GRAPH: the device matvec launches each GEMM stage of a chunk as a CUDA graph captured once per bond
     // (the same kernels, one launch instead of one host call per batched GEMM). -1/1 = on, 0 = direct calls.

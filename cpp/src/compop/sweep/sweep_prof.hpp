@@ -151,6 +151,8 @@ struct ProfSnap {
     double bc_bytes = 0;          // region-broadcast bytes / collectives posted (all callers)
     double bc_calls = 0;
     double b_csfg = 0;  // build/compS-form-gpu (MPI-GPU: device-form the matvec-S + region reduce)
+    double b_split = 0; // build/compS-split: the S split, the comp-S forming inside it included
+    double b_su2t = 0;  // build/su2-terms: the SU(2) terms, the S split inside them included
     double csg_bsb = 0; // compS-form-gpu: the bs_block store walk
     double csg_rec = 0, csg_form = 0, csg_red = 0, csg_unp = 0;
     double csg_rec_build = 0, csg_plan = 0; // the recipe's contributions; the stack former's host planning
