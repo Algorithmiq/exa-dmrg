@@ -38,6 +38,7 @@
 #include <vector>
 
 #include "compop/algebra/dotblocks_internal.hpp"
+#include "compop/algebra/pq_slab_split.hpp"
 #include "compop/algebra/resident_exec.hpp"
 #include "compop/backend/device.hpp"
 #include "compop/backend/kernels.hpp"
@@ -519,17 +520,17 @@ long piped_slab_budget(const RunContext& run) {
 // The collective resident decision failed at np>1 under the automatic policy: the classic path would
 // complete full-union host partials on every rank (no /np) — at scale the host OOM. Stop with the
 // numbers instead; COMPOP_FORMPQ_RESIDENT=0 forces the classic path explicitly.
-[[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal, long max_slab) {
+[[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal) {
     char msg[320];
     std::snprintf(msg,
                   sizeof msg,
                   "%s: the device-resident P/Q region does not fit on some rank (need %.2f GB = owned "
-                  "share %.2f + slab %.2f, ×1.25 + 0.5 GB margin; free here %.2f GB) — lower "
+                  "share %.2f + forming buffers %.2f, ×1.25 + 0.5 GB margin; free here %.2f GB) — lower "
                   "COMPOP_WASTACK_CHUNK_DOUBLES (slab) or free VRAM; COMPOP_FORMPQ_RESIDENT=0 forces the host path",
                   fn,
                   need * 8 / 1e9,
                   ctotal * 8 / 1e9,
-                  max_slab * 8 / 1e9,
+                  (need - ctotal) * 8 / 1e9,
                   mem_device_free() / 1e9);
     throw std::runtime_error(msg);
 }
@@ -1221,6 +1222,7 @@ ColPlan col_plan(const std::vector<long>& off,
         cut = sector_cut(rows, cost, grid.cols);
     pl.ent.resize(static_cast<std::size_t>(grid.cols));
     pl.slabs.resize(static_cast<std::size_t>(grid.cols));
+    std::map<long, std::vector<std::vector<int>>> splits; // the outputs' split over nj slabs, by nj
     auto finish = [&](ColSlab& sl) {
         sl.first.assign(static_cast<std::size_t>(np) + 1, 0);
         for (int q = 0; q <= np; ++q)
@@ -1274,18 +1276,18 @@ ColPlan col_plan(const std::vector<long>& off,
                 continue;
             }
             flush();
-            const long nj = (nout * size + b_out - 1) / b_out;
-            for (long j = 0; j < nj; ++j) {
+            // at most one slab per output: a slab holds at least one
+            const long nj = std::min(nout, (nout * size + b_out - 1) / b_out);
+            auto split = splits.find(nj);
+            if (split == splits.end())
+                split = splits.emplace(nj, pq_slab_outputs(olo, nj)).first;
+            for (const std::vector<int>& outs : split->second) {
+                if (outs.empty())
+                    continue;
                 ColSlab sl;
                 sl.ent = {i};
                 sl.esum = size;
-                for (int q = 0; q < np; ++q) {
-                    const long a = olo[static_cast<std::size_t>(q)], n = olo[static_cast<std::size_t>(q) + 1] - a;
-                    for (long k = a + n * j / nj; k < a + n * (j + 1) / nj; ++k)
-                        sl.outs.push_back(static_cast<int>(k));
-                }
-                if (sl.outs.empty())
-                    continue;
+                sl.outs = outs;
                 finish(sl);
                 slabs.push_back(std::move(sl));
             }
@@ -2065,7 +2067,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                  + ": the matvec by cells (dist2d = 2) needs the device-resident P/Q forming, "
                                    "which does not fit this bond");
     if (mpi && !resident && out_ctx && total > 0 && run.cfg.formpq_resident < 0)
-        throw_no_resident(fn, need, ctotal, max_slab);
+        throw_no_resident(fn, need, ctotal);
     // MPI: allocate at least one double so a rank owning no outputs at this bond (small external
     // sets near the chain edge at high rank counts) still gets a non-null resident base — a null
     // base would silently divert it to the host path while the other ranks stay on the device one.
