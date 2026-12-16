@@ -1809,6 +1809,23 @@ set_property(
       heavy
 )
 
+# The tile kernel of the fused matvec stages on random blocks against the host's sums; two runs give the same bits.
+# Skips without a CUDA device.
+add_executable(test_compop_tile_kernel test_compop_tile_kernel.cpp)
+target_link_libraries(test_compop_tile_kernel PRIVATE compop)
+target_include_directories(
+  test_compop_tile_kernel
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+) # the private check (backend/tile_check.hpp)
+add_test(NAME compop_gpu_tile COMMAND test_compop_tile_kernel)
+set_tests_properties(
+  compop_gpu_tile
+  PROPERTIES
+    SKIP_REGULAR_EXPRESSION
+      "SKIP:"
+)
+
 # One GPU per rank: the device a rank takes when the caller chose none, and the layout faults the
 # engine raises on (comm/gpu_layout.hpp). Needs no device and no second rank.
 add_executable(test_compop_gpu_layout test_compop_gpu_layout.cpp)

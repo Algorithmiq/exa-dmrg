@@ -282,9 +282,11 @@ The program `compop_gemm_replay`, built with the GPU backend, replays such a fil
 exactly as the executor issues it and reports the rate of every shape. On the same shapes it
 times variants of the issue: other numbers of parallel streams, grouped and strided batches,
 blocks stacked into larger products, the other order of a contraction, the launch as CUDA
-graphs and the library cuBLASLt with a search for the best algorithm per shape, and the
-block-sparse contractions of cuTENSOR when the build finds that library. Some of the variants
-run only on request. A change of the executor can thus be judged on the products of a real
+graphs and the library cuBLASLt with a search for the best algorithm per shape, the tile kernel
+of the fused stages, and the block-sparse contractions of cuTENSOR when the build finds that
+library. Some of the variants run only on request: the fused stages as the executor runs them,
+alone, for quick timings and profiles, and the pre-sums between the stages as the executor
+launches them. A change of the executor can thus be judged on the products of a real
 bond without running the calculation.
 
 <Callout title="In the code">

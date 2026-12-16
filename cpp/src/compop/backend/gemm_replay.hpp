@@ -164,6 +164,18 @@ struct BsTiming {
     std::string error;
 };
 
+// The pre-sums as the executor launches them: one gather launch per chunk over its groups. Per group its first slot
+// (offset in V), the slot length, its entry range [elo, ehi) and its slots nt (up to 4 side by side, with the same
+// sources); per entry its source (a Ψ offset ≥ 0, or ~ a U offset) and its weight.
+struct Gather {
+    std::vector<int> soff, len, elo, ehi, nt;
+    std::vector<int> voff;
+    std::vector<double> zeta;
+    // Chunk c's groups are [chunk_lo[c], chunk_lo[c + 1]).
+    std::vector<int> chunk_lo;
+    int psi_buf = 0, u_buf = 1, v_buf = 2;
+};
+
 class Device {
 public:
     // Allocates the buffers (doubles each) on the device and fills them with values in [-1, 1].
@@ -200,6 +212,8 @@ public:
     void exec_step(const Program& p, std::size_t s, Issue issue = Issue::Batched, int lt_tuned = 1);
     void exec_cutensor_step(const std::vector<BsStep>& steps, std::size_t s, bool reproducible);
     std::vector<double> read(const Ref& r, long n) const;
+    // The seconds of one pass over the pre-sums (the fastest of reps, after one warm-up pass).
+    double run_gather(const Gather& g, int reps);
 
 private:
     struct Impl;

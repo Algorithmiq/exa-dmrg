@@ -23,7 +23,10 @@
 //                      [--peak-tf 67] [--bw-tbs 4.0] [--op-cap-gb 40] [--term-units 128] [--lt-top 16]
 //
 // Variants (--only): base, sync, micro, bound, graph, lanes, single, grouped, resched, prune, stack, order, cutensor,
-// term, lt, strided, keys, twins. The default runs all of them but lt, strided, keys and twins.
+// term, lt, strided, keys, twins, sigma, presum. The default runs all of them but lt, strided, keys, twins, sigma (the
+// executor's fused issue alone, for quick timings and profiles) and presum (the pre-sums as the executor launches
+// them). COMPOP_REPLAY_TILE_STATS=1 prints, per tile program of the fused issue, its tiles and steps and how long it
+// would take on 528 block slots against an even share.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -61,7 +64,7 @@ struct Args {
     std::string csv;
     double peak_tf = 67.0, bw_tbs = 4.0, op_cap_gb = 40.0;
     bool want(const char* v) const {
-        static const std::set<std::string> opt_in{"lt", "strided", "keys", "twins"};
+        static const std::set<std::string> opt_in{"lt", "strided", "keys", "twins", "sigma", "presum"};
         return only.empty() ? !opt_in.count(v) : only.count(v) > 0;
     }
 };
@@ -817,6 +820,64 @@ struct Dead {
     // Per entry (dump order): dead.
     std::vector<char> d1, d2;
 };
+
+// The pre-sums of the dump as the executor launches them: each slot run goes to the chunk whose stage 2 reads its
+// slot (the runs come chunk by chunk), and up to four runs of one chunk side by side with the same sources form one
+// group (the executor's rule). read / written: the elements the gather reads and writes per apply.
+rp::Gather gather_of(const Bond& b, double& read, double& written) {
+    const GemmDump& d = b.d;
+    rp::Gather g;
+    g.psi_buf = kPsi;
+    g.u_buf = kU;
+    g.v_buf = kV;
+    for (const GemmDump::Red& x : d.pre) {
+        g.voff.push_back(x.from_u == 2 ? static_cast<int>(x.v_off) : ~static_cast<int>(x.v_off));
+        g.zeta.push_back(x.zeta);
+    }
+    const std::size_t nck = d.chunks.size();
+    std::vector<std::unordered_set<long>> reads(nck);
+    for (std::size_t c = 0; c < nck; ++c)
+        for (auto [e0, e1] = g2_range(d, c); e0 < e1; ++e0)
+            if (d.g2[static_cast<std::size_t>(e0)].b_psi == 2)
+                reads[c].insert(d.g2[static_cast<std::size_t>(e0)].b_off);
+    g.chunk_lo.assign(nck + 1, 0);
+    std::size_t c = 0;
+    std::size_t start = 0; // the first group of chunk c
+    read = written = 0;
+    for (const GemmDump::RedRun& r : d.prerun) {
+        if (nck > 0 && !reads[c].count(r.s_off))
+            for (std::size_t c2 = c + 1; c2 < nck; ++c2)
+                if (reads[c2].count(r.s_off)) {
+                    for (std::size_t x = c + 1; x <= c2; ++x)
+                        g.chunk_lo[x] = static_cast<int>(g.soff.size());
+                    c = c2;
+                    start = g.soff.size();
+                    break;
+                }
+        const int n = r.hi - r.lo;
+        const std::size_t ng = g.soff.size();
+        written += r.len;
+        if (ng > start) {
+            const std::size_t k = ng - 1;
+            int& nt = g.nt[k];
+            if (nt < 4 && r.len == g.len[k] && n == g.ehi[k] - g.elo[k]
+                && r.s_off == g.soff[k] + static_cast<long>(nt) * g.len[k] && r.lo == g.elo[k] + nt * n
+                && std::equal(g.voff.begin() + r.lo, g.voff.begin() + r.hi, g.voff.begin() + g.elo[k])) {
+                ++nt;
+                continue;
+            }
+        }
+        g.soff.push_back(static_cast<int>(r.s_off));
+        g.len.push_back(r.len);
+        g.elo.push_back(r.lo);
+        g.ehi.push_back(r.hi);
+        g.nt.push_back(1);
+        read += static_cast<double>(r.len) * n;
+    }
+    for (std::size_t x = c + 1; x <= nck; ++x)
+        g.chunk_lo[x] = static_cast<int>(g.soff.size());
+    return g;
+}
 
 Dead dead_gemms(const Bond& b) {
     const GemmDump& d = b.d;
@@ -2221,6 +2282,42 @@ int run(int argc, char** argv) {
                             tf.gemm_s,
                             flops(sp),
                             std::string(note) + "; " + stages(tf)});
+        }
+        else
+            rows.push_back({"fused into sigma", 0.0, 0.0, "skipped: the reductions are not plain"});
+    }
+    if (a.want("presum")) {
+        double rd = 0, wr = 0;
+        const rp::Gather g = gather_of(b, rd, wr);
+        const double t = dev.run_gather(g, a.reps);
+        char note[200];
+        std::snprintf(note,
+                      sizeof note,
+                      "%zu groups in %zu chunks; read %.2f G, written %.2f G elements: %.0f GB/s",
+                      g.soff.size(),
+                      g.chunk_lo.size() - 1,
+                      rd * 1e-9,
+                      wr * 1e-9,
+                      t > 0 ? (rd + wr) * 8.0 / t * 1e-9 : 0.0);
+        rows.push_back({"pre-sums (the gather kernel, one launch per chunk)", t, 0.0, note, false});
+    }
+    if (a.want("sigma")) { // the executor's fused issue alone: stage 2 straight into σ, min blocks 4
+        long dropped = 0;
+        bool plain = true;
+        const rp::Program sp = sigma_program(b, true, dropped, plain);
+        if (plain) {
+            rp::Options q = o;
+            q.issue = rp::Issue::Fused;
+            q.sync_steps = true;
+            q.tile_min_blocks = 4;
+            q.tile_carveout = -1;
+            const rp::Timing t = dev.run(sp, q);
+            double s1 = 0, s2 = 0;
+            for (std::size_t i = 0; i < t.step_s.size(); ++i)
+                (i % 2 ? s2 : s1) += t.step_s[i];
+            char note[64];
+            std::snprintf(note, sizeof note, "stage 1 %.1f ms, stage 2 %.1f ms", s1 * 1e3, s2 * 1e3);
+            rows.push_back({"fused into sigma, min blocks 4, carveout -1", t.gemm_s, flops(sp), note});
         }
         else
             rows.push_back({"fused into sigma", 0.0, 0.0, "skipped: the reductions are not plain"});

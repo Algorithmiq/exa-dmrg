@@ -15,6 +15,7 @@ target_sources(
     comp_bs.cu
     davidson.cu
     overlap.cu
+    tile_check.cu
 )
 target_sources(
   compop
@@ -22,6 +23,7 @@ target_sources(
     FILE_SET private_headers
       TYPE HEADERS
       FILES
+        gather_kernel.cuh
         internal.cuh
         port.hpp
         tile_kernel.cuh

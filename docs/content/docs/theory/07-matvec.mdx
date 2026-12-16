@@ -413,7 +413,10 @@ another (the next block's rows of $U$ and of $\Psi$ right below, the same operat
 block. Every element still adds the same products in the same order, now in fewer and fuller
 tiles. On Hopper GPUs the tile kernel runs the FP64 tensor-core instruction with 16 × 8 × 8
 fragments, a quarter of the instructions of the 8 × 8 × 4 one per flop; it finishes a tile
-through shared memory, so that each warp stores whole rows.
+through shared memory, so that each warp stores whole rows. A step synchronizes the thread block
+once, the descriptor of the next product arrives in shared memory with the copies, and every
+fragment of the tile runs, also past its edge, where the copies leave zeros, so that no warp
+branches between the tensor-core instructions.
 
 <Callout title="In the code">
 
@@ -647,7 +650,7 @@ terms directly and is the reference of the tests.
 | GEMM dump and replay | | `GemmDump`, `compop_gemm_replay` | `cpp/include/compop/matvec/gemm_dump.hpp`, `cpp/src/compop/matvec/gemm_dump.cpp`, `tools/gemm_replay/gemm_replay.cpp`, `cpp/src/compop/backend/gpu/gemm_replay.cu` |
 | packed wavefunction | | `for_each_canonical_block`, `PsiLayout`, `match_guess` | `cpp/src/compop/matvec/comp_internal.hpp`, `cpp/src/compop/matvec/psi_layout.cpp`, `cpp/src/compop/solver/bond_solve.cpp` |
 | forming on the GPU | | `comp_S_facs`, `comp_PQ_facs`, `reduce_recipe`, `FormEntry`, `FormingSet`, `form_grouped_kernel` | `cpp/src/compop/algebra/recipe_reduce.cpp`, `cpp/src/compop/matvec/compiler.cpp`, `cpp/src/compop/backend/gpu/comp_bs.cu` |
-| reproducible reduction | | `red_gather_kernel`, `reduce_runs` | `cpp/src/compop/backend/gpu/comp_bs.cu`, `cpp/src/compop/matvec/schedule.cpp` |
+| reproducible reduction | | `red_gather_kernel`, `reduce_runs` | `cpp/src/compop/backend/gpu/gather_kernel.cuh`, `cpp/src/compop/matvec/schedule.cpp` |
 | fused stages | | `tile_kernel`, `tile::Tile`, `tile::Prod`, `tile::for_each_tile` | `cpp/src/compop/backend/gpu/tile_kernel.cuh`, `cpp/src/compop/backend/gpu/comp_bs.cu` |
 | Davidson solver | @eq-dav-project, @eq-dav-residual, @eq-dav-correction | `davidson`, `LinearOperator`, `VectorSpace`, `make_host_space`, `make_device_space` | `cpp/src/compop/solver/davidson.cpp`, `cpp/src/compop/solver/davidson_host.cpp`, `cpp/src/compop/backend/gpu/davidson.cu` |
 | preconditioner | @eq-dav-correction | `CompMatvec::diagonal`, `U1ChainExpander::diagonal`, `SU2ChainExpander::diagonal`, `OpDiagonals` | `cpp/src/compop/heff/comp.cpp`, `cpp/src/compop/matvec/expand_u1.cpp`, `cpp/src/compop/matvec/expand_su2.cpp`, `cpp/src/compop/matvec/diagonal_internal.hpp` |

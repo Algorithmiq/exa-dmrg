@@ -15,6 +15,7 @@
 #include "compop/algebra/resident_exec.hpp"
 #include "compop/backend/device.hpp"
 #include "compop/backend/kernels.hpp"
+#include "compop/backend/tile_check.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
@@ -48,6 +49,10 @@ namespace {
 
 bool gpu_available() {
     return false;
+}
+
+TileCheck tile_kernel_check(unsigned) {
+    return {};
 }
 
 bool gpu_set_device(int) {

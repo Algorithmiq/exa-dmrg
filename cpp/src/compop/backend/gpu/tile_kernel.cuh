@@ -52,17 +52,20 @@ struct Prod {
     int lda, ldb, ta, tb, k;
 };
 
-constexpr int kM = 64, kN = 64, kK = 16, kPad = 4, kLd = kM + kPad;
-// The row stride of a finished tile in shared memory: 16-byte stores of a fragment's value pairs fall into distinct
-// banks. The kernel's shared memory holds the two stages of panels or one finished tile.
-constexpr int kLdC = kN + 8;
-constexpr std::size_t kSmemBytes = (2 * 2 * kK * kLd > kM * kLdC ? 2 * 2 * kK * kLd : kM * kLdC) * sizeof(double);
-
-// A shared panel holds depth row k from k · kLd + k / 4 on: the copies of 16 depths of one row then fall into 16
-// different banks, and the fragment loads (4 depths × 8 rows) stay free of conflicts.
+constexpr int kM = 64, kN = 64, kK = 16, kLd = kM + 8;
+// A shared panel holds depth row k from row_start(k) on. In units of 8 bytes modulo 16 (the banks), the rows start at
+// 8 k + 4 · bit 1 of k + k / 4: the 16 depths of one row a copy along the depth writes fall into 16 different banks;
+// two depths 2h and 2h + 1, 8 rows each, of a copy across the depth too; and the fragment loads (4 depths × 4 rows
+// per half warp) stay free of conflicts.
 __host__ __device__ constexpr int row_start(int k) {
-    return k * kLd + (k >> 2);
+    return k * kLd + 4 * ((k >> 1) & 1) + (k >> 2);
 }
+// The doubles of one panel (16 depths), and the row stride of a finished tile in shared memory: 16-byte stores of a
+// fragment's value pairs fall into distinct banks. The kernel's shared memory holds the two stages of panels or one
+// finished tile.
+constexpr int kPanel = (row_start(kK - 1) + kM + 15) / 16 * 16;
+constexpr int kLdC = kN + 8;
+constexpr std::size_t kSmemBytes = (2 * 2 * kPanel > kM * kLdC ? 2 * 2 * kPanel : kM * kLdC) * sizeof(double);
 
 // The tiles of an m × n block: along each side 64 wide while more than 32 remain, then 32.
 template <class F>
@@ -120,8 +123,10 @@ constexpr int kFragRows = 8, kFragVals = 2;
 #endif
 
 // One step of a warp's TM/2 × TN/2 part: acc += alpha · A[0, kmax) · B[0, kmax) out of the shared panels A ([k][m],
-// from row wm) and B ([k][n], from column wn); fragments outside the tile's mt × nt are skipped. A full step runs in
-// m16n8k8 instructions on sm_90 (the rows past kmax of a partial one are zeros, run in m16n8k4), m8n8k4 before it.
+// from row wm) and B ([k][n], from column wn). Every fragment runs, also those past the tile's rows and columns: the
+// copies leave zeros there, so they add zeros to elements that are never stored, and the warp runs no branches. A
+// full step runs in m16n8k8 instructions on sm_90 (the rows past kmax of a partial one are zeros, run in m16n8k4),
+// m8n8k4 before it.
 template <int kFi, int kFj, int BK>
 __device__ inline void mma_step(double (&acc)[kFi][kFj][kFragVals],
                                 const double* A,
@@ -130,10 +135,9 @@ __device__ inline void mma_step(double (&acc)[kFi][kFj][kFragVals],
                                 int kmax,
                                 int wm,
                                 int wn,
-                                int mt,
-                                int nt,
                                 int lane) {
     const int g = lane >> 2, q = lane & 3;
+    const int rq = row_start(q); // depth b + q starts at row_start(b) + rq for b a multiple of 4
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     const auto run = [&](auto ks, int kk) {
         constexpr int K = decltype(ks)::value;
@@ -142,19 +146,17 @@ __device__ inline void mma_step(double (&acc)[kFi][kFj][kFragVals],
         for (int i = 0; i < kFi; ++i)
 #pragma unroll
             for (int x = 0; x < K / 2; ++x)
-                af[i][x] = alpha * A[(kk + q + 4 * (x / 2)) * kLd + (kk >> 2) + x / 2 + wm + 16 * i + g + 8 * (x % 2)];
+                af[i][x] = alpha * A[row_start(kk + 4 * (x / 2)) + rq + wm + 16 * i + g + 8 * (x % 2)];
 #pragma unroll
         for (int j = 0; j < kFj; ++j)
 #pragma unroll
             for (int x = 0; x < K / 4; ++x)
-                bf[j][x] = B[(kk + q + 4 * x) * kLd + (kk >> 2) + x + wn + 8 * j + g];
+                bf[j][x] = B[row_start(kk + 4 * x) + rq + wn + 8 * j + g];
 #pragma unroll
         for (int i = 0; i < kFi; ++i)
-            if (wm + 16 * i < mt)
 #pragma unroll
-                for (int j = 0; j < kFj; ++j)
-                    if (wn + 8 * j < nt)
-                        dmma16<K>(acc[i][j], af[i], bf[j]);
+            for (int j = 0; j < kFj; ++j)
+                dmma16<K>(acc[i][j], af[i], bf[j]);
     };
     if (kmax == BK) {
 #pragma unroll
@@ -166,8 +168,8 @@ __device__ inline void mma_step(double (&acc)[kFi][kFj][kFragVals],
             run(std::integral_constant<int, 4>{}, kk);
 #else
     for (int kk = 0; kk < kmax; kk += 4) {
-        const double* Ar = A + (kk + q) * kLd + (kk >> 2) + wm + g;
-        const double* Br = B + (kk + q) * kLd + (kk >> 2) + wn + g;
+        const double* Ar = A + row_start(kk) + rq + wm + g;
+        const double* Br = B + row_start(kk) + rq + wn + g;
         double af[kFi], bf[kFj];
 #pragma unroll
         for (int i = 0; i < kFi; ++i)
@@ -177,31 +179,19 @@ __device__ inline void mma_step(double (&acc)[kFi][kFj][kFragVals],
             bf[j] = Br[8 * j];
 #pragma unroll
         for (int i = 0; i < kFi; ++i)
-            if (wm + i * 8 < mt)
 #pragma unroll
-                for (int j = 0; j < kFj; ++j)
-                    if (wn + j * 8 < nt)
-                        dmma(acc[i][j], af[i], bf[j]);
+            for (int j = 0; j < kFj; ++j)
+                dmma(acc[i][j], af[i], bf[j]);
     }
 #endif
 }
 
-// A hint to bring p's cache line into L1.
-__device__ inline void prefetch_l1(const void* p) {
-#if defined(__CUDA_ARCH__)
-    asm volatile("prefetch.global.L1 [%0];\n" ::"l"(p));
-#else
-    (void)p;
-#endif
-}
-
-// 8 bytes from global memory to shared base[off], asynchronously; zeros when !valid.
-__device__ inline void cp_async8(double* base, int off, const double* src, bool valid) {
+// 8 bytes from global memory to the shared address dst, asynchronously; zeros when !valid (src is not read then).
+__device__ inline void cp_async8(unsigned dst, const double* src, bool valid) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
-    const unsigned d = static_cast<unsigned>(__cvta_generic_to_shared(base)) + 8u * static_cast<unsigned>(off);
-    asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(d), "l"(src), "r"(valid ? 8 : 0));
+    asm volatile("cp.async.ca.shared.global [%0], [%1], 8, %2;\n" ::"r"(dst), "l"(src), "r"(valid ? 8 : 0));
 #else
-    base[off] = valid ? *src : 0.0;
+    *static_cast<double*>(__cvta_shared_to_generic(dst)) = valid ? *src : 0.0;
 #endif
 }
 __device__ inline void cp_async_commit() {
@@ -216,82 +206,102 @@ __device__ inline void cp_async_wait() {
 #endif
 }
 
-// A thread's copies of one product's panel (R rows by BK of depth, 128 threads): R · BK / 128 elements, j = 0..,
-// from p + j · sj + step · sk, where its row bit j is set and its depth lies inside the product: depth kof of the step
-// for every j along the depth (dm false), kof + (128 / R) · j across it (dm true). They land in the shared panel at
-// d + j · dj, plus (128 / R) · j / 4 across the depth (row_start).
+// A thread's copies of one product's panel (R rows by 16 of depth, 128 threads): R / 8 elements j = 0.., all at
+// depth kof of the step, from p + j · sj + step · sk, where its row bit j is set. Along the depth (a row-major panel of
+// rows × depth) 16 threads share a row, rows r + 8 j; across it (depth × rows) 8 threads share a depth, rows
+// r + 8 j too. Either way copy j lands in the shared panel at d + 8 j.
 struct PanelPtr {
     const double* p;
-    long sj, sk;
-    unsigned mask;
-    int kof, d, dj;
-    bool dm;
+    unsigned sj, sk, mask;
+    int kof, d;
 };
 
 // The copies of a row-major panel stored along the depth (rows × depth, ld) or across it (depth × rows).
 template <int BK, int R>
 __device__ inline PanelPtr panel_ptr(const double* base, int ld, bool depth_major, int r0, int rows, int tid) {
+    static_assert(BK == 16, "the copies take 16 depths and 8 rows per pass");
     PanelPtr q;
-    q.dm = depth_major;
-    if (!depth_major) {              // element (r, k) at base + (r0 + r) · ld + k: BK threads along k
-        constexpr int rs = 128 / BK; // rows per pass
-        const int kl = tid % BK, r = tid / BK;
-        q.p = base + static_cast<long>(r0 + r) * ld + kl;
-        q.sj = static_cast<long>(rs) * ld;
+    int r;
+    if (!depth_major) { // element (r, k) at base + (r0 + r) · ld + k
+        r = tid / BK;
+        q.kof = tid % BK;
+        q.p = base + static_cast<long>(r0 + r) * ld + q.kof;
+        q.sj = 8u * static_cast<unsigned>(ld);
         q.sk = BK;
-        q.mask = 0;
-        for (int j = 0; j < R / rs; ++j)
-            q.mask |= (r + rs * j < rows ? 1u : 0u) << j;
-        q.kof = kl;
-        q.d = row_start(kl) + r;
-        q.dj = rs;
     }
-    else {                          // element (r, k) at base + k · ld + r0 + r: R threads along r
-        constexpr int ks = 128 / R; // depth rows per pass
-        const int rl = tid % R, kq = tid / R;
-        q.p = base + static_cast<long>(kq) * ld + r0 + rl;
-        q.sj = static_cast<long>(ks) * ld;
-        q.sk = static_cast<long>(BK) * ld;
-        q.mask = rl < rows ? 0xffffu : 0u;
-        q.kof = kq;
-        q.d = kq * kLd + rl; // kq < ks ≤ 4: its row_start adds nothing
-        q.dj = ks * kLd;
+    else { // element (r, k) at base + k · ld + r0 + r
+        r = tid % 8;
+        q.kof = tid / 8;
+        q.p = base + static_cast<long>(q.kof) * ld + r0 + r;
+        q.sj = 8;
+        q.sk = static_cast<unsigned>(BK) * static_cast<unsigned>(ld);
     }
+    q.mask = 0;
+#pragma unroll
+    for (int j = 0; j < R / 8; ++j)
+        q.mask |= (r + 8 * j < rows ? 1u : 0u) << j;
+    q.d = row_start(q.kof) + r;
     return q;
 }
 
 // The copies of a panel for the step at depth lk of a product of depth k into the shared panel S: the depths past k
-// read as zeros (src stands in for the source of a copy that reads nothing).
+// read as zeros.
 template <int BK, int R>
-__device__ inline void copy_panel(const PanelPtr& pp, int lstep, int lk, int k, const double* src, double* S) {
-    constexpr int ks = 128 / R, n = R * BK / 128;
-    const int rem = k - lk - pp.kof; // the depths of this thread's first copy that are left
-    unsigned km;
-    if (!pp.dm)
-        km = rem > 0 ? ~0u : 0u;
-    else
-        km = rem <= 0 ? 0u : rem >= ks * n ? ~0u : (1u << ((rem + ks - 1) / ks)) - 1u;
-    const unsigned vm = pp.mask & km;
-    const double* sp = pp.p + lstep * pp.sk;
+__device__ inline void copy_panel(const PanelPtr& pp, unsigned lstep, int lk, int k, double* S) {
+    const unsigned vm = lk + pp.kof < k ? pp.mask : 0u;
+    const double* sp = pp.p + static_cast<std::size_t>(lstep) * pp.sk;
+#if defined(__CUDA_ARCH__)
+    const unsigned d = static_cast<unsigned>(__cvta_generic_to_shared(S + pp.d));
+#else
+    const unsigned d = 0;
+#endif
 #pragma unroll
-    for (int j = 0; j < n; ++j) {
-        const bool v = (vm >> j) & 1u;
-        cp_async8(S, pp.d + pp.dj * j + (pp.dm ? (ks * j) >> 2 : 0), v ? sp : src, v);
+    for (int j = 0; j < R / 8; ++j) {
+        cp_async8(d + 64u * j, sp, (vm >> j) & 1u);
         sp += pp.sj;
+    }
+}
+
+// The descriptor of product p (6 doubles) into the shared slot d, asynchronously, by threads 0 to 5.
+__device__ inline void fetch_prod(Prod* d, const Prod* p, int tid) {
+    static_assert(sizeof(Prod) == 6 * sizeof(double), "a product descriptor is six doubles");
+    if (tid < 6) {
+#if defined(__CUDA_ARCH__)
+        const unsigned dst = static_cast<unsigned>(__cvta_generic_to_shared(reinterpret_cast<double*>(d) + tid));
+#else
+        const unsigned dst = 0;
+#endif
+        cp_async8(dst, reinterpret_cast<const double*>(p) + tid, true);
     }
 }
 
 // One thread block of 4 warps (2 × 2 of TM/2 × TN/2) per TM × TN tile: the tile's products as one
 // sequence of BK-deep steps, the A and B panels of each step copied asynchronously into one of two
 // shared buffers while the step before multiplies out of the other; a product's alpha scales its A
-// fragments. Then the additions, and C = acc or C += acc.
+// fragments. Then the additions, and C = acc or C += acc. A step waits for its panels, syncs once
+// (the other buffer is free then), starts the copies of the next step and multiplies. The product
+// descriptors travel with the copies, a product ahead, through two shared slots (s_prod[p % 2]); the
+// switch to the next product happens when its first step is copied, after the wait. The fields only
+// the epilogue reads stay in global memory until then.
+// The fields of a tile its steps read (loaded with its shape, before the switch).
+struct TileHead {
+    int m0, n0, mt, nt, lo, hi, steps;
+};
+
 template <int TM, int TN, int BK>
-__device__ inline void tile_body(const Tile& t, const Prod* prods, double* smem, double* s_alpha, int* s_kmax) {
+__device__ inline void tile_body(const Tile* tp,
+                                 const TileHead& h,
+                                 const Prod* prods,
+                                 double* smem,
+                                 Prod* s_prod,
+                                 double* s_alpha,
+                                 int* s_kmax) {
     constexpr int kSt = 2, kFi = TM / 2 / kFragRows, kFj = TN / 16;
-    double* As = smem;                  // [kSt][BK][kLd]: op(A)(m, k) at [k][m]
-    double* Bs = smem + kSt * BK * kLd; // [kSt][BK][kLd]: op(B)(k, n) at [k][n]
+    double* As = smem;                // [kSt][kPanel]: op(A)(m, k) at row_start(k) + m
+    double* Bs = smem + kSt * kPanel; // [kSt][kPanel]: op(B)(k, n) at row_start(k) + n
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
     const int wm = (warp >> 1) * (TM / 2), wn = (warp & 1) * (TN / 2);
+    const int lo = h.lo, hi = h.hi, steps = h.steps, m0 = h.m0, n0 = h.n0, mt = h.mt, nt = h.nt;
     double acc[kFi][kFj][kFragVals];
 #pragma unroll
     for (int i = 0; i < kFi; ++i)
@@ -300,49 +310,63 @@ __device__ inline void tile_body(const Tile& t, const Prod* prods, double* smem,
 #pragma unroll
             for (int e = 0; e < kFragVals; ++e)
                 acc[i][j][e] = 0.0;
-    const int steps = t.steps;
     if (steps > 0) {
-        // the product being copied; the next one is fetched into L1 a product ahead
-        int lp = t.lo, lstep = 0, lk = 0;
-        Prod lx = prods[lp];
-        if (lp + 1 < t.hi)
-            prefetch_l1(prods + lp + 1);
-        PanelPtr pa = panel_ptr<BK, TM>(lx.a, lx.lda, lx.ta != 0, t.m0, t.mt, tid);
-        PanelPtr pb = panel_ptr<BK, TN>(lx.b, lx.ldb, lx.tb == 0, t.n0, t.nt, tid); // op(B)ᵀ is n × k
-        auto load_next = [&](int slot) {
-            if (lp < t.hi) {
-                copy_panel<BK, TM>(pa, lstep, lk, lx.k, lx.a, As + slot * BK * kLd);
-                copy_panel<BK, TN>(pb, lstep, lk, lx.k, lx.b, Bs + slot * BK * kLd);
+        // the product being copied, its depth, the step and depth inside it
+        int lp = lo, k, lk = 0;
+        unsigned lstep = 0;
+        PanelPtr pa, pb;
+        {
+            const Prod x = prods[lo];
+            k = x.k;
+            pa = panel_ptr<BK, TM>(x.a, x.lda, x.ta != 0, m0, mt, tid);
+            pb = panel_ptr<BK, TN>(x.b, x.ldb, x.tb == 0, n0, nt, tid); // op(B)ᵀ is n × k
+            fetch_prod(s_prod + lo % 2, prods + lo, tid);
+            if (lo + 1 < hi)
+                fetch_prod(s_prod + (lo + 1) % 2, prods + lo + 1, tid);
+            copy_panel<BK, TM>(pa, 0, 0, k, As);
+            copy_panel<BK, TN>(pb, 0, 0, k, Bs);
+            if (tid == 0) {
+                s_alpha[0] = x.alpha;
+                s_kmax[0] = min(BK, k);
+            }
+            lk = BK;
+            lstep = 1;
+            cp_async_commit();
+        }
+        // the copies of the next step into buffer slot (after the wait: the next descriptor is in place)
+        const auto load_next = [&](int slot) {
+            if (lk >= k && lp < hi) { // the product is done: the next one
+                lk = 0;
+                lstep = 0;
+                if (++lp < hi) {
+                    const Prod& x = s_prod[lp % 2];
+                    k = x.k;
+                    pa = panel_ptr<BK, TM>(x.a, x.lda, x.ta != 0, m0, mt, tid);
+                    pb = panel_ptr<BK, TN>(x.b, x.ldb, x.tb == 0, n0, nt, tid);
+                    if (lp + 1 < hi)
+                        fetch_prod(s_prod + (lp + 1) % 2, prods + lp + 1, tid);
+                }
+            }
+            if (lp < hi) {
+                copy_panel<BK, TM>(pa, lstep, lk, k, As + slot * kPanel);
+                copy_panel<BK, TN>(pb, lstep, lk, k, Bs + slot * kPanel);
                 if (tid == 0) {
-                    s_alpha[slot] = lx.alpha;
-                    s_kmax[slot] = min(BK, lx.k - lk);
+                    s_alpha[slot] = s_prod[lp % 2].alpha;
+                    s_kmax[slot] = min(BK, k - lk);
                 }
                 lk += BK;
                 ++lstep;
-                if (lk >= lx.k) {
-                    lk = 0;
-                    lstep = 0;
-                    if (++lp < t.hi) {
-                        lx = prods[lp];
-                        pa = panel_ptr<BK, TM>(lx.a, lx.lda, lx.ta != 0, t.m0, t.mt, tid);
-                        pb = panel_ptr<BK, TN>(lx.b, lx.ldb, lx.tb == 0, t.n0, t.nt, tid);
-                        if (lp + 1 < t.hi)
-                            prefetch_l1(prods + lp + 1);
-                    }
-                }
             }
-            cp_async_commit(); // an empty group past the end keeps the count
+            cp_async_commit();
         };
-        load_next(0);
         for (int s = 0; s < steps; ++s) {
-            load_next((s + 1) % kSt);
-            cp_async_wait<1>();
+            cp_async_wait<0>();
             __syncthreads();
             const int slot = s % kSt;
-            const double* A = As + slot * BK * kLd;
-            const double* B = Bs + slot * BK * kLd;
-            mma_step<kFi, kFj, BK>(acc, A, B, s_alpha[slot], s_kmax[slot], wm, wn, t.mt, t.nt, lane);
-            __syncthreads();
+            const double alpha = s_alpha[slot];
+            const int kmax = s_kmax[slot];
+            load_next((s + 1) % kSt);
+            mma_step<kFi, kFj, BK>(acc, As + slot * kPanel, Bs + slot * kPanel, alpha, kmax, wm, wn, lane);
         }
     }
     // The tile through shared memory (the panels are free now): the fragments in, value e of fragment (i, j) at row
@@ -356,47 +380,63 @@ __device__ inline void tile_body(const Tile& t, const Prod* prods, double* smem,
 #pragma unroll
         for (int j = 0; j < kFj; ++j)
 #pragma unroll
-            for (int h = 0; h < kFragVals / 2; ++h) {
-                const int r = wm + kFragRows * i + (lane >> 2) + 8 * h, c = wn + j * 8 + 2 * (lane & 3);
-                *reinterpret_cast<double2*>(Cs + r * kLdC + c) = make_double2(acc[i][j][2 * h], acc[i][j][2 * h + 1]);
+            for (int e = 0; e < kFragVals / 2; ++e) {
+                const int r = wm + kFragRows * i + (lane >> 2) + 8 * e, c = wn + j * 8 + 2 * (lane & 3);
+                *reinterpret_cast<double2*>(Cs + r * kLdC + c) = make_double2(acc[i][j][2 * e], acc[i][j][2 * e + 1]);
             }
     __syncthreads();
     constexpr int kRows = 128 / TN; // rows per pass
     const int col = tid % TN, row0 = tid / TN;
-    const bool in_col = col < t.nt;
-    for (int p = t.ilo; p < t.ihi; ++p) { // the additions, in order
+    if (col >= nt)
+        return;
+    double* const cs0 = Cs + row0 * kLdC + col;
+    const int ilo = tp->ilo, ihi = tp->ihi;
+    for (int p = ilo; p < ihi; ++p) { // the additions, in order
         const Prod x = prods[p];
-        for (int r = row0; r < t.mt; r += kRows)
-            if (in_col)
-                Cs[r * kLdC + col] += x.alpha * x.b[static_cast<long>(t.m0 + r) * x.ldb + t.n0 + col];
+        const double* b = x.b + static_cast<long>(m0 + row0) * x.ldb + n0 + col;
+        const long bstep = static_cast<long>(kRows) * x.ldb;
+        double* cs = cs0;
+#pragma unroll 4
+        for (int r = row0; r < mt; r += kRows, b += bstep, cs += kRows * kLdC)
+            *cs += x.alpha * *b;
     }
-    for (int r = row0; r < t.mt; r += kRows)
-        if (in_col) {
-            double* o = t.c + static_cast<long>(t.m0 + r) * t.ldc + t.n0 + col;
-            const double v = Cs[r * kLdC + col];
-            *o = t.beta ? *o + v : v;
-        }
+    const int ldc = tp->ldc;
+    double* o = tp->c + static_cast<long>(m0 + row0) * ldc + n0 + col;
+    const long ostep = static_cast<long>(kRows) * ldc;
+    const double* cs = cs0;
+    if (tp->beta) {
+#pragma unroll 4
+        for (int r = row0; r < mt; r += kRows, o += ostep, cs += kRows * kLdC)
+            *o += *cs;
+    }
+    else {
+#pragma unroll 4
+        for (int r = row0; r < mt; r += kRows, o += ostep, cs += kRows * kLdC)
+            *o = *cs;
+    }
 }
 
 // One thread block per tile, in the tile's shape.
 template <int BK, int MinBlocks = 1>
 __global__ void __launch_bounds__(128, MinBlocks) tile_kernel(const Tile* tiles, const Prod* prods) {
     extern __shared__ double smem[];
+    __shared__ Prod s_prod[2];
     __shared__ double s_alpha[2];
     __shared__ int s_kmax[2];
-    const Tile t = tiles[blockIdx.x];
-    switch (t.shape) {
+    const Tile* t = tiles + blockIdx.x;
+    const TileHead h{t->m0, t->n0, t->mt, t->nt, t->lo, t->hi, t->steps};
+    switch (t->shape) {
         case 0:
-            tile_body<64, 64, BK>(t, prods, smem, s_alpha, s_kmax);
+            tile_body<64, 64, BK>(t, h, prods, smem, s_prod, s_alpha, s_kmax);
             break;
         case 1:
-            tile_body<64, 32, BK>(t, prods, smem, s_alpha, s_kmax);
+            tile_body<64, 32, BK>(t, h, prods, smem, s_prod, s_alpha, s_kmax);
             break;
         case 2:
-            tile_body<32, 64, BK>(t, prods, smem, s_alpha, s_kmax);
+            tile_body<32, 64, BK>(t, h, prods, smem, s_prod, s_alpha, s_kmax);
             break;
         default:
-            tile_body<32, 32, BK>(t, prods, smem, s_alpha, s_kmax);
+            tile_body<32, 32, BK>(t, h, prods, smem, s_prod, s_alpha, s_kmax);
     }
 }
 
@@ -508,9 +548,18 @@ inline void merge_runs(const std::vector<double*>& c,
     }
 }
 
-// The heaviest tiles first, so the long ones start early.
+// The launch order: the heaviest tiles first, so the long ones start early, and tiles of equal work in the order of
+// their outputs (the blocks' order, which keeps tiles that read the same operands together). A total order: the same
+// launch order whatever the sort.
+inline bool tile_before(const Tile& x, const Tile& y) {
+    if (x.work != y.work)
+        return x.work > y.work;
+    if (x.c != y.c)
+        return x.c < y.c;
+    return x.m0 != y.m0 ? x.m0 < y.m0 : x.n0 < y.n0;
+}
 inline void order_tiles(std::vector<Tile>& tiles) {
-    std::stable_sort(tiles.begin(), tiles.end(), [](const Tile& x, const Tile& y) { return x.work > y.work; });
+    std::sort(tiles.begin(), tiles.end(), tile_before);
 }
 
 } // namespace compop::tile

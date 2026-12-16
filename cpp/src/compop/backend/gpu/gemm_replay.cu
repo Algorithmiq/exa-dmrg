@@ -16,6 +16,7 @@
 // executor issues them, grouped GEMMs and cuTENSOR block-sparse contractions.
 #include "compop/backend/gemm_replay.hpp"
 
+#include "compop/backend/gpu/gather_kernel.cuh"
 #include "compop/backend/gpu/port.hpp"
 #include "compop/backend/gpu/tile_kernel.cuh"
 
@@ -23,8 +24,11 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <limits>
 #include <map>
+#include <queue>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -264,6 +268,32 @@ struct Device::Impl {
                                     std::vector<tile::Prod>(flat.begin() + lo[g], flat.begin() + lo[g + 1]),
                                     {});
             tile::order_tiles(tiles);
+            if (std::getenv("COMPOP_REPLAY_TILE_STATS")) {
+                // the balance of the launch: the tiles (work = steps) in launch order onto 528 block slots, each
+                // to the slot that frees first, against the even share
+                std::priority_queue<double, std::vector<double>, std::greater<double>> slot;
+                for (int i = 0; i < 528; ++i)
+                    slot.push(0.0);
+                double sum = 0, mx = 0, span = 0;
+                for (const tile::Tile& t : tiles) {
+                    const double w = t.steps + 0.25 * (t.ihi - t.ilo);
+                    sum += w;
+                    mx = std::max(mx, w);
+                    const double end = slot.top() + w;
+                    slot.pop();
+                    slot.push(end);
+                    span = std::max(span, end);
+                }
+                std::printf(
+                    "   tile program %zu: %zu tiles, %.0f steps (longest %.0f), on 528 slots: span %.0f = %.2f x "
+                    "the even share\n",
+                    si,
+                    tiles.size(),
+                    sum,
+                    mx,
+                    span,
+                    sum > 0 ? span / (sum / 528.0) : 0.0);
+            }
             FusedStep& f = fused[si];
             f.n = static_cast<int>(tiles.size());
             if (!tiles.empty()) {
@@ -1291,6 +1321,80 @@ void Device::exec_cutensor_step(const std::vector<BsStep>& steps, std::size_t s,
     const BsTiming t = run_cutensor(one, o, reproducible);
     if (t.failed)
         throw std::runtime_error("cuTENSOR refused a contraction: " + t.error);
+}
+
+double Device::run_gather(const Gather& g, int reps) {
+    Impl& im = *impl_;
+    const std::size_t ng = g.soff.size();
+    if (ng == 0 || g.chunk_lo.size() < 2)
+        return 0.0;
+    // the executor's descriptor layout: soff, len, elo, ehi, the work-chunk prefix (+ its total), nt
+    std::vector<int> gi(6 * ng + 1);
+    long acc = 0;
+    for (std::size_t i = 0; i < ng; ++i) {
+        gi[i] = g.soff[i];
+        gi[ng + i] = g.len[i];
+        gi[2 * ng + i] = g.elo[i];
+        gi[3 * ng + i] = g.ehi[i];
+        gi[4 * ng + i] = static_cast<int>(acc);
+        acc += (g.len[i] + gather::kRedChunk - 1) / gather::kRedChunk;
+    }
+    gi[5 * ng] = static_cast<int>(acc);
+    std::copy(g.nt.begin(), g.nt.end(), gi.begin() + 5 * static_cast<long>(ng) + 1);
+    int *d = nullptr, *dv = nullptr;
+    double* dz = nullptr;
+    ck(cudaMalloc(&d, gi.size() * sizeof(int)), "malloc gather groups");
+    ck(cudaMalloc(&dv, g.voff.size() * sizeof(int)), "malloc gather sources");
+    ck(cudaMalloc(&dz, g.zeta.size() * sizeof(double)), "malloc gather weights");
+    ck(cudaMemcpy(d, gi.data(), gi.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D gather groups");
+    ck(cudaMemcpy(dv, g.voff.data(), g.voff.size() * sizeof(int), cudaMemcpyHostToDevice), "H2D gather sources");
+    ck(cudaMemcpy(dz, g.zeta.data(), g.zeta.size() * sizeof(double), cudaMemcpyHostToDevice), "H2D gather weights");
+    const double* psi = im.buf[static_cast<std::size_t>(g.psi_buf)];
+    const double* u = im.buf[static_cast<std::size_t>(g.u_buf)];
+    double* v = im.buf[static_cast<std::size_t>(g.v_buf)];
+    const auto pass = [&] {
+        for (std::size_t c = 0; c + 1 < g.chunk_lo.size(); ++c) {
+            const int lo = g.chunk_lo[c], hi = g.chunk_lo[c + 1];
+            if (hi <= lo)
+                continue;
+            const long nchunk = static_cast<long>(gi[4 * ng + static_cast<std::size_t>(hi)]) - gi[4 * ng + lo];
+            const int blocks = static_cast<int>(std::min<long>(nchunk > 0 ? nchunk : 1, 131072));
+            gather::red_gather_kernel<<<blocks, 128>>>(psi,
+                                                       u,
+                                                       v,
+                                                       d + lo,
+                                                       d + ng + lo,
+                                                       d + 2 * ng + lo,
+                                                       d + 3 * ng + lo,
+                                                       d + 4 * ng + lo,
+                                                       dv,
+                                                       dz,
+                                                       nullptr,
+                                                       nullptr,
+                                                       d + 5 * ng + 1 + lo,
+                                                       hi - lo,
+                                                       nchunk,
+                                                       1,
+                                                       /*assign=*/1);
+        }
+    };
+    pass();
+    ck(cudaDeviceSynchronize(), "gather warm-up");
+    float best = std::numeric_limits<float>::infinity();
+    for (int rep = 0; rep < std::max(1, reps); ++rep) {
+        ck(cudaEventRecord(im.t0, 0), "t0");
+        pass();
+        ck(cudaEventRecord(im.t1, 0), "t1");
+        ck(cudaEventSynchronize(im.t1), "sync");
+        float ms = 0;
+        ck(cudaEventElapsedTime(&ms, im.t0, im.t1), "elapsed");
+        best = std::min(best, ms);
+    }
+    ck(cudaGetLastError(), "gather kernel");
+    cudaFree(d);
+    cudaFree(dv);
+    cudaFree(dz);
+    return best * 1e-3;
 }
 
 std::vector<double> Device::read(const Ref& r, long n) const {
