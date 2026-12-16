@@ -265,6 +265,21 @@ SPlacer shape_placer(Place& place, int side) {
     };
 }
 
+// The rows of the S keys summed over the ranks, every rank having costed its own keys.
+void sum_rows(const Distribution& dist, const std::vector<std::vector<double>*>& out, std::size_t nsec) {
+    if (dist.size() == 1 || out.empty())
+        return;
+    std::vector<double> all;
+    all.reserve(out.size() * nsec);
+    for (const std::vector<double>* rows : out)
+        all.insert(all.end(), rows->begin(), rows->end());
+    dist.sum_host(all.data(), all.size());
+    for (std::size_t k = 0; k < out.size(); ++k)
+        std::copy(all.begin() + static_cast<long>(k * nsec),
+                  all.begin() + static_cast<long>((k + 1) * nsec),
+                  out[k]->begin());
+}
+
 // Every rank's GEMM flops of its own terms among h.terms and post, in the groups the plan expands them
 // in (by_key: the terms of one cost key together; Cost::load), summed in a fixed order so that the
 // placement does not move from run to run; one all-gather.
@@ -279,7 +294,11 @@ std::vector<double> rank_loads(const CompH& h,
         for (const HTerm& t : *tl)
             if (t.owner == dist.rank())
                 mine.push_back(&t);
-    double own = tc.load(mine, by_key);
+    double own = 0.0;
+    {
+        CProfScope _l("build/compS-split/loads");
+        own = tc.load(mine, by_key);
+    }
     std::vector<double> load(static_cast<std::size_t>(dist.size()), 0.0);
     dist.allgather_host(&own, load.data(), 1);
     return load;
@@ -311,13 +330,17 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
             keys.push_back({&kv.first, kv.second});
             out.push_back(&c.rows[kv.first]);
         }
-        // one key per thread, its rows summed in a fixed order
+        CProfScope _r("build/compS-split/rows");
+        // the keys in turn over the ranks, one key per thread, its rows summed in a fixed order; the
+        // rows then summed over the ranks (one rank's values and zeros: exact)
+        const std::size_t nsec = (s_left ? h.sysSecs : h.envSecs).size();
+        for (std::vector<double>* rows : out)
+            rows->assign(nsec, 0.0);
 #pragma omp parallel for schedule(dynamic, 1)
-        for (long k = 0; k < static_cast<long>(keys.size()); ++k) {
+        for (long k = dist.rank(); k < static_cast<long>(keys.size()); k += dist.size()) {
             const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
             const std::vector<Fac>& cre = (s_left ? h.env.cre : h.sys.cre).at(*key).facs;
             std::vector<double>& rows = *out[static_cast<std::size_t>(k)];
-            rows.assign((s_left ? h.sysSecs : h.envSecs).size(), 0.0);
             // the key's terms, expanded as the plan expands them (one group with a cost key)
             TermList ts;
             for (const Fac& a : *facs)
@@ -334,6 +357,7 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
                 for (const HTerm* t : group)
                     tc.s_rows(*t, s_left, rows);
         }
+        sum_rows(dist, out, nsec);
         sp[side] = dist.s_split(c, run.cfg, &load, by_host);
         return &sp[side];
     };
@@ -379,12 +403,16 @@ void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool regio
             out.push_back(&c.rows[kv.first]);
         }
         const std::map<std::array<int, 2>, DotOp>& cre_of = s_left ? h.env.cre : h.sys.cre;
-        // one key per thread, its rows summed in a fixed order
+        CProfScope _r("build/compS-split/rows");
+        // the keys in turn over the ranks, one key per thread, its rows summed in a fixed order; the
+        // rows then summed over the ranks (one rank's values and zeros: exact)
+        const std::size_t nsec = (s_left ? h.sysSecs : h.envSecs).size();
+        for (std::vector<double>* rows : out)
+            rows->assign(nsec, 0.0);
 #pragma omp parallel for schedule(dynamic, 1)
-        for (long k = 0; k < static_cast<long>(keys.size()); ++k) {
+        for (long k = dist.rank(); k < static_cast<long>(keys.size()); k += dist.size()) {
             const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
             std::vector<double>& rows = *out[static_cast<std::size_t>(k)];
-            rows.assign((s_left ? h.sysSecs : h.envSecs).size(), 0.0);
             const auto ci = cre_of.find({(*key)[0], 0});
             if (ci == cre_of.end())
                 continue;
@@ -405,6 +433,7 @@ void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool regio
                 for (const HTerm* t : group)
                     tc.s_rows(*t, s_left, rows);
         }
+        sum_rows(dist, out, nsec);
         sp[side] = dist.s_split(c, run.cfg, &load, by_host);
         return &sp[side];
     };

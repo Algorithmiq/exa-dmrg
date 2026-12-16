@@ -36,6 +36,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -875,7 +876,10 @@ GpuExecutor::GpuExecutor(const MatvecPlan& plan, const GpuBondCtx* op_ctx, int k
     const double t_sched0 = prof ? bsprof_now() : 0.0;
     if (prof)
         cprof_add("mvctor/upload", t_sched0 - t_up0);
-    ExecSchedule sched = im.schedule(plan, r);
+    ExecSchedule sched = [&] {
+        CProfScope _s("mvctor/schedule");
+        return im.schedule(plan, r);
+    }();
     im.dump_path = gemm_dump_target();
     if (!im.dump_path.empty()) {
         GemmDumpRoutes routes;
@@ -1631,6 +1635,7 @@ void GpuExecutor::Impl::alloc_buffers(const MatvecPlan& plan, const ExecSchedule
 
 void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, ExecSchedule sched) {
     Impl& im = *this;
+    auto _red = std::make_unique<CProfScope>("mvctor/red-descriptors");
     bool red_windows = false; // a reduction adds into a window of its σ block (the matvec by cells)
     // ζ-reduction descriptors, one group per σ block of a chunk (the schedule's reduction runs):
     // the entry arrays (v_off, ζ) in run order, per group [σ-offset | len | entry-lo | entry-hi].
@@ -1859,11 +1864,16 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
     const bool batched = !im.fused || im.kcap > 1;
     std::vector<const double*> hA1, hB1, hA2, hB2;
     std::vector<double*> hC1, hC2;
-    bind_stage(false, sched.g1, sched.g1_order, &im.d_A1, &im.d_B1, &im.d_C1, 16, hA1, hB1, hC1, batched);
-    bind_stage(true, sched.g2, sched.g2_order, &im.d_A2, &im.d_B2, &im.d_C2, 19, hA2, hB2, hC2, batched);
+    _red.reset();
+    {
+        CProfScope _p("mvctor/pointers");
+        bind_stage(false, sched.g1, sched.g1_order, &im.d_A1, &im.d_B1, &im.d_C1, 16, hA1, hB1, hC1, batched);
+        bind_stage(true, sched.g2, sched.g2_order, &im.d_A2, &im.d_B2, &im.d_C2, 19, hA2, hB2, hC2, batched);
+    }
     im.n_g1 = static_cast<int>(sched.g1_order.size());
     im.n_g2 = static_cast<int>(sched.g2_order.size());
     if (im.fused) {
+        CProfScope _t("mvctor/tiles");
         // A run's entry as a row-major product: the stage's arrays hold X (Ψ or U) in A at stage 1 and
         // in B at stage 2, and a run whose operand side is not the stage's own swaps them (run_stage).
         const auto prod_of = [](const GemmRun& g, bool stage2, const double* a, const double* b) {
@@ -1915,22 +1925,23 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                                      shape});
                 });
             }
-            std::stable_sort(tiles.begin() + static_cast<long>(t0),
-                             tiles.end(),
-                             [](const tile::Tile& x, const tile::Tile& y) { return x.work > y.work; });
+            // the launch order only: every tile sums its products in their order whichever runs first
+            std::sort(tiles.begin() + static_cast<long>(t0), tiles.end(), [](const tile::Tile& x, const tile::Tile& y) {
+                return x.work > y.work;
+            });
         };
         const std::size_t nck = sched.chunks.size();
-        std::vector<std::vector<tile::Tile>> ctiles(nck);
-        std::vector<std::vector<tile::Prod>> cprods(nck);
-        std::vector<int> c2(nck, 0); // per chunk: its first stage-2 tile in ctiles
+        // per chunk c the programs of stage 1 (2c) and stage 2 (2c + 1), built in parallel
+        std::vector<std::vector<tile::Tile>> ctiles(2 * nck);
+        std::vector<std::vector<tile::Prod>> cprods(2 * nck);
 #pragma omp parallel for schedule(dynamic, 1)
-        for (std::size_t c = 0; c < nck; ++c) {
-            const ExecChunk& ck = sched.chunks[c];
-            std::vector<tile::Tile>& tiles = ctiles[c];
-            std::vector<tile::Prod>& prods = cprods[c];
-            // stage 1: one block per U slot (the entries sorted by their U offset), its entries in run
-            // order; the slot's first entry decides whether the block overwrites it
-            {
+        for (std::size_t cs = 0; cs < 2 * nck; ++cs) {
+            const ExecChunk& ck = sched.chunks[cs / 2];
+            std::vector<tile::Tile>& tiles = ctiles[cs];
+            std::vector<tile::Prod>& prods = cprods[cs];
+            if (cs % 2 == 0) {
+                // stage 1: one block per U slot (the entries sorted by their U offset), its entries in
+                // run order; the slot's first entry decides whether the block overwrites it
                 const int q0 = ck.g1_lo < ck.g1_hi ? sched.g1[static_cast<std::size_t>(ck.g1_lo)].lo : 0;
                 const int q1 = ck.g1_lo < ck.g1_hi ? sched.g1[static_cast<std::size_t>(ck.g1_hi) - 1].hi : 0;
                 std::vector<const GemmRun*> run_of(static_cast<std::size_t>(q1 - q0));
@@ -1963,11 +1974,10 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
                 }
                 cut(tiles, prods, by_block, lo, {}, std::vector<int>(lo.size(), 0), c_of, mnl, beta);
             }
-            c2[c] = static_cast<int>(tiles.size());
-            // stage 2 into σ: per V block the σ blocks the chunk reduces it into (sorted by V offset);
-            // the reductions of U slots, and of V slots no stage-2 product writes (the pre-sums of terms
-            // with the identity on both blocks), are additions of their σ block
-            {
+            else {
+                // stage 2 into σ: per V block the σ blocks the chunk reduces it into (sorted by V
+                // offset); the reductions of U slots, and of V slots no stage-2 product writes (the
+                // pre-sums of terms with the identity on both blocks), are additions of their σ block
                 const int q0 = ck.g2_lo < ck.g2_hi ? sched.g2[static_cast<std::size_t>(ck.g2_lo)].lo : 0;
                 const int q1 = ck.g2_lo < ck.g2_hi ? sched.g2[static_cast<std::size_t>(ck.g2_hi) - 1].hi : 0;
                 std::vector<long> written;
@@ -2066,9 +2076,9 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         }
         // the chunks' programs end to end, the product indices moved by the products before them
         std::size_t nt = 0, np = 0;
-        for (std::size_t c = 0; c < nck; ++c) {
-            nt += ctiles[c].size();
-            np += cprods[c].size();
+        for (std::size_t cs = 0; cs < 2 * nck; ++cs) {
+            nt += ctiles[cs].size();
+            np += cprods[cs].size();
         }
         std::vector<tile::Tile> tiles;
         std::vector<tile::Prod> prods;
@@ -2076,20 +2086,19 @@ void GpuExecutor::Impl::bind(const MatvecPlan& plan, const OperandRoutes& r, Exe
         prods.reserve(np);
         im.f1.assign(nck + 1, 0);
         im.f2.assign(nck, 0);
-        for (std::size_t c = 0; c < nck; ++c) {
+        for (std::size_t cs = 0; cs < 2 * nck; ++cs) {
             const int pb = static_cast<int>(prods.size());
-            im.f1[c] = static_cast<int>(tiles.size());
-            im.f2[c] = im.f1[c] + c2[c];
-            for (tile::Tile t : ctiles[c]) {
+            (cs % 2 == 0 ? im.f1[cs / 2] : im.f2[cs / 2]) = static_cast<int>(tiles.size());
+            for (tile::Tile t : ctiles[cs]) {
                 t.lo += pb;
                 t.hi += pb;
                 t.ilo += pb;
                 t.ihi += pb;
                 tiles.push_back(t);
             }
-            prods.insert(prods.end(), cprods[c].begin(), cprods[c].end());
-            ctiles[c] = {};
-            cprods[c] = {};
+            prods.insert(prods.end(), cprods[cs].begin(), cprods[cs].end());
+            ctiles[cs] = {};
+            cprods[cs] = {};
         }
         im.f1[nck] = static_cast<int>(tiles.size());
         im.d_ft = static_cast<tile::Tile*>(pool_get(30, std::max<std::size_t>(tiles.size(), 1) * sizeof(tile::Tile)));

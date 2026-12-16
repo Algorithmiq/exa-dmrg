@@ -291,29 +291,40 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
         s.chunks[static_cast<std::size_t>(c)].cform_hi = static_cast<int>(s.cform.size());
     }
 
-    // The GEMM runs and the reduction groups, chunk by chunk in parallel (chunks reuse the same
-    // U/V offsets, so nothing groups across them), concatenated in chunk order.
+    // The GEMM runs and the reduction groups, chunk by chunk (chunks reuse the same U/V offsets, so
+    // nothing groups across them), the four parts of every chunk in parallel, concatenated in chunk
+    // order.
     std::vector<Frag> f1(static_cast<std::size_t>(nck)), f2(static_cast<std::size_t>(nck));
     std::vector<RedFrag> fr(static_cast<std::size_t>(nck)), fp(static_cast<std::size_t>(nck));
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int c = 0; c < nck; ++c) {
+    for (int t = 0; t < 4 * nck; ++t) {
+        const int c = t / 4;
         const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
-        stage_runs(
-            strategy_,
-            lanes,
-            ck.g1_lo,
-            ck.g1_hi,
-            [&](int i) { return key_g1(plan.g1[static_cast<std::size_t>(i)], st); },
-            f1[static_cast<std::size_t>(c)]);
-        stage_runs(
-            strategy_,
-            lanes,
-            ck.g2_lo,
-            ck.g2_hi,
-            [&](int i) { return key_g2(plan, plan.g2[static_cast<std::size_t>(i)], st); },
-            f2[static_cast<std::size_t>(c)]);
-        reduce_runs(plan.red, ck.red_lo, ck.red_hi, fr[static_cast<std::size_t>(c)]);
-        reduce_runs(plan.pre, ck.pre_lo, ck.pre_hi, fp[static_cast<std::size_t>(c)]);
+        switch (t % 4) {
+            case 0:
+                stage_runs(
+                    strategy_,
+                    lanes,
+                    ck.g1_lo,
+                    ck.g1_hi,
+                    [&](int i) { return key_g1(plan.g1[static_cast<std::size_t>(i)], st); },
+                    f1[static_cast<std::size_t>(c)]);
+                break;
+            case 1:
+                stage_runs(
+                    strategy_,
+                    lanes,
+                    ck.g2_lo,
+                    ck.g2_hi,
+                    [&](int i) { return key_g2(plan, plan.g2[static_cast<std::size_t>(i)], st); },
+                    f2[static_cast<std::size_t>(c)]);
+                break;
+            case 2:
+                reduce_runs(plan.red, ck.red_lo, ck.red_hi, fr[static_cast<std::size_t>(c)]);
+                break;
+            default:
+                reduce_runs(plan.pre, ck.pre_lo, ck.pre_hi, fp[static_cast<std::size_t>(c)]);
+        }
     }
     s.g1_order.reserve(plan.g1.size());
     s.g2_order.reserve(plan.g2.size());

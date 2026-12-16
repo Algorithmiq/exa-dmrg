@@ -131,6 +131,8 @@ struct ProfSnap {
     double g_submit = 0;             // grow: the wait for the spill writer
     // The matvec constructor's operand resolution, upload, region release and buffers.
     double mc_res = 0, mc_up = 0, mc_rel = 0, mc_buf = 0;
+    double mc_sch = 0, mc_red = 0, mc_ptr = 0, mc_til = 0; // ctorGroup: schedule, descriptors, pointers, tiles
+    double b_sload = 0, b_srows = 0;                       // the S split: the ranks' loads, the S keys' rows
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;

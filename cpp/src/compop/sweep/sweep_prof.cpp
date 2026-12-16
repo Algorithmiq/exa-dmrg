@@ -204,6 +204,12 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.mc_up = cprof_get("mvctor/upload");
     s.mc_rel = cprof_get("mvctor/release");
     s.mc_buf = cprof_get("mvctor/buffers");
+    s.mc_sch = cprof_get("mvctor/schedule");
+    s.mc_red = cprof_get("mvctor/red-descriptors");
+    s.mc_ptr = cprof_get("mvctor/pointers");
+    s.mc_til = cprof_get("mvctor/tiles");
+    s.b_sload = cprof_get("build/compS-split/loads");
+    s.b_srows = cprof_get("build/compS-split/rows");
     s.g_unpark = cprof_get("grow/unpark");
     s.g_spill = cprof_get("grow/ab_spill");
     s.g_submit = cprof_get("grow/ab_submit");
@@ -1152,6 +1158,8 @@ void prof_emit_summary(const RunContext &ctx,
     const double b_scost = b_split > 0.0 ? nz(b_split - b_csfg) : 0.0;
     const double b_terms = nz(b_su2t - b_split);
     kid(2, "S split (costs, placement)", "[CPU]", b_scost);
+    kid(4, "loads (own terms)", "[CPU]", dl(a.b_sload, b.b_sload));
+    kid(4, "rows (S keys)", "[CPU]", dl(a.b_srows, b.b_srows));
     kid(2, "SU(2) terms", "[CPU]", b_terms);
     kid(2,
         "(other)",
@@ -1230,6 +1238,10 @@ void prof_emit_summary(const RunContext &ctx,
     kid(6, "release (regions, park)", "[IO]", dl(a.mc_rel, b.mc_rel));
     kid(6, "buffers", "[GPU]", dl(a.mc_buf, b.mc_buf));
     kid(4, "ctorGroup", "[CPU]", h_grp);
+    kid(6, "schedule", "[CPU]", dl(a.mc_sch, b.mc_sch));
+    kid(6, "reduction descriptors", "[CPU·IO]", dl(a.mc_red, b.mc_red));
+    kid(6, "pointer arrays", "[CPU·IO]", dl(a.mc_ptr, b.mc_ptr));
+    kid(6, "tile programs", "[CPU·IO]", dl(a.mc_til, b.mc_til));
     kid(4, "ctorForm", "[GPU]", h_form);
     kid(4, "apply host (launch, sync)", "[CPU]", h_ahost);
     kid(4, "graph build", "[CPU]", h_graph);
