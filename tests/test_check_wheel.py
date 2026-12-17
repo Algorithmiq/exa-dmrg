@@ -21,8 +21,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import ModuleType
+from typing import TYPE_CHECKING
 from unittest import mock
+
+if TYPE_CHECKING:
+    from types import ModuleType
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "cibw" / "check_wheel.py"

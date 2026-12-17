@@ -82,9 +82,8 @@ int main() {
 
     // refused on every rank alike, before any MPI call, so no rank is left waiting
     CHECK(refuses([&] { mpi.allgather(all.data(), all.data(), 1, MpiType::Int, comm.handle); }));
-    CHECK(refuses([&] {
-        mpi.reduce_scatter_block(blocks.data(), blocks.data(), 1, MpiType::Double, MpiOp::Sum, comm.handle);
-    }));
+    CHECK(refuses(
+        [&] { mpi.reduce_scatter_block(blocks.data(), blocks.data(), 1, MpiType::Double, MpiOp::Sum, comm.handle); }));
 
     return dmrg_test::summary();
 }
