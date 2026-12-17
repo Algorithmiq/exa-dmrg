@@ -466,11 +466,14 @@ has its digests, and `tools/cibw/check_manylinux_pin.py`, which the job runs fir
 Dependabot moves cibuildwheel without them), and the wheel jobs
 unpack the archive in cibuildwheel's container (`EXA_DMRG_OPENBLAS_ARCHIVE`); a build on your
 machine builds it in the container. Main caches the archive under the hash of the two scripts, so
-the other runs skip the build of about 11 minutes until a script changes; a release builds it. On macOS it is Homebrew's, and the macOS wheel job doesn't wait for
-`build-openblas`. The OpenMP build of OpenBLAS 0.3.15
-sets the OpenMP thread count with the BLAS one, so `blas_set_threads` sets it back.
-`tools/cibw/check_blas.py`, in the tests of every wheel, checks both: the bundled OpenBLAS is the
-OpenMP build, and the OpenMP thread count is `OMP_NUM_THREADS` after the engine's load and after a short solve.
+the other runs skip the build of about 11 minutes until a script changes; a release builds it. On
+macOS it is Homebrew's, and the macOS wheel job doesn't wait for `build-openblas`. An OpenMP build
+of OpenBLAS sets the OpenMP thread count with the BLAS one, so `blas_set_threads` sets it back.
+0.3.34 keeps the BLAS thread count it is set to, where 0.3.15 sets it to OpenMP's at every call
+outside a parallel region and lowers the OpenMP thread count to its `MAX_THREADS`, 128.
+`tools/cibw/check_blas.py`, in the tests of every wheel, checks the bundled OpenBLAS is the OpenMP
+build, that the OpenMP thread count is `OMP_NUM_THREADS` after the engine's load and after a short
+solve, and that BLAS has one thread after a matrix product and after the solve.
 
 **macOS.** The wheel needs macOS 15 (`MACOSX_DEPLOYMENT_TARGET` in `[tool.cibuildwheel.macos]`),
 which the Homebrew builds of libomp and OpenBLAS that delocate bundles in it are built for.

@@ -21,7 +21,7 @@ ignores, and the pthreads build would run its own threads beside OpenMP's. The c
 engine, whose load pins BLAS to one thread, then checks that OpenMP still has OMP_NUM_THREADS
 threads: an OpenMP build of OpenBLAS changes the count, and the engine has to set it back. After a
 matrix product, BLAS must still have one thread: OpenBLAS 0.3.15 resets it to the OpenMP count at
-every call, 0.3.34 keeps the count it was set to. The OpenMP count is checked again after a short
+every call, 0.3.34 keeps the count it was set to. Both counts are checked again after a short
 solve, whose warm-up raises the BLAS threads and restores them.
 """
 
@@ -150,6 +150,11 @@ def main() -> int:
     if threads != expected:
         errors.append(
             f"OpenMP has {threads} threads after a solve, OMP_NUM_THREADS is {expected}"
+        )
+    blas_threads = openblas.openblas_get_num_threads()
+    if blas_threads != 1:
+        errors.append(
+            f"BLAS has {blas_threads} threads after a solve, not the pinned 1"
         )
     for error in errors:
         print(f"check_blas.py: {error}")
