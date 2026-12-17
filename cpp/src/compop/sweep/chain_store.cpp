@@ -79,7 +79,7 @@ ChainStore::ChainStore(const RunContext& ctx,
     }
     if (ab_off_) {
         abw = std::make_unique<AbWriter>(*pager);
-        if (ctx.cfg.ab_prefetch_bytes != 0)
+        if (ctx.cfg.ab_prefetch_bytes != 0 && !ctx.cfg.sync_io) // sync_io: a hydration reads its file itself
             abp = std::make_unique<AbPrefetch>(*pager, *abw);
         if (ctx.comm.root())
             std::fprintf(stderr, "[compop] A/B host-offload: ON (stubs + pager spill)\n");

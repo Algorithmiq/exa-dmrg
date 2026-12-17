@@ -39,7 +39,8 @@ opposite direction
 declared in
 [`cpp/include/compop/backend/transfer.hpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/include/compop/backend/transfer.hpp)).
 The upload of a context, the move of a context to host memory (@sec-gpu-residency) and the
-pair operators read back from disk go through it. The executor of the matrix–vector product
+pair operators read back from disk go through it, and use synchronous copies instead under
+`sync_io` (`COMPOP_SYNC_IO`). The executor of the matrix–vector product
 copies its operators through a pair of its own in
 [`cpp/src/compop/backend/gpu/comp_bs.cu`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/backend/gpu/comp_bs.cu).
 
