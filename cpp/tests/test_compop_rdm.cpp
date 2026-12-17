@@ -32,6 +32,8 @@
 
 using namespace compop;
 
+extern "C" int openblas_get_num_threads(void) __attribute__((weak));
+
 namespace {
 int failures = 0;
 void gate(bool ok, const char* what) {
@@ -64,6 +66,9 @@ int main(int argc, char** argv) {
         Session sess(fd, fd.nelec, 0, so);
         const double e = sess.compute(64, 4);
         const RdmResults& r = sess.rdms();
+        // the BLAS threads are one outside a large LAPACK call, the RDMs' too
+        if (openblas_get_num_threads)
+            gate(openblas_get_num_threads() == 1, "BLAS left with more than one thread after the RDMs");
         auto d1 = [&](const std::vector<double>& g, int p, int q) { return g[static_cast<std::size_t>(p) * K + q]; };
         auto d2 = [&](const std::vector<double>& g, int p, int q, int rr, int s) {
             return g[((static_cast<std::size_t>(p) * K + q) * K + rr) * K + s];
