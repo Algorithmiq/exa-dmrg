@@ -1257,6 +1257,26 @@ set_tests_properties(
     SKIP_REGULAR_EXPRESSION
       "SKIP:"
 )
+# no_gpu_mpi2 — a run that asks for the GPU, with the device left to the engine, on ranks that see
+# none: the host path as on one rank, not the one-card-per-rank error (#185), and no "selecting GPU"
+# warning from a run on the host (#187). The empty CUDA_VISIBLE_DEVICES hides the cards of a GPU
+# runner, so it runs everywhere.
+add_test(
+  NAME no_gpu_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- ${Python_EXECUTABLE} -u -m mpi4py
+    ${PROJECT_SOURCE_DIR}/tests/no_gpu_mpi.py
+)
+set_tests_properties(
+  no_gpu_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "CUDA_VISIBLE_DEVICES=;${COMPOP_MPI_ENV}"
+    SKIP_REGULAR_EXPRESSION
+      "SKIP:"
+    FAIL_REGULAR_EXPRESSION
+      "selecting GPU [0-9-]+ failed"
+)
 # The host engine above one rank with truncated, out-of-core blocks (U(1) and SU(2)): the stores
 # distributed and the foreign cre/des read through windows, the energy and 1-RDM the one-rank ones.
 add_test(
@@ -1691,6 +1711,7 @@ set_property(
     mps_dets_mpi2
     mps_dets_mpi3
     comm_self_mpi2
+    no_gpu_mpi2
     compop_host_dist_mpi2
     compop_host_dist_np3
     parentless_grow_2rank

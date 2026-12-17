@@ -15,12 +15,13 @@
 // One GPU per rank (comm/gpu_layout.hpp): the device a rank takes when the caller chose none, and
 // the classification behind the check that every rank holds its own card. Every fault below is a
 // launch that runs and hangs, so a fault missed here costs an allocation with no diagnosis.
-// Needs no device and no second rank.
+// Needs no device and no second rank: tests/no_gpu_mpi.py runs the setup above one rank.
 // Usage: test_compop_gpu_layout
 #include <cstdio>
 #include <string>
 #include <vector>
 
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/gpu_layout.hpp"
 #include "compop/comm/mpi.hpp"
 
@@ -90,6 +91,12 @@ int main() {
         gate(compop_local_gpu_device() == -1, "compop_local_gpu_device at one rank: the runtime default");
         compop_check_one_gpu_per_rank(0, true); // no-op at one rank
         gate(true, "compop_check_one_gpu_per_rank at one rank is a no-op");
+
+        if (!gpu_available()) {
+            std::printf("[gpu_layout] the setup of a run without a card\n");
+            gate(compop_gpu_setup(3, false, true) == -1, "a run on the host does not select the index it was given");
+            gate(compop_gpu_setup(3, true, true) == -1, "a run on the GPU does not select the index it was given");
+        }
     }
 
     std::printf(failures ? "FAIL (%d)\n" : "OK\n", failures);

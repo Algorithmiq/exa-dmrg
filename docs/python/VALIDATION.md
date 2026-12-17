@@ -282,7 +282,7 @@ All by design:
 | `noise` | supported | per-sweep schedule; deterministic, no RNG |
 | `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | never | SZ only — ⟨S²⟩ is *measured*, not imposed |
-| running without a GPU | unsupported | GPU-only by design |
+| running without a GPU | supported | a run where no rank sees a device computes on the host, on one rank or several |
 
 Because the engine is SZ, a *restricted* CASSCF here is not spin-adapted either: it targets
 `(N, 2Sz)` and can in principle land on a spin-contaminated solution an SU(2) code could not.

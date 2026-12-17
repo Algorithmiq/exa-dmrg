@@ -1071,7 +1071,7 @@ Deliberately out, all by design:
 | `noise` | supported | per-sweep schedule, @sec-noise: deterministic (no RNG), so bit-reproducibility survives |
 | `twodot_to_onedot` | n/a | two-site only |
 | S²-adapted (SU(2)) solve | supported, `sym='su2'` | $2S = n_\alpha - n_\beta$ of `nelecas`, restricted orbitals only, @sec-su2; noise and CI guesses are U(1) only; the exported state and its determinants are the $2S_z = 2S$ member |
-| running without a GPU | unsupported | GPU-only by design |
+| running without a GPU | supported | a run where no rank sees a device computes on the host, on one rank or several |
 
 ## Validation
 
