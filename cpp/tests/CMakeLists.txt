@@ -46,6 +46,8 @@ set_tests_properties(
   PROPERTIES
     ENVIRONMENT
       "OMP_NUM_THREADS=3"
+    ENVIRONMENT_MODIFICATION
+      "OPENBLAS_NUM_THREADS=unset:"
 )
 
 # Wigner symbols and the recoupling scalars vs the Python oracle's exact values.
