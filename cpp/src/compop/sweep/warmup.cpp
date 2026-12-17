@@ -31,7 +31,6 @@
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/coupled.hpp"
-#include "compop/core/linalg.hpp" // blas_set_threads
 #include "compop/core/matrix.hpp"
 #include "compop/decimate/renorm_bs.hpp" // blockc_from_dense
 #include "compop/dist/distribution.hpp"
@@ -252,12 +251,12 @@ Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& 
 
 bool Warmup::run(const StartState& start, WarmupSeeder& seeder) {
     if (start.trial_sys()) {
-        blas_set_threads(omp_get_max_threads());
+        blas_.emplace(omp_get_max_threads());
         grow_sys(seeder);
         return true;
     }
     if (start.kind == StartKind::Fresh || start.kind == StartKind::TrialEnv) {
-        blas_set_threads(omp_get_max_threads());
+        blas_.emplace(omp_get_max_threads());
         grow_env(seeder);
         return true;
     }
@@ -275,7 +274,7 @@ void Warmup::finish() {
     // malloc_trim returns them and the sweep starts at its true floor instead of inheriting the
     // warm-up's high-water mark.
     malloc_trim_if_supported();
-    blas_set_threads(1);
+    blas_.reset();
 }
 
 void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
