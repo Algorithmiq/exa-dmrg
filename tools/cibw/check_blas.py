@@ -19,7 +19,9 @@
 The engine raises the BLAS threads around its large LAPACK calls, which a single-threaded OpenBLAS
 ignores, and the pthreads build would run its own threads beside OpenMP's. The check loads the
 engine, whose load pins BLAS to one thread, then checks that OpenMP still has OMP_NUM_THREADS
-threads: an OpenMP build of OpenBLAS changes the count, and the engine has to set it back.
+threads: an OpenMP build of OpenBLAS changes the count, and the engine has to set it back. It
+checks the count again after a short solve, whose warm-up raises the BLAS threads and restores
+them.
 """
 
 from __future__ import annotations
@@ -29,11 +31,19 @@ import os
 import sys
 from pathlib import Path
 
+import numpy as np
+
 import exa_dmrg
 import exa_dmrg._core  # the pin of the BLAS threads runs at load
 
 # what openblas_get_parallel returns for the OpenMP build (0: single-threaded, 1: pthreads)
 OPENMP = 2
+# the short solve: a Hubbard chain at half filling
+SITES = 4
+HOPPING = 1.0
+REPULSION = 4.0
+BOND = 8
+SWEEPS = 2
 
 
 def bundled(prefix: str) -> ctypes.CDLL:
@@ -61,8 +71,23 @@ def bundled(prefix: str) -> ctypes.CDLL:
     return ctypes.CDLL(str(found[0]))
 
 
+def solve() -> None:
+    """Run a short solve on the host, through the warm-up and the sweeps."""
+    h1e = np.zeros((SITES, SITES))
+    for i in range(SITES - 1):
+        h1e[i, i + 1] = h1e[i + 1, i] = -HOPPING
+    g2e = np.zeros((SITES, SITES, SITES, SITES))
+    for i in range(SITES):
+        g2e[i, i, i, i] = REPULSION
+    dmrg = exa_dmrg._core.Dmrg(h1e, g2e, 0.0, SITES, 0, gpu=False)
+    try:
+        dmrg.compute(BOND, SWEEPS)
+    finally:
+        dmrg.cleanup()
+
+
 def main() -> int:
-    """Check the bundled OpenBLAS and the OpenMP thread count after the engine's load."""
+    """Check the bundled OpenBLAS, and the OpenMP thread count after the engine's load and a solve."""
     openblas = bundled("libopenblas")
     openmp = bundled("libgomp" if sys.platform == "linux" else "libomp")
     openblas.openblas_get_config.restype = ctypes.c_char_p
@@ -82,6 +107,12 @@ def main() -> int:
         errors.append(
             f"OpenMP has {threads} threads after the engine's load, "
             f"OMP_NUM_THREADS is {expected}"
+        )
+    solve()
+    threads = openmp.omp_get_max_threads()
+    if threads != expected:
+        errors.append(
+            f"OpenMP has {threads} threads after a solve, OMP_NUM_THREADS is {expected}"
         )
     for error in errors:
         print(f"check_blas.py: {error}")
