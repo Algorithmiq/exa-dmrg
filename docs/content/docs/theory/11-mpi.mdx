@@ -649,6 +649,7 @@ keeps the creation operators of a spin-adapted run on every rank.
 | concept | equation | function / type | file |
 |---|---|---|---|
 | communicator | | `Comm`, `compop_mpi`, `CommScope`, `compop_mpi_open`, `compop_mpi_set` | `cpp/include/compop/comm/mpi.hpp`, `cpp/src/compop/comm/mpi.cpp` |
+| MPI calls | | `MpiLayer`, `compop_mpi_layer_set`, `compop_linked_mpi_layer` | `cpp/include/compop/comm/mpi_layer.hpp`, `cpp/src/compop/comm/mpi_layer.cpp` |
 | host collectives | @eq-mpi-partial | `compop_allreduce_sum`, `compop_reduce_doubles`, `compop_reduce_scatter_doubles`, `compop_allgather_doubles`, `compop_bcast_bytes`, `compop_allreduce_min` / `_max`, `compop_all_agree_u64`, `compop_barrier` | `cpp/src/compop/comm/mpi.cpp` |
 | device collectives | @eq-mpi-partial | `gpu_allreduce_region`, `gpu_reduce_scatter_region`, `gpu_allgather_region`, `gpu_allreduce_region_begin` / `_end`, `gpu_reduce_region_begin`, `gpu_bcast_region_node`, `gpu_allreduce_host_region` | `cpp/include/compop/comm/device_coll.hpp`, `cpp/src/compop/backend/gpu/device_coll.cu` |
 | interface of the other components | | `Distribution`, `Dist1D`, `dist_1d` | `cpp/include/compop/dist/distribution.hpp`, `cpp/src/compop/dist/dist_1d.cpp` |

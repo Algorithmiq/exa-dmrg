@@ -32,6 +32,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/decimate/renorm_bs.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -97,6 +98,6 @@ private:
 // ⟨a|b⟩. On the device when `gpu` is set and one is present, else with host BLAS. Throws on
 // different orbital counts; states in different (N, 2Sz) sectors are orthogonal, so that is 0.
 // Signed and not normalized. Not collective: each rank computes it from its own data.
-double mps_overlap(const MpsChain& a, const MpsChain& b, bool gpu);
+COMPOP_API double mps_overlap(const MpsChain& a, const MpsChain& b, bool gpu);
 
 } // namespace compop

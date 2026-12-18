@@ -26,6 +26,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_CUDA_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -162,7 +163,7 @@ endif()
 find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 
 # MPI is a hard dependency of the compop engine (distributed µ-term matvec with σ-Allreduce).
-# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi.cpp, which defines
+# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi_layer.cpp, which defines
 # OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
 # The wheels build one variant of the extension per MPI ABI family instead (MPIVariants.cmake).
 include(MPIVariants)
