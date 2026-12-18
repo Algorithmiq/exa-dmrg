@@ -521,7 +521,9 @@ The components read the results through `RunMemory::bond_plan` and `RunMemory::s
 With `plan_policy` = 1 (the default) the decisions are taken against the capacity measured
 at the start and the sets of the forecast. With 0 every component measures the free memory
 itself at its first use. Under the default both are evaluated and `RunMemory::shadow` prints
-a `[plan-shadow]` line when they differ.
+a `[plan-shadow]` line when they differ. At the end of the run a rank with a difference
+prints how many decisions it checked and how many differ; at profiling level 2 rank 0 prints
+this count as well.
 
 </Callout>
 
@@ -540,20 +542,23 @@ adding one economical choice to the previous ones:
 5. the A/B window in host memory,
 
 and records the first in which the device peak fits $R_\text{device}$ and the host peak fits
-$R_\text{host}$ of @eq-mem-room. The result is printed in `[mem-plan]` lines: the rooms, one
-line for every bond that fits in no combination, and a summary. With per-bond profiling
-([chapter 12](/theory/12-profiling)) every bond gets a line. With `plan_strict` = 1 a bond that
-fits in no combination stops the run at the sweep boundary, before the sweep that would fail
-has begun. If checkpoints are switched on (`set_checkpoint`), the state of the finished
-sweep is on disk and a later run can resume from it. Without
+$R_\text{host}$ of @eq-mem-room. A bond that fits in no combination gets a `[mem-plan]`
+warning at every profiling level, with its device and host peaks next to $R_\text{device}$ and
+$R_\text{host}$ (a room of 0 means no limit and is left out), and a last warning counts these
+bonds. With per-bond profiling (level 2, [chapter 12](/theory/12-profiling)) the forecast is
+also printed as a table: the rooms, one line per bond and a summary. With `plan_strict` = 1 a
+bond that fits in no combination stops the run at the sweep boundary, before the sweep that
+would fail has begun. If checkpoints are switched on (`set_checkpoint`), the state of the
+finished sweep is on disk and a later run can resume from it. Without
 `plan_strict` the run prints a warning and continues. `plan_safety` multiplies every predicted figure. The
 forecast starts once the sweeps have passed the chain in both directions, because the block
 shapes of the first sweeps are still changing.
 
 <Callout title="In the code">
 
-`forecast_sweep` returns one `BondFit` per bond, `forecast_table` formats the lines and
-`plan_forecast` prints them and applies `plan_strict`
+`forecast_sweep` returns one `BondFit` per bond, `forecast_table` formats the table,
+`misfit_warnings` the warnings, and `report_forecast`, which `plan_forecast` calls, prints them
+and applies `plan_strict`
 ([`cpp/src/compop/sweep/sweep_forecast.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/sweep_forecast.cpp)).
 The combinations are the enumeration `BondMode`. The driver
 ([`cpp/src/compop/sweep/driver.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/sweep/driver.cpp))
