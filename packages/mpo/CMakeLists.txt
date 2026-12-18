@@ -113,6 +113,8 @@ set_tests_properties(
   PROPERTIES
     ENVIRONMENT
       "OMP_NUM_THREADS=3"
+    ENVIRONMENT_MODIFICATION
+      "OPENBLAS_NUM_THREADS=unset:"
 )
 # QC Hamiltonian MPO: algebra primitives, and the contraction equals the full H.
 mpo_test(mpo ${MPO_DATA}/h2_sto3g.fcidump ${MPO_DATA}/h4_sto3g.fcidump)

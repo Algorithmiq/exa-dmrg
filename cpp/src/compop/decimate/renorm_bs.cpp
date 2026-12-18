@@ -401,12 +401,13 @@ BlockC decimate_core(const RunContext& run,
             else
                 small.push_back(s);
         }
-        blas_set_threads(omp_get_max_threads());
-        for (const int s : big) {
-            eigh(rhoB[s], ws[s], &Vs[s]); // ascending
-            rhoB[s] = DenseMatrix();
+        {
+            const BlasThreadsScope blas(omp_get_max_threads());
+            for (const int s : big) {
+                eigh(rhoB[s], ws[s], &Vs[s]); // ascending
+                rhoB[s] = DenseMatrix();
+            }
         }
-        blas_set_threads(1);
         // The device tier on the master thread (the one that holds the device) while every thread
         // takes host sectors off the shared counter; the master joins them when its queue is done.
         std::atomic<int> next{0};
