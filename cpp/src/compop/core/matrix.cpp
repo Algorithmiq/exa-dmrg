@@ -28,6 +28,7 @@ namespace {
 // OpenMP runtime.
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
 extern "C" int openblas_get_num_threads(void) __attribute__((weak));
+extern "C" int openblas_get_parallel(void) __attribute__((weak));
 
 // The OpenMP build of OpenBLAS (0.3.15 at least) sets the OpenMP thread count too: keep the engine's.
 // OpenBLAS 0.3.15 then resets its own count to OpenMP's at its next call outside a parallel region,
@@ -40,11 +41,14 @@ void set_openblas_threads(int n) {
     omp_set_num_threads(omp_threads);
 }
 
-// The BLAS thread count of the load, which blas_restore_threads sets back: 1, or the count that
-// OpenBLAS read from OPENBLAS_NUM_THREADS.
+// The BLAS thread count of the load, which blas_restore_threads sets back: 1, or the count that a
+// pthreads OpenBLAS read from OPENBLAS_NUM_THREADS. An OpenMP build ignores the variable and reports
+// OpenMP's count, and once set that count holds also inside parallel regions, where its serialized
+// team never runs the other threads' share and the call spins forever: it gets 1.
 const int kBlasThreadsAtLoad = [] {
     setenv("MKL_THREADING_LAYER", "GNU", 0);
-    if (!std::getenv("OPENBLAS_NUM_THREADS")) {
+    const bool openmp_build = &openblas_get_parallel != nullptr && openblas_get_parallel() == 2;
+    if (!std::getenv("OPENBLAS_NUM_THREADS") || openmp_build) {
         set_openblas_threads(1);
         return 1;
     }

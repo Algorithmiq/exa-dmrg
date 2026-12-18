@@ -27,7 +27,8 @@ namespace compop {
 void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs = nullptr);
 
 // Set the BLAS backend's thread count (OpenBLAS; no-op on other backends). The process pins BLAS
-// to 1 thread at load (matrix.cpp), or keeps the count of OPENBLAS_NUM_THREADS when it is set, and
+// to 1 thread at load (matrix.cpp), or keeps the count of OPENBLAS_NUM_THREADS when it is set and
+// OpenBLAS is not an OpenMP build (which ignores it), and
 // parallelizes at the task level; raise this only around a single large LAPACK call on otherwise
 // idle cores (the dominant decimation eigh), through BlasThreadsScope. Deterministic for a fixed
 // count. This call keeps the OpenMP thread count, also with an OpenMP build of OpenBLAS whose
