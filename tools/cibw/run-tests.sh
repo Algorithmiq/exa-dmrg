@@ -34,7 +34,18 @@ import exa_dmrg._core as core
 assert f"_core.{sys.argv[1]}." in core.__file__, core.__file__
 print("exa_dmrg._core:", core.__file__)
 EOF
+<<<<<<< HEAD
   python -m pytest tests -m "not slow" -n logical --dist loadscope -p no:cacheprovider
+=======
+  OMP_NUM_THREADS=3 python tools/cibw/check_blas.py
+  if ((suite)); then
+    python -m pytest tests -m "not slow" -n logical --dist loadscope -p no:cacheprovider
+  else
+    # the package and its MPI variants, and two small solves on the host
+    python -m pytest tests/test_package.py tests/test_mpi_abi.py tests/test_host_paths.py \
+      -p no:cacheprovider
+  fi
+>>>>>>> 02b29a3 (fix(wheels): 🐛 bundle the OpenMP build of OpenBLAS in the Linux wheels (#227))
   "$bin/mpiexec" -n 2 python tests/comm_self_mpi.py
   uninstall "$mpi"
   echo "::endgroup::"
