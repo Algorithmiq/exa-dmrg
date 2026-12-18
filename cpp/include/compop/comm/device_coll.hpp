@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
+#include "compop/comm/nccl_vote.hpp"
 
 // Device-region collectives (NCCL, CUDA-aware MPI or host staging) and the NCCL bootstrap. Each
 // collective runs on the active communicator unless `comm` names another; a communicator split
@@ -161,6 +162,13 @@ bool compop_nccl_shares(const Comm& comm = compop_mpi());
 // parent's was made with sharing. False on this rank when parent has none or the split failed; the
 // caller votes. Collective over parent.
 bool compop_nccl_split(const Comm& parent, const Comm& child, int color, int key);
+// The first collective on comm's global (node = false) or node device communicator: an all-reduce
+// of 1.0 on a stream of its own, polled for at most timeout_ms (<= 0: no limit). Up when it gives
+// the communicator's rank count, Failed with NCCL's or CUDA's error, TimedOut when it is still
+// running at the limit (its buffer and stream are then left allocated). Up for node = true on a
+// rank without a node communicator. No MPI call; Failed without NCCL. This rank only, but NCCL's
+// all-reduce needs every rank of the communicator to call it.
+NcclLocal compop_nccl_probe(bool node, long timeout_ms, const Comm& comm = compop_mpi());
 void compop_nccl_finalize(const Comm& comm = compop_mpi()); // comm's, and those split from it
 void compop_nccl_finalize_all();                            // every communicator's (at exit)
 

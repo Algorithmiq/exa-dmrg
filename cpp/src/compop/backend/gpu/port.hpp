@@ -34,6 +34,7 @@
 #define cudaStream_t                      hipStream_t
 #define cudaEvent_t                       hipEvent_t
 #define cudaStreamNonBlocking             hipStreamNonBlocking
+#define cudaErrorNotReady                 hipErrorNotReady
 #define cudaEventDisableTiming            hipEventDisableTiming
 #define cudaMemcpyHostToDevice            hipMemcpyHostToDevice
 #define cudaMemcpyDeviceToHost            hipMemcpyDeviceToHost
@@ -72,6 +73,8 @@
 #define cudaStreamCreateWithFlags        hipStreamCreateWithFlags
 #define cudaStreamCreateWithPriority     hipStreamCreateWithPriority
 #define cudaStreamSynchronize            hipStreamSynchronize
+#define cudaStreamQuery                  hipStreamQuery
+#define cudaStreamDestroy                hipStreamDestroy
 #define cudaStreamWaitEvent              hipStreamWaitEvent
 #define cudaEventCreateWithFlags         hipEventCreateWithFlags
 #define cudaEventRecord                  hipEventRecord

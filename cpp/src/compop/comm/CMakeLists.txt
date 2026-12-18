@@ -4,6 +4,7 @@ target_sources(
     commledger.cpp
     gpu_layout.cpp
     mpi_ops.cpp
+    nccl_vote.cpp
 )
 
 # mpi.cpp is the one source that includes mpi.h. A source build compiles it into compop, against the

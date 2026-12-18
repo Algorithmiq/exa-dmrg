@@ -1740,6 +1740,47 @@ add_executable(test_compop_gpu_layout test_compop_gpu_layout.cpp)
 target_link_libraries(test_compop_gpu_layout PRIVATE compop)
 add_test(NAME compop_gpu_layout COMMAND test_compop_gpu_layout)
 
+# The agreement of the NCCL start-up (comm/nccl_vote.hpp), with scripted steps instead of NCCL, so
+# no device: the vote keys and reasons on one rank, then every scenario on 2 and 4 ranks, where
+# every rank must take the same branch. A rank late to a vote is a gate of its own: the others
+# raise after the limit (500 ms), and the late rank completes the operation they gave up on. The
+# gates skip, as the others, when the launcher does not work ("SKIP:").
+add_executable(test_compop_nccl_vote test_compop_nccl_vote.cpp)
+target_link_libraries(test_compop_nccl_vote PRIVATE compop)
+add_test(NAME compop_nccl_vote COMMAND test_compop_nccl_vote)
+foreach(np 2 4)
+  add_test(
+    NAME compop_nccl_vote_mpi${np}
+    COMMAND
+      ${COMPOP_MPI_GATE} --np ${np} --timeout 120 --
+      $<TARGET_FILE:test_compop_nccl_vote> scenarios
+  )
+  set_tests_properties(
+    compop_nccl_vote_mpi${np}
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+      SKIP_REGULAR_EXPRESSION
+        "SKIP:"
+  )
+endforeach()
+foreach(mode IN ITEMS late late_bring_up)
+  add_test(
+    NAME compop_nccl_vote_${mode}_mpi2
+    COMMAND
+      ${COMPOP_MPI_GATE} --np 2 --timeout 120 --
+      $<TARGET_FILE:test_compop_nccl_vote> ${mode}
+  )
+  set_tests_properties(
+    compop_nccl_vote_${mode}_mpi2
+    PROPERTIES
+      ENVIRONMENT
+        "${COMPOP_MPI_ENV}"
+      SKIP_REGULAR_EXPRESSION
+        "SKIP:"
+  )
+endforeach()
+
 # What the session does with its inputs: the noise schedule leaves the final sweep clean, the
 # spin-traced RDMs are the sums of the spin blocks, and above one rank every rank takes rank 0's
 # integrals (restricted and unrestricted) and a disagreement about the active space raises on all.

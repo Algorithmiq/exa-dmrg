@@ -10,4 +10,5 @@ target_sources(
         mpi.hpp
         mpi_ops.hpp
         mpi_vendor.hpp
+        nccl_vote.hpp
 )

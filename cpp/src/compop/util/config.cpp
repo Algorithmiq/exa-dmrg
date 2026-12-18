@@ -94,6 +94,7 @@ const ConfigField kFields[] = {
     {"cd_stream_slice", ConfigType::Long, offsetof(Config, cd_stream_slice)},
     {"meas_ab_device", ConfigType::Tristate, offsetof(Config, meas_ab_device)},
     {"device_mpi", ConfigType::Tristate, offsetof(Config, device_mpi)},
+    {"nccl_probe_ms", ConfigType::Long, offsetof(Config, nccl_probe_ms)},
     {"s_device_reduce", ConfigType::Bool, offsetof(Config, s_device_reduce)},
     {"plan_strict", ConfigType::Int, offsetof(Config, plan_strict)},
     {"plan_safety", ConfigType::Double, offsetof(Config, plan_safety)},

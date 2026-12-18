@@ -268,6 +268,9 @@ bool compop_nccl_shares(const Comm&) {
 bool compop_nccl_node_available(const Comm&) {
     return false;
 }
+NcclLocal compop_nccl_probe(bool, long, const Comm&) {
+    return {.outcome = NcclOutcome::Failed, .error = "this build has no NCCL"};
+}
 void gpu_bcast_region_node(double*, std::size_t, const Comm&) {}
 std::size_t gpu_upload_stage_doubles() {
     return 0;

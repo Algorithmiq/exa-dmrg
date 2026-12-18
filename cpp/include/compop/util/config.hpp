@@ -220,6 +220,10 @@ struct Config {
     // COMPOP_DEVICE_MPI: pass CUDA device pointers straight into the MPI collectives (needs a CUDA-aware MPI). -1 =
     // auto-detect (MPIX_Query_cuda_support), 0 = force host staging, 1 = force device
     int device_mpi = -1;
+    // COMPOP_NCCL_PROBE_MS: how long each rank waits for the first collective on an NCCL communicator
+    // it has just started, and then for the other ranks' vote on it, in ms. A probe that fails or
+    // runs out of time on any rank sends every rank to the MPI transport. 0 = no limit
+    long nccl_probe_ms = 120000;
     // COMPOP_S_DEVICE_REDUCE: complete the matvec's complementary S as a device region also without a device transport
     // (host-staged). Default: only with NCCL or MPI on device pointers. The ranks must agree, so it is broadcast with
     // the configuration.

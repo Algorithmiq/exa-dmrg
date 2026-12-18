@@ -24,6 +24,7 @@
 #include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -31,6 +32,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -77,6 +79,32 @@ void abort_comms(NcclComms& c) {
 void check_nccl(ncclResult_t r, const char* what) {
     if (r != ncclSuccess)
         throw std::runtime_error(std::string("NCCL: ") + what + ": " + ncclGetErrorString(r));
+}
+// "<what>: <NCCL's error>" and, when it has one, its last error message.
+std::string nccl_error_text(const char* what, ncclResult_t r) {
+    std::string text = std::string(what) + ": " + ncclGetErrorString(r);
+#if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21300
+    if (const char* last = ncclGetLastError(nullptr); last != nullptr && *last != '\0')
+        text += std::string(": ") + last;
+#endif
+    return text;
+}
+std::string cuda_error_text(const char* what, cudaError_t e) {
+    return std::string(what) + ": " + cudaGetErrorString(e);
+}
+NcclLocal nccl_local(NcclOutcome outcome, std::string error) {
+    NcclLocal local;
+    local.outcome = outcome;
+    local.error = std::move(error);
+    return local;
+}
+// An error that a communicator reports while its operations run; ncclInProgress is none.
+bool nccl_async_failed(ncclResult_t r) {
+#if defined(NCCL_VERSION_CODE) && NCCL_VERSION_CODE >= 21400
+    return r != ncclSuccess && r != ncclInProgress;
+#else
+    return r != ncclSuccess;
+#endif
 }
 } // namespace
 void compop_nccl_gen_unique_id(char* out) {
@@ -178,6 +206,101 @@ bool compop_nccl_shares(const Comm& comm) {
 bool compop_nccl_node_available(const Comm& comm) {
     return nc(comm).node != nullptr;
 }
+// NCCL connects the peers at their first collective (NCCL_RUNTIME_CONNECT, on by default since
+// 2.22), so an init that succeeded says nothing about the transport between the GPUs. This runs
+// that first collective on a stream of its own and polls it, so a failure or a hang on this rank
+// becomes a report for the vote. It makes no MPI call: compop_nccl_bring_up relies on that. On a
+// nonblocking communicator (NCCL_COMM_BLOCKING=0) ncclAllReduce returns ncclInProgress, which the
+// probe counts as Failed, as check_nccl already treats it as an error elsewhere in the engine.
+NcclLocal compop_nccl_probe(bool node, long timeout_ms, const Comm& comm) {
+    const auto failed = [](std::string error) { return nccl_local(NcclOutcome::Failed, std::move(error)); };
+    ncclComm_t c = node ? nc(comm).node : nc(comm).all;
+    if (c == nullptr)
+        return node ? NcclLocal{} : failed("no NCCL communicator on this rank");
+    int n = 0;
+    if (const ncclResult_t r = ncclCommCount(c, &n); r != ncclSuccess)
+        return failed(nccl_error_text("ncclCommCount", r));
+    // The communicator's device, not the one that happens to be current; the current one is back
+    // on return.
+    int dev = 0;
+    int prev = 0;
+    if (const ncclResult_t r = ncclCommCuDevice(c, &dev); r != ncclSuccess)
+        return failed(nccl_error_text("ncclCommCuDevice", r));
+    if (const cudaError_t e = cudaGetDevice(&prev); e != cudaSuccess)
+        return failed(cuda_error_text("cudaGetDevice", e));
+    if (dev != prev)
+        if (const cudaError_t e = cudaSetDevice(dev); e != cudaSuccess)
+            return failed(cuda_error_text("cudaSetDevice", e));
+    struct RestoreDevice {
+        int prev;
+        bool changed;
+        ~RestoreDevice() {
+            if (changed)
+                cudaSetDevice(prev);
+        }
+    } restore{prev, dev != prev};
+    cudaStream_t s = nullptr;
+    if (const cudaError_t e = cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking); e != cudaSuccess)
+        return failed(cuda_error_text("cudaStreamCreateWithFlags", e));
+    double* d = nullptr;
+    if (const cudaError_t e = cudaMalloc(&d, sizeof(double)); e != cudaSuccess) {
+        cudaStreamDestroy(s);
+        return failed(cuda_error_text("cudaMalloc", e));
+    }
+    // Only once the stream holds nothing: cudaFree waits for the device, and a kernel stuck in its
+    // connection set-up would never let it return.
+    const auto release = [&] {
+        cudaFree(d);
+        cudaStreamDestroy(s);
+    };
+    static const double one = 1.0;
+    if (const cudaError_t e = cudaMemcpyAsync(d, &one, sizeof one, cudaMemcpyHostToDevice, s); e != cudaSuccess) {
+        release();
+        return failed(cuda_error_text("cudaMemcpyAsync", e));
+    }
+    // The copy is on the same stream, so the all-reduce reads it. A blocking communicator may set up
+    // its connections inside this host call: a hang there is beyond the limit below. The vote's
+    // limit catches it only when another rank got past it; when every rank hangs here, none
+    // reaches the vote and the run hangs.
+    if (const ncclResult_t r = ncclAllReduce(d, d, 1, ncclDouble, ncclSum, c, s); r != ncclSuccess) {
+        release();
+        return failed(nccl_error_text("ncclAllReduce", r));
+    }
+    const double deadline = cprof_now() + (static_cast<double>(timeout_ms) / 1000.0);
+    for (;;) {
+        const cudaError_t q = cudaStreamQuery(s);
+        if (q == cudaSuccess)
+            break;
+        if (q != cudaErrorNotReady) {
+            release();
+            return failed(cuda_error_text("cudaStreamQuery", q));
+        }
+        // Failed or timed out with the all-reduce still on the stream: the kernel may be in flight,
+        // so the buffer and the stream stay allocated (a few bytes, once per run). The abort that
+        // follows on every rank is expected to end the kernel; that is to be measured on a cluster,
+        // not verified.
+        ncclResult_t async = ncclSuccess;
+        if (const ncclResult_t r = ncclCommGetAsyncError(c, &async); r != ncclSuccess)
+            return failed(nccl_error_text("ncclCommGetAsyncError", r));
+        if (nccl_async_failed(async))
+            return failed(nccl_error_text("ncclAllReduce", async));
+        if (timeout_ms > 0 && cprof_now() > deadline)
+            return nccl_local(NcclOutcome::TimedOut,
+                              "the all-reduce did not finish within " + std::to_string(timeout_ms) + " ms");
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    double sum = 0.0;
+    cudaError_t e = cudaMemcpyAsync(&sum, d, sizeof sum, cudaMemcpyDeviceToHost, s);
+    if (e == cudaSuccess)
+        e = cudaStreamSynchronize(s);
+    release();
+    if (e != cudaSuccess)
+        return failed(cuda_error_text("cudaMemcpyAsync of the result", e));
+    // a sum of n ones is exact in a double
+    if (sum != static_cast<double>(n))
+        return failed("the all-reduce of 1.0 over " + std::to_string(n) + " ranks gave " + std::to_string(sum));
+    return {};
+}
 // Contract in device_coll.hpp: the node leader is local rank 0.
 void gpu_bcast_region_node(double* d_region, std::size_t n, const Comm& comm) {
     if (!nc(comm).node || n == 0)
@@ -238,6 +361,12 @@ bool compop_nccl_shares(const Comm&) {
 }
 bool compop_nccl_node_available(const Comm&) {
     return false;
+}
+NcclLocal compop_nccl_probe(bool, long, const Comm&) {
+    NcclLocal local;
+    local.outcome = NcclOutcome::Failed;
+    local.error = "this build has no NCCL";
+    return local;
 }
 void gpu_bcast_region_node(double*, std::size_t, const Comm&) {}
 void compop_nccl_finalize(const Comm&) {}
