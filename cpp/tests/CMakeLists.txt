@@ -14,6 +14,18 @@ add_executable(test_compop_mpi_layer test_compop_mpi_layer.cpp)
 target_link_libraries(test_compop_mpi_layer PRIVATE compop)
 add_test(NAME compop_mpi_layer COMMAND test_compop_mpi_layer)
 
+# The [mem-plan] lines of the sweep forecast on hand-made rows: the table at profiling level 2, the
+# misfit warnings at every level and the stop of plan_strict (no device needed).
+add_executable(test_sweep_forecast test_sweep_forecast.cpp)
+target_link_libraries(test_sweep_forecast PRIVATE compop)
+# the forecast is private to the engine
+target_include_directories(
+  test_sweep_forecast
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+)
+add_test(NAME sweep_forecast COMMAND test_sweep_forecast)
+
 # FCIDUMP reader test (hand-written tiny fixture).
 add_executable(test_fcidump test_fcidump.cpp)
 target_link_libraries(test_fcidump PRIVATE compop)
