@@ -36,6 +36,19 @@ add_executable(test_quantum_number test_quantum_number.cpp)
 target_link_libraries(test_quantum_number PRIVATE compop)
 add_test(NAME quantum_number COMMAND test_quantum_number)
 
+# The BLAS thread count of the engine leaves the OpenMP thread count as it is.
+add_executable(test_compop_blas_threads test_compop_blas_threads.cpp)
+target_link_libraries(test_compop_blas_threads PRIVATE compop)
+add_test(NAME compop_blas_threads COMMAND test_compop_blas_threads)
+set_tests_properties(
+  compop_blas_threads
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=3"
+    ENVIRONMENT_MODIFICATION
+      "OPENBLAS_NUM_THREADS=unset:"
+)
+
 # Wigner symbols and the recoupling scalars vs the Python oracle's exact values.
 add_executable(test_wigner test_wigner.cpp)
 target_link_libraries(test_wigner PRIVATE compop)

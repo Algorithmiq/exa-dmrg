@@ -16,8 +16,10 @@
 #pragma once
 
 #include <functional>
+#include <optional>
 #include <vector>
 
+#include "compop/core/linalg.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/memory/forecast.hpp"
 #include "compop/store/renorm_block.hpp"
@@ -107,7 +109,7 @@ public:
     // The warm-up `start` needs, with its isometries from `seeder`; whether one ran. Collective.
     bool run(const StartState& start, WarmupSeeder& seeder);
     // The phase boundary before the sweep: the warm-up's freed heap goes back to the OS, BLAS to
-    // one thread.
+    // the thread count of the load.
     void finish();
 
 private:
@@ -132,6 +134,8 @@ private:
     GrowWindow window_;
     MemForecast forecast_;
     bool reported_ = false; // a warm-up record is pending in the memory report
+    // the BLAS threads of the warm-up's dense steps, from run() to finish() or an exception
+    std::optional<BlasThreadsScope> blas_;
 };
 
 } // namespace compop
