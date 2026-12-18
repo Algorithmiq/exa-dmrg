@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -77,9 +78,24 @@ std::vector<BondFit> forecast_sweep(const SweepForecastIn& in, bool fwd);
 // that fit in no mode), and a summary.
 std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecastIn& in, bool all);
 
-// Forecasts the next sweep, in direction fwd, prints the [mem-plan] lines on rank 0 and stops the
-// run when a bond fits in no mode under Config::plan_strict = 1 (a warning otherwise).
-// Rank-uniform: every rank computes every rank's figures. Returns the bonds that fit in no mode.
+// One "[mem-plan] warning" line per bond that fits in no mode, with its device and host peaks and
+// the rooms; a room of 0, which the forecast reads as no limit, is left out.
+std::string misfit_warnings(const std::vector<BondFit>& rows, const SweepForecastIn& in);
+
+// Writes the [mem-plan] lines of a forecast to `out` on root: the table only with `all` (profiling
+// level 2), the misfit warnings and their count at every level. With strict = 1 a bond that fits in
+// no mode then stops the run, on every rank and at every level. Returns the bonds that fit in no
+// mode.
+int report_forecast(const std::vector<BondFit>& rows,
+                    const SweepForecastIn& in,
+                    int strict,
+                    bool root,
+                    bool all,
+                    std::FILE* out);
+
+// Forecasts the next sweep, in direction fwd, and reports it with report_forecast on stderr under
+// Config::plan_strict. Rank-uniform: every rank computes every rank's figures. Returns the bonds
+// that fit in no mode.
 int plan_forecast(const SweepForecastIn& in, bool fwd, bool root, bool all);
 
 } // namespace compop
