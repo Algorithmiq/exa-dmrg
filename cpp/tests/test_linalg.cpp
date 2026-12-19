@@ -12,43 +12,61 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// The dense symmetric eigensolver (LAPACK wrapper).
+
 #include <cmath>
 #include <vector>
 
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
 #include "compop/core/linalg.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
+using Catch::Matchers::WithinAbs;
 
-int main() {
-    // Diagonal matrix -> eigenvalues are the (sorted) diagonal.
+namespace {
+
+// [[2,1],[1,2]]: eigenvalues 1 and 3, eigenvector (1,-1)/sqrt(2) for 1.
+DenseMatrix two_by_two() {
+    DenseMatrix B(2, 2, 0.0);
+    B(0, 0) = 2.0;
+    B(0, 1) = 1.0;
+    B(1, 0) = 1.0;
+    B(1, 1) = 2.0;
+    return B;
+}
+
+} // namespace
+
+TEST_CASE("the eigenvalues of a diagonal matrix are its sorted diagonal") {
     DenseMatrix A(3, 3, 0.0);
     A(0, 0) = 2.0;
     A(1, 1) = 1.0;
     A(2, 2) = 3.0;
     std::vector<double> ev;
     eigh(A, ev);
-    CHECK(static_cast<int>(ev.size()) == 3);
-    CHECK_CLOSE(ev[0], 1.0, 1e-12);
-    CHECK_CLOSE(ev[1], 2.0, 1e-12);
-    CHECK_CLOSE(ev[2], 3.0, 1e-12);
+    REQUIRE(static_cast<int>(ev.size()) == 3);
+    CHECK_THAT(ev[0], WithinAbs(1.0, 1e-12));
+    CHECK_THAT(ev[1], WithinAbs(2.0, 1e-12));
+    CHECK_THAT(ev[2], WithinAbs(3.0, 1e-12));
+}
 
-    // [[2,1],[1,2]] has eigenvalues 1 and 3, eigenvector (1,-1)/sqrt(2) for 1.
-    DenseMatrix B(2, 2, 0.0);
-    B(0, 0) = 2.0;
-    B(0, 1) = 1.0;
-    B(1, 0) = 1.0;
-    B(1, 1) = 2.0;
+TEST_CASE("eigh gives the eigenvalues and eigenvectors of a symmetric matrix") {
+    const DenseMatrix B = two_by_two();
     std::vector<double> eb;
     DenseMatrix V;
     eigh(B, eb, &V);
-    CHECK_CLOSE(eb[0], 1.0, 1e-12);
-    CHECK_CLOSE(eb[1], 3.0, 1e-12);
-    CHECK_CLOSE(std::fabs(V(0, 0)), 0.70710678118655, 1e-9);
-    CHECK_CLOSE(std::fabs(V(1, 0)), 0.70710678118655, 1e-9);
-    CHECK_CLOSE(V(0, 0) + V(1, 0), 0.0, 1e-9); // opposite signs
+    REQUIRE(eb.size() == 2);
+    REQUIRE(V.rows() == 2);
+    REQUIRE(V.cols() >= 1);
+    CHECK_THAT(eb[0], WithinAbs(1.0, 1e-12));
+    CHECK_THAT(eb[1], WithinAbs(3.0, 1e-12));
+    CHECK_THAT(std::fabs(V(0, 0)), WithinAbs(0.70710678118655, 1e-9));
+    CHECK_THAT(std::fabs(V(1, 0)), WithinAbs(0.70710678118655, 1e-9));
+    CHECK_THAT(V(0, 0) + V(1, 0), WithinAbs(0.0, 1e-9)); // opposite signs
+}
 
-    CHECK_CLOSE(smallest_eigenvalue(B), 1.0, 1e-12);
-
-    return dmrg_test::summary();
+TEST_CASE("smallest_eigenvalue is the lowest eigenvalue") {
+    CHECK_THAT(smallest_eigenvalue(two_by_two()), WithinAbs(1.0, 1e-12));
 }
