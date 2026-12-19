@@ -187,9 +187,11 @@ include(LinearAlgebra)
 include(Sanitizers)
 include(CompilerFlags)
 
-# before add_subdirectory(cpp), which registers the tests in cpp/tests
+# before add_subdirectory(cpp), which registers the tests in cpp/tests; Catch2 here, for the
+# tests of packages/mpo too
 if(EXA_DMRG_BUILD_TESTS)
   enable_testing()
+  include(CatchTests)
 endif()
 
 add_subdirectory(cpp)
