@@ -19,8 +19,9 @@
 #include "compop/util/rssmark.hpp" // the scope name doubles as the memory-sampler phase
 
 // Named wall-clock buckets for the host phases. A bucket accumulates while profiling is on
-// (cprof_set_enabled, else COMPOP_PROFILING). Scopes open and close on the driver thread, so the
-// accumulator needs no lock. The summaries read the buckets with cprof_get.
+// (cprof_set_enabled, else COMPOP_PROFILING); the buckets take a lock, since a device plan compiled
+// on a thread of its own adds to them beside the driver thread. The summaries read the buckets
+// with cprof_get.
 
 namespace compop {
 

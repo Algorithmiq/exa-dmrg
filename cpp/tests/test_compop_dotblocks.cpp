@@ -134,10 +134,14 @@ DenseMatrix densify(const DotOp& O, const RenormBlock& X, bool sys, const CompH&
             }
             const int rows = B.brows(x), cols = B.bcols(x);
             DenseMatrix R(rows, cols, 0.0);
-            for (const FormEntry& r : it->second)
+            for (const FormEntry& r : it->second) {
+                // the source index names the entry's own source block
+                if (r.src_ix < 0 || h.comp_forms.src.at(static_cast<std::size_t>(r.src_ix)) != r.src)
+                    dev = 1e9;
                 for (int rr = 0; rr < rows; ++rr)
                     for (int cc = 0; cc < cols; ++cc)
                         R(rr, cc) += r.w * r.scale * (r.transpose ? r.src[cc * rows + rr] : r.src[rr * cols + cc]);
+            }
             if (!B.shell()) {
                 dev = std::max(dev, maxdiff(R, B.blk[x]));
                 continue;

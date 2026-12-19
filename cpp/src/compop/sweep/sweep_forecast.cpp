@@ -87,8 +87,13 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     }
     const bool sys_normal = sys_normal_at(b, K);
     // above one rank the matvec reads only the normal block's A/B: a window of the complementary
-    // block is released before the solve
-    bi.ab_released = np > 1 && (fwd ? sys_normal : !sys_normal);
+    // block is released before the solve, unless the window holds the cre classes of both blocks
+    const bool cre_classes = np > 1 && cd_device_mode(cfg, np) && !cd_distributed(run.sym, np);
+    if (cre_classes) {
+        bi.ab_cre = estimate_cd_region_doubles(run.sym, b >= 1 ? &L : nullptr, b <= K - 3 ? &R : nullptr);
+        bi.ab_device = true;
+    }
+    bi.ab_released = np > 1 && !cre_classes && (fwd ? sys_normal : !sys_normal);
     BlockShape comp;
     if (sys_normal && b != K - 2) {
         comp = R;
@@ -100,7 +105,6 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     }
     if (!comp.empty() && !bi.comp_ext.empty())
         bi.comp = &comp;
-    bi.comp_ab_stashed = in.ab_offload;
     bi.forming_budget = plan_forming_budget(knobs);
     bi.pq_slab = plan_pq_slab_budget(knobs, baseline);
     bi.comps_slab = plan_comps_slab_budget(knobs, baseline);
@@ -119,6 +123,7 @@ RankPeaks bond_peaks(const SweepForecastIn& in, int b, bool fwd, int rank) {
     mi.ab_resident[1] = (bi.stash_in > 0 && !fwd) || bi.ab[1] != nullptr;
     mi.rank = rank;
     mi.np = np;
+    bi.comp_ab_stashed = in.ab_offload || (bi.comp && mi.ab_resident[sys_normal ? 1 : 0]);
     bi.comps_device = comp_s_before_matvec(run.sym, np);
     if (bi.comps_device && (np <= 1 || comp_s_by_columns(run)))
         bi.comps_download = estimate_comp_s_download(run, mi);

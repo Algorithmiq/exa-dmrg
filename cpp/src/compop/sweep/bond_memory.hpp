@@ -48,6 +48,7 @@ struct BondBlocksIn {
     std::size_t cd_cap = 0;                       // bytes the cre/des region holds from an earlier bond
     const BlockShape* ab[2] = {nullptr, nullptr}; // the blocks the A/B window holds (null: none)
     bool ab_device = false;                       // the A/B window is a device region
+    std::size_t ab_cre = 0;                       // doubles of the cre classes the window holds
     bool ab_released = false;                     // the matvec reads nothing from it: released before the solve
     std::size_t stash_in = 0;                     // bytes of the incoming stash
     const BlockShape* comp = nullptr;             // the complementary block (null: none or the vacuum)
@@ -89,6 +90,8 @@ struct GrowIn {
     std::size_t scratch_hwm = 0; // the largest region scratch slot so far (bytes)
     std::size_t psi = 0;         // the bond's two-site state (doubles)
     bool ab_streamed = false;    // the A/B the stash does not hold go to the pager as they complete
+    std::size_t image_chunk = 0; // out of core: the doubles of a chunk of the pinned stash image
+    std::size_t image_held = 0;  // the doubles the image's chunks hold already
 };
 // Adds the grow's sets to f; ext_x and ext_y are the orbitals outside X and Y.
 void forecast_grow(const RunContext& run,

@@ -28,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
@@ -50,6 +51,7 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/store/stack_layout.hpp"
 #include "compop/sweep/sweep_prof.hpp" // arrival probe
 #include "compop/util/config.hpp"      // formpq_resident / wastack_chunk_doubles
 #include "compop/util/cprof.hpp"
@@ -956,81 +958,23 @@ void col_gemm_time(const char* name) {
         cprof_add(name, gpu_span_seconds());
 }
 
-void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx, long budget) {
-    const OperandResolver resolver(ctx, /*streamed=*/false);
-    std::size_t lo = 0;
-    while (lo < todo.size()) {
-        OpPool op;
-        std::vector<int> res_size, out_size;
-        std::vector<ResidentRed> pre, reds;
-        std::vector<std::array<long, 5>> keep;
-        // (op index, transpose) → res index of the whole op(block)
-        std::map<std::pair<int, bool>, int> full;
-        long res_acc = 0;
-        std::size_t hi = lo;
-        for (; hi < todo.size(); ++hi) {
-            const RowSlice& t = todo[hi];
-            const BlockSparseOp& S = *t.src;
-            const DenseMatrix& blk = S.blk[static_cast<std::size_t>(t.x)];
-            const long rows = t.rows, cols = t.cols;
-            const bool cut = t.r0 != 0 || t.r1 != rows;
-            // A row slice is read in place only from a block stored as it is; one of a transpose,
-            // or of a block whose device slot holds its transpose (a des on its cre slot), comes
-            // from the whole op(block) formed first.
-            const bool stub = S.shell();
-            const OperandHandle h = operand_handle(S, t.x);
-            const bool via_full = cut && (t.tr || resolver.locate(h).transposed);
-            if (via_full && hi > lo && res_acc + rows * cols > budget)
-                break;
-            if (stub && !(ctx && ctx->has(h)) && !compop_ab_lookup(h) && !compop_cd_lookup(h))
-                throw std::runtime_error("pack_row_slices: a stub source without a device-resident copy");
-            const OperandId sid = operand_id(S, t.x);
-            ResidentRed rd;
-            rd.out_idx = static_cast<int>(out_size.size());
-            rd.weight = t.w;
-            // the whole block in the pool (the pool keys a block by its address: a block used
-            // plainly and transposed in one call is one entry), a row slice by its offset
-            const int oi =
-                stub ? op.add_ptr(blk.data().data(), static_cast<int>(rows * cols), true, sid) : op.add(S, t.x);
-            if (!cut) { // the whole op(block)
-                rd.res_src = oi;
-                rd.src_pool = 0;
-                rd.transpose = t.tr;
-            }
-            else if (!via_full) { // rows [r0, r1) of the block itself
-                rd.res_src = oi;
-                rd.src_off = t.r0 * cols;
-                rd.src_pool = 0;
-            }
-            else { // rows [r0, r1) of op(block), formed whole first
-                auto it = full.find({oi, t.tr});
-                if (it == full.end()) {
-                    ResidentRed f;
-                    f.res_src = oi;
-                    f.out_idx = static_cast<int>(res_size.size());
-                    f.src_pool = 0;
-                    f.transpose = t.tr;
-                    f.rows = static_cast<int>(rows);
-                    f.cols = static_cast<int>(cols);
-                    pre.push_back(f);
-                    it = full.emplace(std::make_pair(oi, t.tr), f.out_idx).first;
-                    res_size.push_back(static_cast<int>(rows * cols));
-                    res_acc += rows * cols;
-                }
-                rd.res_src = it->second;
-                rd.src_pool = 1;
-                rd.src_off = t.r0 * cols;
-            }
-            rd.rows = rd.transpose ? static_cast<int>(rows) : t.r1 - t.r0;
-            rd.cols = static_cast<int>(cols);
-            reds.push_back(rd);
-            out_size.push_back(static_cast<int>((t.r1 - t.r0) * cols));
-            keep.push_back({rd.out_idx, t.at, 1, 0, 0});
-        }
-        std::vector<std::vector<double>> gout;
-        gpu_resident_batched_gemm(op.ops, res_size, {}, gout, out_size, reds, ctx, pre, dst, keep, true);
-        lo = hi;
+void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx) {
+    std::optional<CProfScope> _s;
+    _s.emplace("pack/srcs");
+    // every source block once, by its host buffer; the slices by source
+    std::vector<OperandHandle> srcs;
+    std::unordered_map<const double*, int> at;
+    std::vector<PackSlice> slices(todo.size());
+    for (std::size_t i = 0; i < todo.size(); ++i) {
+        const RowSlice& t = todo[i];
+        const OperandHandle h = operand_handle(*t.src, t.x);
+        const auto [it, fresh] = at.try_emplace(h.host, static_cast<int>(srcs.size()));
+        if (fresh)
+            srcs.push_back(h);
+        slices[i] = {it->second, t.tr, t.r0, t.r1, t.rows, t.cols, t.w, t.at};
     }
+    _s.reset();
+    gpu_pack_slices(srcs, slices, dst, ctx);
 }
 
 namespace {
@@ -1041,8 +985,14 @@ namespace {
 // partial of every output and the completion sums the partials.
 struct PQGroup {
     std::vector<const BlockSparseOp*> src[2];
-    // per batch: outputs × src[b]
-    std::vector<std::vector<double>> W[2];
+    // per batch: outputs × src[b], filled from the weight columns where a host path needs it (fill_host_w)
+    mutable std::vector<std::vector<double>> W[2];
+    // per batch: the weight column of each source, whether the batch has weights, and the outputs' orbitals
+    std::vector<PQWCol> wcol[2];
+    bool has_w[2] = {false, false};
+    mutable bool w_filled = false;
+    std::vector<std::array<int, 2>> wout;
+    const FCIDUMP* fd = nullptr;
     // batch 1: the adjoint scale per (ob·nsec+ok) (empty: none)
     std::vector<double> scale;
     // the outputs' doubled rank (the host adjoint of batch 1)
@@ -1070,8 +1020,105 @@ struct PQGroup {
     // the matvec by cells: per sector the rows [cell_lo, cell_hi) of this rank's column that its region
     // blocks hold (empty otherwise)
     std::vector<int> cell_lo, cell_hi;
+    // In place (the column path at one column): per batch and stacked class of its sources the class's
+    // members are the GEMM's sources, read on the device at the class stride, with the weights
+    // W[member + members·output] (zero for a member that is no source); empty: the sources are packed.
+    struct InPlace {
+        int b = 0;
+        const StackClass* cls = nullptr;
+        const double* base = nullptr; // the class's member 0
+        // per member its weight columns cols[first[m] .. first[m + 1]), in the sources' order
+        std::vector<int> first;
+        std::vector<PQWCol> cols;
+        std::size_t weights() const { return (first.empty() ? 0 : first.size() - 1); }
+    };
+    std::vector<InPlace> inplace;
+    bool in_place = false; // agreed by the ranks; inplace may be empty here (no sources)
     const std::vector<double>* batch_scale(int b) const { return b == 1 && !scale.empty() ? &scale : nullptr; }
 };
+
+// The weight of column x at output (i, j), rounded as gpu_pq_weights rounds it.
+double wcol_value(const Integrals& ints, const PQWCol& x, int i, int j) {
+    double w = 0.0;
+    for (int u = 0; u < x.nt; ++u) {
+        double v;
+        switch (x.order[u]) {
+            case 0:
+                v = ints.v(i, x.k, j, x.l, x.s1[u], x.s2[u]);
+                break;
+            case 1:
+                v = ints.v(i, x.l, x.k, j, x.s1[u], x.s2[u]);
+                break;
+            default:
+                v = ints.v(i, j, x.k, x.l, x.s1[u], x.s2[u]);
+        }
+        const double tv = x.c[u] * v;
+        w = u == 0 ? tv : w + tv;
+    }
+    return w * x.sign;
+}
+
+// The host weights W of a group's batches from their weight columns, once.
+void fill_host_w(const PQGroup& C) {
+    if (C.w_filled)
+        return;
+    C.w_filled = true;
+    const Integrals ints{C.fd};
+    for (int b = 0; b < 2; ++b) {
+        if (!C.has_w[b])
+            continue;
+        C.W[b].assign(C.wout.size(), std::vector<double>(C.wcol[b].size(), 0.0));
+        for (std::size_t k = 0; k < C.wout.size(); ++k)
+            for (std::size_t c = 0; c < C.wcol[b].size(); ++c)
+                C.W[b][k][c] = wcol_value(ints, C.wcol[b][c], C.wout[k][0], C.wout[k][1]);
+    }
+}
+
+// The in-place batches of a group (PQGroup::inplace), or none when a source is no member of a stacked
+// class that ctx holds plainly.
+std::vector<PQGroup::InPlace> resolve_inplace(const PQGroup& C, const RenormBlock& X, const GpuBondCtx* ctx) {
+    std::vector<PQGroup::InPlace> out;
+    if (!ctx)
+        return out;
+    std::vector<std::vector<std::vector<const PQWCol*>>> per; // per class entry and member: its columns
+    for (int b = 0; b < 2; ++b)
+        for (std::size_t c = 0; c < C.src[b].size(); ++c) {
+            const OpId id = C.src[b][c]->id.get();
+            if (!id.named() || !(id.blk == X.id) || (id.fam != Fam::A && id.fam != Fam::B))
+                return {};
+            const OpKind kind = id.fam == Fam::A ? OpKind::A : OpKind::B;
+            const StackClass* k = nullptr;
+            const double* p = ctx->stacked(X.id, kind, {id.key[0], id.key[1], id.key[2], id.key[3]}, &k);
+            if (!p || k->stride > static_cast<std::size_t>(INT_MAX))
+                return {};
+            auto it =
+                std::find_if(out.begin(), out.end(), [&](const PQGroup::InPlace& x) { return x.b == b && x.cls == k; });
+            if (it == out.end()) {
+                const StackClass* k2 = nullptr;
+                const double* base = ctx->stacked_class(X.id, kind, k->s, k->t, &k2);
+                if (!base || k2 != k)
+                    return {};
+                out.push_back({b, k, base, {}, {}});
+                per.emplace_back(k->members.size());
+                it = std::prev(out.end());
+            }
+            const long d = static_cast<long>(p - it->base), stride = static_cast<long>(k->stride);
+            const std::size_t m = static_cast<std::size_t>(d / stride);
+            if (d < 0 || d % stride != 0 || m >= k->members.size())
+                return {};
+            per[static_cast<std::size_t>(it - out.begin())][m].push_back(&C.wcol[b][c]);
+        }
+    for (std::size_t e = 0; e < out.size(); ++e) {
+        PQGroup::InPlace& ip = out[e];
+        ip.first.assign(1, 0);
+        for (const std::vector<const PQWCol*>& cols : per[e]) {
+            for (const PQWCol* x : cols)
+                ip.cols.push_back(*x);
+            ip.first.push_back(static_cast<int>(ip.cols.size()));
+        }
+    }
+    return out;
+}
 
 // ---- The column path of the P/Q forming ------------------------------------------------------------
 // The grid's column c forms the rows of every output that the group's sector cut gives it, from the
@@ -1387,6 +1434,7 @@ struct ColNeed {
 struct ColBuffers {
     double *form = nullptr, *send = nullptr, *piece = nullptr, *gather = nullptr;
     double *src_send = nullptr, *src_recv = nullptr, *stack = nullptr, *weights = nullptr;
+    long src_recv_n = 0; // doubles of src_recv
 };
 
 ColNeed col_need(const ColPlan& pl, int rank) {
@@ -1401,8 +1449,9 @@ ColNeed col_need(const ColPlan& pl, int rank) {
             nd.send = std::max(nd.send, g.rows * sl.chunk);
             nd.piece = std::max(nd.piece, sl.chunk + sl.row_len(g.row_of(rank)));
             nd.src_recv = std::max(nd.src_recv, pl.n_cap * sl.esum);
-            nd.weights =
-                std::max(nd.weights, pl.n_cap * static_cast<long>(sl.ent.size()) * static_cast<long>(sl.outs.size()));
+            // the weight matrices and, behind them, the slab's weight rows (at most as many as the matrices hold)
+            nd.weights = std::max(nd.weights,
+                                  2 * pl.n_cap * static_cast<long>(sl.ent.size()) * static_cast<long>(sl.outs.size()));
         }
         long gather = 0, send = 0;
         for (int c = 0; c < g.cols; ++c) {
@@ -1418,6 +1467,32 @@ ColNeed col_need(const ColPlan& pl, int rank) {
         nd.src_send = std::max(nd.src_send, send);
     }
     nd.stack = g.cols > 1 ? nd.src_recv : 0;
+    return nd;
+}
+
+// col_need of an in-place group: no source slices; the weights of every in-place batch, and the GEMM
+// output of a transposed batch before its transposing scatter (at most t_cap doubles, at least one
+// block's worth of one output).
+ColNeed col_need_inplace(const ColPlan& pl, int rank, const PQGroup& C, long t_cap) {
+    ColNeed nd = col_need(pl, rank);
+    nd.src_send = 0;
+    nd.stack = 0;
+    nd.src_recv = 0;
+    nd.weights = 0;
+    bool tr = false;
+    for (const PQGroup::InPlace& ip : C.inplace) {
+        nd.weights += static_cast<long>(ip.weights() * C.keys.size());
+        tr = tr || ip.b == 1;
+    }
+    if (!tr)
+        return nd;
+    const std::vector<ColSlab>& mine = pl.slabs[static_cast<std::size_t>(pl.grid.col_of(rank))];
+    for (const ColSlab& sl : mine)
+        for (const int ei : sl.ent) {
+            const ColEntry& e = pl.ent[static_cast<std::size_t>(pl.grid.col_of(rank))][static_cast<std::size_t>(ei)];
+            const long want = e.size * static_cast<long>(sl.outs.size());
+            nd.src_recv = std::max(nd.src_recv, std::max(std::min(want, t_cap), e.size));
+        }
     return nd;
 }
 
@@ -1437,6 +1512,7 @@ struct RowSources {
 };
 
 RowSources row_sources(const Distribution& dist, const PQGroup& C, int nsec) {
+    fill_host_w(C);
     const long nout = static_cast<long>(C.keys.size());
     const std::size_t npair = static_cast<std::size_t>(nsec) * nsec;
     RowSources rs;
@@ -1504,13 +1580,23 @@ void form_group_columns(const RunContext& run,
     const int rank = dist.rank(), me = grid.col_of(rank), my_row = grid.row_of(rank);
     if (pl.steps == 0)
         return;
+    const bool inplace = C.in_place;
     RowSources rs;
-    {
+    if (!inplace) {
         CProfScope _p("formPQ/rows");
         rs = row_sources(dist, C, nsec);
     }
     const std::vector<ColEntry>& my_ent = pl.ent[static_cast<std::size_t>(me)];
     const std::vector<ColSlab>& my_slabs = pl.slabs[static_cast<std::size_t>(me)];
+    // per column: each source's row in the current slab's weight rows (−1: none yet)
+    std::vector<std::vector<int>> urow(static_cast<std::size_t>(grid.cols));
+    if (!inplace) {
+        const long nout = static_cast<long>(C.keys.size());
+        for (int c = 0; c < grid.cols; ++c)
+            urow[static_cast<std::size_t>(c)].assign(
+                nout ? rs.w[static_cast<std::size_t>(c)].size() / static_cast<std::size_t>(nout) : 0,
+                -1);
+    }
     auto slab_of = [&](int c, int s) -> const ColSlab* {
         const std::vector<ColSlab>& v = pl.slabs[static_cast<std::size_t>(c)];
         return s < static_cast<int>(v.size()) ? &v[static_cast<std::size_t>(s)] : nullptr;
@@ -1521,7 +1607,6 @@ void form_group_columns(const RunContext& run,
     // the received source slices of step s, per sending column [entry][source][slice]
     std::vector<std::size_t> roff(static_cast<std::size_t>(grid.cols) + 1, 0);
     double* recv = nullptr;
-    const long budget = static_cast<long>(forming_budget_doubles(run.cfg));
 
     // Add this rank's source slices for the slabs of `dests` = {column, slab, offset} into the
     // zeroed dst + offset (in that column's entry order, the sources of an entry in this rank's
@@ -1532,6 +1617,8 @@ void form_group_columns(const RunContext& run,
         long off;
     };
     auto pack = [&](const std::vector<Dest>& dests, double* dst) {
+        std::optional<CProfScope> _d;
+        _d.emplace("pack/desc");
         struct Slice {
             int b, src, x, r0, r1, ok;
             long g, at;
@@ -1561,13 +1648,16 @@ void form_group_columns(const RunContext& run,
                               C.batch_scale(t.b) ? (*C.batch_scale(t.b))[static_cast<std::size_t>(t.g)] : 1.0,
                               t.at});
         }
-        pack_row_slices(slices, dst, ctx, budget);
+        _d.reset();
+        pack_row_slices(slices, dst, ctx);
     };
 
     // X(s): the row exchange of the source slices of every column's slab s, all partners at once,
     // this rank's own straight into its place. The send and the receive buffer are one allocation
     // (src_send, then src_recv), so one pack fills both.
     auto exchange = [&](int s) {
+        if (inplace)
+            return;                                             // the sources are read where they are
         CProfScope _x(s == 0 ? "formPQ/rowx0" : "formPQ/rowx"); // the first exchange under a label of its own
         const ColSlab* mine = slab_of(me, s);
         std::fill(roff.begin(), roff.end(), 0);
@@ -1621,13 +1711,120 @@ void form_group_columns(const RunContext& run,
     // by entry, the row's sources of an entry one after the other (column by column), and one GEMM
     // per entry over them.
     double* F = nullptr;
+    // In place: every batch's weights once per group, [members × outputs] each.
+    std::vector<const double*> dW(C.inplace.size(), nullptr);
+    if (inplace && !C.inplace.empty()) {
+        CProfScope _w("formPQ/form/upload");
+        double* at = buf.weights;
+        for (std::size_t q = 0; q < C.inplace.size(); ++q) {
+            const PQGroup::InPlace& ip = C.inplace[q];
+            gpu_pq_weights(at, static_cast<int>(ip.weights()), ip.first, ip.cols, C.wout, *C.fd);
+            dW[q] = at;
+            at += static_cast<long>(ip.weights() * C.keys.size());
+        }
+    }
+    // The slab s of an in-place group: per entry and batch one GEMM over the class's members in place
+    // per run of consecutive outputs; a transposed batch forms the stored blocks and scatters them
+    // transposed (the entries are whole blocks), scaled as the adjoint.
+    auto form_inplace = [&](const ColSlab& sl) {
+        const long nsel = static_cast<long>(sl.outs.size());
+        std::vector<std::array<long, 3>> runs; // (position in outs, first output, count)
+        for (long k = 0; k < nsel; ++k) {
+            const long o = sl.outs[static_cast<std::size_t>(k)];
+            if (!runs.empty() && runs.back()[1] + runs.back()[2] == o)
+                ++runs.back()[2];
+            else
+                runs.push_back({k, o, 1});
+        }
+        const int span = cprof_on() ? gpu_span_open() : -1;
+        long foff = 0;
+        for (const int ei : sl.ent) {
+            const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
+            const int ob = static_cast<int>(e.g / nsec), ok = static_cast<int>(e.g % nsec);
+            for (std::size_t q = 0; q < C.inplace.size(); ++q) {
+                const PQGroup::InPlace& ip = C.inplace[q];
+                const int nm = static_cast<int>(ip.cls->members.size());
+                const long ld = static_cast<long>(ip.cls->stride);
+                if (ip.b == 0) {
+                    const long po = ip.cls->pair_off[static_cast<std::size_t>(e.g)];
+                    if (po < 0)
+                        continue;
+                    const double* a = ip.base + po + static_cast<long>(e.r0) * secs[static_cast<std::size_t>(ok)].len;
+                    for (const std::array<long, 3>& r : runs) {
+                        gpu_stack_gemm(static_cast<int>(e.size),
+                                       static_cast<int>(r[2]),
+                                       nm,
+                                       1.0,
+                                       a,
+                                       ld,
+                                       dW[q] + r[1] * nm,
+                                       F + foff + r[0] * e.size,
+                                       e.size,
+                                       1.0,
+                                       nm);
+                        col_gemm_count(true, static_cast<double>(e.size) * static_cast<double>(r[2]), nm);
+                    }
+                    continue;
+                }
+                const long po = ip.cls->pair_off[static_cast<std::size_t>(ok) * nsec + ob];
+                if (po < 0)
+                    continue;
+                const std::vector<double>* sc = C.batch_scale(1);
+                const std::vector<long> rowoff{0}, dstoff{0};
+                const std::vector<int> pel{static_cast<int>(e.size)}, tcols{secs[static_cast<std::size_t>(ob)].len};
+                const std::vector<double> alpha{sc ? (*sc)[static_cast<std::size_t>(e.g)] : 1.0};
+                const long kcap = std::max<long>(1, buf.src_recv_n / std::max<long>(1, e.size));
+                for (const std::array<long, 3>& r : runs)
+                    for (long k0 = 0; k0 < r[2]; k0 += kcap) {
+                        const long kn = std::min(kcap, r[2] - k0);
+                        gpu_stack_gemm(static_cast<int>(e.size),
+                                       static_cast<int>(kn),
+                                       nm,
+                                       1.0,
+                                       ip.base + po,
+                                       ld,
+                                       dW[q] + (r[1] + k0) * nm,
+                                       buf.src_recv,
+                                       e.size,
+                                       0.0,
+                                       nm);
+                        col_gemm_count(true, static_cast<double>(e.size) * static_cast<double>(kn), nm);
+                        gpu_stack_scatter(rowoff,
+                                          pel,
+                                          dstoff,
+                                          alpha,
+                                          buf.src_recv,
+                                          e.size,
+                                          static_cast<int>(kn),
+                                          F + foff + (r[0] + k0) * e.size,
+                                          e.size,
+                                          &tcols);
+                    }
+            }
+            foff += nsel * e.size;
+        }
+        if (span >= 0)
+            gpu_span_close(span);
+    };
     auto form = [&](int s) {
         CProfScope _f("formPQ/form");
         const ColSlab& sl = my_slabs[static_cast<std::size_t>(s)];
         const long nsel = static_cast<long>(sl.outs.size());
         F = buf.form;
         gpu_region_zero(F, static_cast<std::size_t>(nsel * sl.esum));
-        std::vector<double> V;
+        if (inplace) {
+            form_inplace(sl);
+            return;
+        }
+        std::optional<CProfScope> part;
+        part.emplace("formPQ/form/weights"); // the slab's weight rows on the host
+        // The weight matrix of an entry is the weights of its sources (column by column, as the slices are stacked)
+        // over the slab's outputs. The slab's distinct sources get one row each over the outputs (Ws); the device
+        // gathers every entry's matrix from its rows.
+        std::vector<int> rows;
+        std::vector<std::array<long, 3>> went; // per entry: matrix offset, sources, first row
+        std::vector<double> Ws;
+        std::vector<std::pair<int, int>> touched; // (column, source) given a row
         struct Gemm {
             long elems, nc, stack, v, out;
         };
@@ -1636,24 +1833,27 @@ void form_group_columns(const RunContext& run,
         // per column: its entries so far
         std::vector<long> eoff(static_cast<std::size_t>(grid.cols), 0);
         const long nout = static_cast<long>(C.keys.size());
-        long foff = 0, at = 0;
+        long foff = 0, at = 0, vsize = 0;
         for (const int ei : sl.ent) {
             const ColEntry& e = my_ent[static_cast<std::size_t>(ei)];
             long n = 0;
             for (int c = 0; c < grid.cols; ++c)
                 n += static_cast<long>(rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(e.g)].size());
             if (n) {
-                const long v = static_cast<long>(V.size());
-                V.resize(V.size() + static_cast<std::size_t>(n * nsel));
+                went.push_back({vsize, n, static_cast<long>(rows.size())});
                 long i0 = 0;
                 for (int c = 0; c < grid.cols; ++c) {
                     const std::vector<int>& srcs = rs.by_g[static_cast<std::size_t>(c)][static_cast<std::size_t>(e.g)];
                     const long nc = static_cast<long>(srcs.size());
-                    const std::vector<double>& w = rs.w[static_cast<std::size_t>(c)];
-                    for (long k = 0; k < nsel; ++k)
-                        for (long i = 0; i < nc; ++i)
-                            V[static_cast<std::size_t>(v + i0 + i + k * n)] = w[static_cast<std::size_t>(
-                                srcs[static_cast<std::size_t>(i)] * nout + sl.outs[static_cast<std::size_t>(k)])];
+                    std::vector<int>& u = urow[static_cast<std::size_t>(c)];
+                    for (const int src : srcs) {
+                        int& r = u[static_cast<std::size_t>(src)];
+                        if (r < 0) {
+                            r = static_cast<int>(touched.size());
+                            touched.push_back({c, src});
+                        }
+                        rows.push_back(r);
+                    }
                     if (nc)
                         segs.push_back(
                             {at + i0 * e.size,
@@ -1662,17 +1862,34 @@ void form_group_columns(const RunContext& run,
                     eoff[static_cast<std::size_t>(c)] += nc * e.size;
                     i0 += nc;
                 }
-                gemms.push_back({e.size, n, at, v, foff});
+                gemms.push_back({e.size, n, at, vsize, foff});
                 at += n * e.size;
+                vsize += n * nsel;
             }
             foff += nsel * e.size;
         }
+        Ws.resize(touched.size() * static_cast<std::size_t>(nsel));
+#pragma omp parallel for schedule(static) if (touched.size() > 256)
+        for (std::size_t r = 0; r < touched.size(); ++r) {
+            const auto [c, src] = touched[r];
+            const std::vector<double>& w = rs.w[static_cast<std::size_t>(c)];
+            for (long k = 0; k < nsel; ++k)
+                Ws[r * static_cast<std::size_t>(nsel) + static_cast<std::size_t>(k)] =
+                    w[static_cast<std::size_t>(src * nout + sl.outs[static_cast<std::size_t>(k)])];
+        }
+        for (const auto& [c, src] : touched)
+            urow[static_cast<std::size_t>(c)][static_cast<std::size_t>(src)] = -1;
+        part.emplace("formPQ/form/upload");
         double* dV = buf.weights;
-        gpu_region_upload(dV, V.data(), V.size());
+        double* dWs = dV + vsize;
+        gpu_region_upload(dWs, Ws.data(), Ws.size());
+        gpu_gather_weights(dV, dWs, nsel, rows, went);
         // one column: the received slices are in that order already
         const double* stk = grid.cols > 1 ? buf.stack : recv;
+        part.emplace("formPQ/form/stack");
         if (grid.cols > 1)
             gpu_region_copy_batched(buf.stack, recv, segs);
+        part.emplace("formPQ/form/gemm");
         const int span = cprof_on() ? gpu_span_open() : -1;
         for (const Gemm& g : gemms) {
             gpu_stack_gemm(static_cast<int>(g.elems),
@@ -1940,16 +2157,42 @@ void pq_fill_report(const RunContext& run,
 // from its own sources and keeps only its outputs, compacted at C.coff: the column path
 // (form_group_columns) or, without it, one slab at a time in a scratch bounded by the forming
 // budget (form_group_slabbed).
-OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
-                                           const RenormBlock& X,
-                                           OpKind kind,
-                                           std::vector<PQGroup>& groups,
-                                           const GpuBondCtx* ctx,
-                                           GpuBondCtx* out_ctx,
-                                           const char* fn) {
+// The state of one family's device forming between its two steps (pq_begin, pq_finish): the groups (the shells'
+// queued diagonals point at their keys), the column path's layouts and needs, the residency the ranks agreed on.
+struct PQForming {
+    const RunContext* run = nullptr;
+    const RenormBlock* X = nullptr;
+    OpKind kind = OpKind::P;
+    std::vector<PQGroup> groups;
+    const GpuBondCtx* ctx = nullptr;
+    GpuBondCtx* out_ctx = nullptr;
+    const char* fn = "";
+    bool resident = false, columns = false, mpi = false;
+    std::vector<ColPlan> cplans;
+    ColNeed cneed;
+    ShellDiags diags;
+};
+
+// The first step of the W·Astack forming of the groups of one family (P or Q) into a store keyed by the groups'
+// output keys: the layouts, the residency the ranks agree on and the outputs' region. Resident mode (out_ctx): the
+// outputs stay on the device in out_ctx and the store holds diag shells registered at their region offsets, made here
+// (Q queues the diagonals of its ob == ok blocks, which the Davidson preconditioner reads; P has no diagonal sector
+// blocks); pq_finish forms the values. Falls back to the classic host path when the region would not fit free VRAM
+// (or COMPOP_FORMPQ_RESIDENT=0): pq_finish forms the host blocks into the store then. Every group lays out all
+// allowed sector pairs of its outputs, not the blocks of the local store, so the layout is the same on every rank;
+// pairs never written stay zero. At one rank the groups form straight into out_ctx at C.base. Above one rank every
+// rank forms a partial of every output from its own sources and keeps only its outputs, compacted at C.coff: the
+// column path (form_group_columns) or, without it, one slab at a time in a scratch bounded by the forming budget
+// (form_group_slabbed).
+void pq_begin(PQForming& f, OpStore<std::array<int, 4>>& P) {
+    const RunContext& run = *f.run;
+    const RenormBlock& X = *f.X;
+    const OpKind kind = f.kind;
+    std::vector<PQGroup>& groups = f.groups;
+    GpuBondCtx* out_ctx = f.out_ctx;
+    const char* fn = f.fn;
     const Distribution& dist = run.dist;
     const bool is_p = kind == OpKind::P;
-    OpStore<std::array<int, 4>> P;
     P.setbasis(X.secs, X.dim(), kind);
     const int nsec = static_cast<int>(X.secs.size());
     const bool columns = pq_columns(run);
@@ -1985,17 +2228,29 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
             if (!C.keys.empty())
                 compact_group_plan(C.owner, C.off, X.secs, ctotal, C.coff, C.lo, C.hi, dist.rank());
     // The column path's layouts and buffers.
-    std::vector<ColPlan> cplans(groups.size());
-    ColNeed cneed;
+    std::vector<ColPlan>& cplans = f.cplans;
+    cplans.assign(groups.size(), ColPlan());
     if (columns && out_ctx) {
         CProfScope _prep("formPQ/prep");
         const std::vector<std::array<int, 2>> chans = pair_channels(run.sym);
         const long b_out = piped_slab_budget(run), b_src = std::max<long>(1, piped_slab_budget(run) / 2);
         const CellCut cell = dist.cells() ? dist.cell_cut(sector_rows(X.secs)) : CellCut();
+        // At one column a group whose sources are members of stacked classes on the device forms in place
+        // (its entries whole blocks, so a transposed source is one GEMM and a transposing scatter); the
+        // ranks agree, as the plan sets the collectives.
+        const bool one_col = dist.grid().cols == 1 && !dist.cells();
         for (std::size_t gi = 0; gi < groups.size(); ++gi) {
-            const PQGroup& C = groups[gi];
+            PQGroup& C = groups[gi];
             if (C.keys.empty() || C.gtotal == 0)
                 continue;
+            if (one_col) {
+                std::vector<PQGroup::InPlace> ip = resolve_inplace(C, X, f.ctx);
+                int ok = ip.empty() && (!C.src[0].empty() || !C.src[1].empty()) ? 0 : 1;
+                dist.agree_min(ok);
+                if (ok)
+                    C.inplace = std::move(ip);
+                C.in_place = ok != 0;
+            }
             const std::array<long, 2> caps = pq_source_caps(dist, pq_source_sites(run.sym, X.e.orbs, chans[gi], is_p));
             cplans[gi] = col_plan(C.off,
                                   X.secs,
@@ -2004,9 +2259,10 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                                   dist.grid(),
                                   caps,
                                   b_out,
-                                  b_src,
+                                  C.in_place ? LONG_MAX / 4 : b_src,
                                   dist.cells() ? &cell : nullptr);
-            cneed.max_with(col_need(cplans[gi], dist.rank()));
+            f.cneed.max_with(C.in_place ? col_need_inplace(cplans[gi], dist.rank(), C, b_src)
+                                        : col_need(cplans[gi], dist.rank()));
         }
         // The matvec by cells keeps its column's rows of its row's outputs, compacted, between the
         // region's pads.
@@ -2043,7 +2299,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     // agreed plan decides; without one, a vote. The device need above one rank: the persistent share
     // plus the column path's buffers, or plus the slab scratch and the wastack's res pool.
     const long need = !mpi      ? total
-                      : columns ? ctotal + cneed.col_region() + cneed.src_slices()
+                      : columns ? ctotal + f.cneed.col_region() + f.cneed.src_slices()
                                 : ctotal + max_slab + piped_slab_budget(run);
     const BondBudget* plan = run.mem.bond_plan();
     int res_vote = 0;
@@ -2060,6 +2316,9 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
         }
     }
     const bool resident = res_vote != 0;
+    f.resident = resident;
+    f.columns = columns;
+    f.mpi = mpi;
     // The matvec by cells reads its rows of the row's outputs from the column path's region.
     if (dist.cells() && mpi && !resident && out_ctx && total > 0)
         throw std::runtime_error(std::string("[compop] ") + fn
@@ -2072,6 +2331,74 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
     // base would silently divert it to the host path while the other ranks stay on the device one.
     if (resident)
         out_ctx->alloc_resident(static_cast<std::size_t>(mpi ? std::max<long>(ctotal, 1) : total));
+    if (!resident)
+        return;
+    const Fam fam = is_p ? Fam::P : Fam::Q;
+    auto shell_id = [&](const std::array<int, 4>& key) {
+        return make_op_id(X.id, fam, kViewPlain, key[0], key[1], key[2], key[3]);
+    };
+    ShellDiags* dg = is_p ? nullptr : &f.diags;
+    {
+        CProfScope _s("formPQ/shells");
+        for (PQGroup& C : groups) {
+            if (C.keys.empty())
+                continue;
+            if (mpi) // owned outputs only (with cells: the row's, the column's rows), into the compact region
+                for (int k = C.lo; k < C.hi; ++k) {
+                    const std::array<int, 4>& key = C.keys[static_cast<std::size_t>(k)];
+                    P.m.emplace(key,
+                                make_diag_shell(run.sym,
+                                                shell_id(key),
+                                                X.secs,
+                                                C.dq,
+                                                C.coff,
+                                                static_cast<std::size_t>(k - C.lo),
+                                                out_ctx,
+                                                dg,
+                                                &key,
+                                                0,
+                                                C.cell_lo.empty() ? nullptr : &C.cell_lo,
+                                                C.cell_hi.empty() ? nullptr : &C.cell_hi));
+                }
+            else // np=1: all outputs, group-local offsets shifted by the group base
+                for (std::size_t k = 0; k < C.keys.size(); ++k)
+                    P.m.emplace(C.keys[k],
+                                make_diag_shell(run.sym,
+                                                shell_id(C.keys[k]),
+                                                X.secs,
+                                                C.dq,
+                                                C.off,
+                                                k,
+                                                out_ctx,
+                                                dg,
+                                                &C.keys[k],
+                                                C.base));
+        }
+    }
+    // Multi-rank: empty entries for the outputs this rank does not keep, since the matvec build looks
+    // the operators up by canonical key. The data lives on the ranks that keep them; foreign terms
+    // are sliced out of this rank's matvec.
+    if (dist.distributed())
+        for (const PQGroup& C : groups)
+            for (const std::array<int, 4>& key : C.keys)
+                if (!P.m.count(key))
+                    P.set(key, BlockSparseOp());
+}
+
+// The second step: the forming itself (the column path's buffers first, at their largest, so none grows inside a
+// pipeline), the completion, and the shells' diagonals (resident) or the host blocks (classic) into P, the store
+// pq_begin filled (it may have moved since).
+void pq_finish(PQForming& f, OpStore<std::array<int, 4>>& P) {
+    const RunContext& run = *f.run;
+    const RenormBlock& X = *f.X;
+    const Distribution& dist = run.dist;
+    const bool is_p = f.kind == OpKind::P;
+    std::vector<PQGroup>& groups = f.groups;
+    const GpuBondCtx* ctx = f.ctx;
+    GpuBondCtx* out_ctx = f.out_ctx;
+    const bool resident = f.resident, columns = f.columns, mpi = f.mpi;
+    const std::vector<ColPlan>& cplans = f.cplans;
+    const ColNeed& cneed = f.cneed;
     // The column path's buffers at their largest, so none grows inside a pipeline; they stay for
     // the next family and the caller releases them (gpu_tagged_scratch_release).
     ColBuffers cbuf;
@@ -2087,6 +2414,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
         cbuf.src_recv = cbuf.src_send + cneed.src_send;
         cbuf.stack = cbuf.src_recv + cneed.src_recv;
         cbuf.weights = cbuf.stack + cneed.stack;
+        cbuf.src_recv_n = cneed.src_recv;
     }
     for (std::size_t gi = 0; gi < groups.size(); ++gi) {
         PQGroup& C = groups[gi];
@@ -2096,6 +2424,7 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
             form_group_columns(run, C, cplans[gi], X.secs, cbuf, ctx, out_ctx);
             continue;
         }
+        fill_host_w(C);
         if (!resident) {
             std::vector<BlockSparseOp> o;
             for (int b = 0; b < 2; ++b) {
@@ -2180,55 +2509,14 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
                 ops.push_back(&o);
         dist.sum_ops_host(ops);
     }
-    const Fam fam = is_p ? Fam::P : Fam::Q;
-    auto shell_id = [&](const std::array<int, 4>& key) {
-        return make_op_id(X.id, fam, kViewPlain, key[0], key[1], key[2], key[3]);
-    };
-    ShellDiags diags;
-    ShellDiags* dg = is_p ? nullptr : &diags;
-    {
+    if (resident) {
         CProfScope _s("formPQ/shells");
-        for (PQGroup& C : groups) {
-            if (C.keys.empty())
-                continue;
-            if (!resident) {
-                for (std::size_t k = 0; k < C.keys.size(); ++k)
-                    P.set(C.keys[k], std::move(C.host[k]));
-                continue;
-            }
-            if (mpi) // owned outputs only (with cells: the row's, the column's rows), into the compact region
-                for (int k = C.lo; k < C.hi; ++k) {
-                    const std::array<int, 4>& key = C.keys[static_cast<std::size_t>(k)];
-                    P.m.emplace(key,
-                                make_diag_shell(run.sym,
-                                                shell_id(key),
-                                                X.secs,
-                                                C.dq,
-                                                C.coff,
-                                                static_cast<std::size_t>(k - C.lo),
-                                                out_ctx,
-                                                dg,
-                                                &key,
-                                                0,
-                                                C.cell_lo.empty() ? nullptr : &C.cell_lo,
-                                                C.cell_hi.empty() ? nullptr : &C.cell_hi));
-                }
-            else // np=1: all outputs, group-local offsets shifted by the group base
-                for (std::size_t k = 0; k < C.keys.size(); ++k)
-                    P.m.emplace(C.keys[k],
-                                make_diag_shell(run.sym,
-                                                shell_id(C.keys[k]),
-                                                X.secs,
-                                                C.dq,
-                                                C.off,
-                                                k,
-                                                out_ctx,
-                                                dg,
-                                                &C.keys[k],
-                                                C.base));
-        }
-        fill_shell_diags(diags, P, out_ctx);
+        fill_shell_diags(f.diags, P, out_ctx);
+        return;
     }
+    for (PQGroup& C : groups)
+        for (std::size_t k = 0; k < C.keys.size(); ++k)
+            P.set(C.keys[k], std::move(C.host[k]));
     // Multi-rank: empty entries for the outputs this rank does not keep, since the matvec build looks
     // the operators up by canonical key. The data lives on the ranks that keep them; foreign terms
     // are sliced out of this rank's matvec.
@@ -2237,6 +2525,26 @@ OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
             for (const std::array<int, 4>& key : C.keys)
                 if (!P.m.count(key))
                     P.set(key, BlockSparseOp());
+}
+
+OpStore<std::array<int, 4>> form_pq_groups(const RunContext& run,
+                                           const RenormBlock& X,
+                                           OpKind kind,
+                                           std::vector<PQGroup>& groups,
+                                           const GpuBondCtx* ctx,
+                                           GpuBondCtx* out_ctx,
+                                           const char* fn) {
+    PQForming f;
+    f.run = &run;
+    f.X = &X;
+    f.kind = kind;
+    f.groups = std::move(groups);
+    f.ctx = ctx;
+    f.out_ctx = out_ctx;
+    f.fn = fn;
+    OpStore<std::array<int, 4>> P;
+    pq_begin(f, P);
+    pq_finish(f, P);
     return P;
 }
 
@@ -2247,6 +2555,8 @@ OpStore<std::array<int, 4>> form_pq_groups_host(const RunContext& run,
                                                 const RenormBlock& X,
                                                 OpKind kind,
                                                 std::vector<PQGroup>& groups) {
+    for (const PQGroup& C : groups)
+        fill_host_w(C);
     const Distribution& dist = run.dist;
     OpStore<std::array<int, 4>> P;
     P.setbasis(X.secs, X.dim(), kind);
@@ -2309,6 +2619,8 @@ OpStore<std::array<int, 4>> form_pq_groups_gemm_host(const RunContext& run,
                                                      OpKind kind,
                                                      std::vector<PQGroup>& groups,
                                                      bool owned_only) {
+    for (const PQGroup& C : groups)
+        fill_host_w(C);
     const Distribution& dist = run.dist;
     const int np = dist.size(), me = dist.rank();
     const int nsec = static_cast<int>(X.secs.size());
@@ -2547,12 +2859,21 @@ std::vector<PQGroup> pq_groups_u1_p(const RunContext& run,
             };
             if (dist.distributed())
                 owner_order(outs, owner_of);
-            C.W[1].assign(outs.size(), std::vector<double>(C.src[1].size(), 0.0));
-            for (std::size_t k = 0; k < outs.size(); ++k)
-                for (std::size_t c = 0; c < C.src[1].size(); ++c)
-                    // (ik|jl)^{st}: A_kl^{st}=a†_{k,s}a†_{l,t} ⇒ e1=(i,k) spin s, e2=(j,l) spin t.
-                    C.W[1][k][c] =
-                        0.5 * sgn[c] * ints.v(externals[outs[k][0]], kl[c][0], externals[outs[k][1]], kl[c][1], s, t);
+            // (ik|jl)^{st}: A_kl^{st}=a†_{k,s}a†_{l,t} ⇒ e1=(i,k) spin s, e2=(j,l) spin t.
+            C.has_w[1] = true;
+            for (std::size_t c = 0; c < C.src[1].size(); ++c) {
+                PQWCol x;
+                x.k = kl[c][0];
+                x.l = kl[c][1];
+                x.c[0] = 0.5 * sgn[c];
+                x.order[0] = 0;
+                x.s1[0] = static_cast<std::uint8_t>(s);
+                x.s2[0] = static_cast<std::uint8_t>(t);
+                C.wcol[1].push_back(x);
+            }
+            C.fd = ints.fd;
+            for (const std::array<int, 2>& o : outs)
+                C.wout.push_back({externals[o[0]], externals[o[1]]});
             for (const std::array<int, 2>& o : outs) {
                 C.keys.push_back({externals[o[0]], externals[o[1]], s, t});
                 C.owner.push_back(owner_of(o));
@@ -2606,16 +2927,24 @@ std::vector<PQGroup> pq_groups_u1_q(const RunContext& run,
             };
             if (dist.distributed())
                 owner_order(outs, owner_of);
+            // kind 0: (ij|kl)^{s e2}, kind 1: −(il|kj)^{s e2}
             for (int b = 0; b < 2; ++b) {
-                C.W[b].assign(outs.size(), std::vector<double>(C.src[b].size(), 0.0));
-                for (std::size_t k = 0; k < outs.size(); ++k) {
-                    const int i = externals[outs[k][0]], j = externals[outs[k][1]];
-                    for (std::size_t c = 0; c < C.src[b].size(); ++c) {
-                        const int gk = tag[b][c][0], gl = tag[b][c][1], e2 = tag[b][c][3];
-                        C.W[b][k][c] = (tag[b][c][2] == 0) ? ints.v(i, j, gk, gl, s, e2) : -ints.v(i, gl, gk, j, s, e2);
-                    }
+                C.has_w[b] = true;
+                for (std::size_t c = 0; c < C.src[b].size(); ++c) {
+                    PQWCol x;
+                    x.k = tag[b][c][0];
+                    x.l = tag[b][c][1];
+                    const bool coul = tag[b][c][2] == 0;
+                    x.c[0] = coul ? 1.0 : -1.0;
+                    x.order[0] = coul ? 2 : 1;
+                    x.s1[0] = static_cast<std::uint8_t>(s);
+                    x.s2[0] = static_cast<std::uint8_t>(tag[b][c][3]);
+                    C.wcol[b].push_back(x);
                 }
             }
+            C.fd = ints.fd;
+            for (const std::array<int, 2>& o : outs)
+                C.wout.push_back({externals[o[0]], externals[o[1]]});
             for (const std::array<int, 2>& o : outs) {
                 C.keys.push_back({externals[o[0]], externals[o[1]], s, t});
                 C.owner.push_back(owner_of(o));
@@ -2693,24 +3022,34 @@ std::vector<PQGroup> pq_groups_su2(const RunContext& run,
             owner_order(outs, owner_of);
         const double cA = two_k == 0 ? SU2Coeffs::A0 : SU2Coeffs::A1;
         const double cX = two_k == 0 ? SU2Coeffs::QX0 : SU2Coeffs::QX1;
+        // P: −cA · ½ (ik|jl); Q: cX (il|kj) [+ cC (−√2) (ij|kl) at k = 0]; times the source's sign
         for (int b = 0; b < 2; ++b) {
-            C.W[b].assign(outs.size(), std::vector<double>(C.src[b].size(), 0.0));
-            for (std::size_t k = 0; k < outs.size(); ++k) {
-                const int i = externals[outs[k][0]], j = externals[outs[k][1]];
-                for (std::size_t c = 0; c < C.src[b].size(); ++c) {
-                    const Col& x = col[b][c];
-                    double w;
-                    if (p)
-                        w = -cA * 0.5 * ints.v(i, x.k, j, x.l);
-                    else {
-                        w = cX * ints.v(i, x.l, x.k, j);
-                        if (two_k == 0)
-                            w += SU2Coeffs::QC * -1.4142135623730951 * ints.v(i, j, x.k, x.l);
-                    }
-                    C.W[b][k][c] = w * x.sign;
+            C.has_w[b] = true;
+            for (std::size_t c = 0; c < C.src[b].size(); ++c) {
+                const Col& y = col[b][c];
+                PQWCol x;
+                x.k = y.k;
+                x.l = y.l;
+                x.sign = y.sign;
+                if (p) {
+                    x.c[0] = -cA * 0.5;
+                    x.order[0] = 0;
                 }
+                else {
+                    x.c[0] = cX;
+                    x.order[0] = 1;
+                    if (two_k == 0) {
+                        x.c[1] = SU2Coeffs::QC * -1.4142135623730951;
+                        x.order[1] = 2;
+                        x.nt = 2;
+                    }
+                }
+                C.wcol[b].push_back(x);
             }
         }
+        C.fd = ints.fd;
+        for (const std::array<int, 2>& o : outs)
+            C.wout.push_back({externals[o[0]], externals[o[1]]});
         for (const std::array<int, 2>& o : outs) {
             C.keys.push_back({externals[o[0]], externals[o[1]], two_k, 0});
             C.owner.push_back(owner_of(o));
@@ -2764,6 +3103,63 @@ OpStore<std::array<int, 4>> form_comp_PQ_groups_host(const RunContext& run,
 }
 
 } // namespace
+
+struct PQPendingForming {
+    PQForming f;
+};
+
+namespace {
+PQBegun pq_gpu_begin(const RunContext& run,
+                     const RenormBlock& X,
+                     const Integrals& ints,
+                     const std::vector<int>& externals,
+                     const GpuBondCtx* ctx,
+                     GpuBondCtx* out_ctx,
+                     bool p) {
+    auto pend = std::make_shared<PQPendingForming>();
+    PQForming& f = pend->f;
+    f.run = &run;
+    f.X = &X;
+    f.kind = p ? OpKind::P : OpKind::Q;
+    {
+        CProfScope _g("formPQ/groups"); // the groups and their integral weights
+        f.groups = pq_groups(run, X, ints, externals, p);
+    }
+    f.ctx = ctx;
+    f.out_ctx = out_ctx;
+    f.fn = p ? "form_comp_P_gpu" : "form_comp_Q_gpu";
+    PQBegun b;
+    pq_begin(f, b.ops);
+    if (!f.resident) { // the classic forming has nothing to wait for
+        pq_finish(f, b.ops);
+        pend.reset();
+    }
+    b.pending = std::move(pend);
+    return b;
+}
+} // namespace
+
+PQBegun form_comp_P_gpu_begin(const RunContext& run,
+                              const RenormBlock& X,
+                              const Integrals& ints,
+                              const std::vector<int>& externals,
+                              const GpuBondCtx* ctx,
+                              GpuBondCtx* out_ctx) {
+    return pq_gpu_begin(run, X, ints, externals, ctx, out_ctx, /*p=*/true);
+}
+
+PQBegun form_comp_Q_gpu_begin(const RunContext& run,
+                              const RenormBlock& X,
+                              const Integrals& ints,
+                              const std::vector<int>& externals,
+                              const GpuBondCtx* ctx,
+                              GpuBondCtx* out_ctx) {
+    return pq_gpu_begin(run, X, ints, externals, ctx, out_ctx, /*p=*/false);
+}
+
+void form_comp_pq_gpu_finish(PQPendingForming& f, OpStore<std::array<int, 4>>& ops) {
+    pq_finish(f.f, ops);
+}
 
 OpStore<std::array<int, 4>> form_comp_P_gpu(const RunContext& run,
                                             const RenormBlock& X,

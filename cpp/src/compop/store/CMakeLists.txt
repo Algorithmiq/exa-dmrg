@@ -7,4 +7,5 @@ target_sources(
     operand.cpp
     renorm_block.cpp
     serialize.cpp
+    stack_layout.cpp
 )

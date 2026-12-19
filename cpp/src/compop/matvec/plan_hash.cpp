@@ -176,7 +176,12 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.transpose);
         f.i(e.rows);
         f.i(e.cols);
+        f.i(e.stride);
+        f.i(e.woff);
+        f.i(e.nm);
     }
+    for (const double x : p.form_w)
+        f.d(x);
     f.i(p.form_resident);
     f.i(static_cast<long long>(p.cwin_op.size()));
     for (int x : p.cwin_op)
@@ -191,6 +196,9 @@ std::uint64_t plan_fingerprint(const MatvecPlan& p) {
         f.i(e.transpose);
         f.i(e.rows);
         f.i(e.cols);
+        f.i(e.stride);
+        f.i(e.woff);
+        f.i(e.nm);
     }
     f.i(p.window_doubles);
     return f.h;

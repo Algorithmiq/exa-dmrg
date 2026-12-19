@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -208,6 +209,26 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.mc_red = cprof_get("mvctor/red-descriptors");
     s.mc_ptr = cprof_get("mvctor/pointers");
     s.mc_til = cprof_get("mvctor/tiles");
+    s.mc_tup = cprof_get("mvctor/tiles-upload");
+    s.mc_tmax = cprof_get("mvctor/tiles-task-max");
+    s.mc_tsum = cprof_get("mvctor/tiles-task-sum");
+    s.mc_pfill = cprof_get("mvctor/pre-fill");
+    s.mc_pgroup = cprof_get("mvctor/pre-group");
+    s.mc_pup = cprof_get("mvctor/pre-upload");
+    s.mp_prep = cprof_get("mvplan/prepare");
+    s.mp_census = cprof_get("mvplan/census");
+    s.mp_async = cprof_get("mvplan/async");
+    s.mp_expand = cprof_get("mvplan/expand");
+    s.mp_place = cprof_get("mvplan/place");
+    s.mp_write = cprof_get("mvplan/write");
+    s.mp_form = cprof_get("mvplan/forming");
+    s.mv_est = cprof_get("mv/estimate");
+    s.mp_ffirst = cprof_get("mvplan/forming/first");
+    s.mp_ftable = cprof_get("mvplan/forming/table");
+    s.mp_fwrite = cprof_get("mvplan/forming/write");
+    s.mp_umax = cprof_get("mvplan/expand-unit-max");
+    s.mp_usum = cprof_get("mvplan/expand-unit-sum");
+    s.mv_rel = cprof_get("mv/release");
     s.b_sload = cprof_get("build/compS-split/loads");
     s.b_srows = cprof_get("build/compS-split/rows");
     s.g_unpark = cprof_get("grow/unpark");
@@ -218,6 +239,11 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.fq_zero = cprof_get("formPQ/slab-zero");
     s.fq_zalloc = cprof_get("formPQ/slab-zero/alloc");
     s.fq_form = cprof_get("formPQ/form");
+    s.fq_fw = cprof_get("formPQ/form/weights");
+    s.fq_groups = cprof_get("formPQ/groups");
+    s.fq_fu = cprof_get("formPQ/form/upload");
+    s.fq_fs = cprof_get("formPQ/form/stack");
+    s.fq_fg = cprof_get("formPQ/form/gemm");
     s.fq_copy = cprof_get("formPQ/own-copy");
     s.fq_vote = cprof_get("formPQ/vote");
     gpu_res_kern_split(s.ks);
@@ -257,6 +283,10 @@ void prof_take_snap(ProfSnap &s, const SweepTimers &t, double ooc_save_wait, dou
     s.g_recipe = cprof_get("grow/recipe");
     s.g_fexec = cprof_get("grow/fap_exec");
     s.g_fmerge = cprof_get("grow/fap_merge");
+    s.g_fm_ops = cprof_get("grow/fap_merge/ops");
+    s.g_fm_alloc = cprof_get("grow/fap_merge/alloc");
+    s.g_fm_fill = cprof_get("grow/fap_merge/fill");
+    s.g_fams = cprof_get("grow/families");
     s.g_fctx = cprof_get("grow/fap_ctx");
     s.g_funpack = cprof_get("grow/fap_unpack");
     s.g_hyd = cprof_get("grow/hydrate_cd");
@@ -522,6 +552,13 @@ void prof_emit_summary(const RunContext &ctx,
     // run — the per-rank lines above only say how high, not where.
     constexpr int kPh = 24, kPhLen = 64;
     const RssPeaks phmine = rss_phase_peaks_sweep();
+    // print level 3: rank 0's busy cores per phase path (process CPU over wall, from the sampler's intervals)
+    if (rank == 0 && prof_level() >= 3) {
+        std::fprintf(stderr, "  [cpu] busy cores per phase (rank 0; wall s · CPU s · cores):\n");
+        for (const auto &[path, wall, cpu] : rss_phase_cpu_sweep())
+            if (wall >= 0.3)
+                std::fprintf(stderr, "    %-70s %7.1f %8.1f %6.1f\n", path.c_str(), wall, cpu, cpu / wall);
+    }
     char phnames[kPh * kPhLen] = {};
     int nph = 0;
     if (rank == 0)
@@ -955,6 +992,7 @@ void prof_emit_summary(const RunContext &ctx,
     // Host internals outside the executor: prep = sources+outs+W(integral
     // loops)+region layout, complete = the MPI partial-sum completion
     // (device-region allreduce or padded flat merge).
+    kid(4, "groups (integral weights)", "[CPU]", dl(a.fq_groups, b.fq_groups));
     kid(4, "prep (W+layout)", "[CPU]", dl(a.fq_prep, b.fq_prep));
     kid(4, "complete (MPI)", "[IO]", dl(a.fq_cmp, b.fq_cmp));
     kid(4, "ooc-wait (save)", "[IO]", dl(a.fq_wait, b.fq_wait));
@@ -966,6 +1004,10 @@ void prof_emit_summary(const RunContext &ctx,
     // ranks' arrival skew from the previous bond's tail, not P/Q work.
     kid(4, "vote (arrival rendezvous)", "[skew]", dl(a.fq_vote, b.fq_vote));
     kid(4, "form (per-slab call)", "[GPU·CPU]", dl(a.fq_form, b.fq_form));
+    kid(6, "weights (host)", "[CPU]", dl(a.fq_fw, b.fq_fw));
+    kid(6, "weights (upload)", "[IO]", dl(a.fq_fu, b.fq_fu));
+    kid(6, "stack (D2D)", "[GPU]", dl(a.fq_fs, b.fq_fs));
+    kid(6, "gemm launches", "[GPU·CPU]", dl(a.fq_fg, b.fq_fg));
     kid(4, "slab-zero (memset)", "[GPU]", dl(a.fq_zero, b.fq_zero));
     kid(6, "scratch re-alloc (device sync)", "[GPU]", dl(a.fq_zalloc, b.fq_zalloc));
     kid(4, "own-copy (D2D)", "[GPU]", dl(a.fq_copy, b.fq_copy));
@@ -987,7 +1029,7 @@ void prof_emit_summary(const RunContext &ctx,
             - dl(a.fq_cmp, b.fq_cmp) - dl(a.fq_wait, b.fq_wait) - dl(a.fq_desc, b.fq_desc) - dl(a.fq_vote, b.fq_vote)
             - dl(a.fq_rows, b.fq_rows) - dl(a.fq_rowx, b.fq_rowx) - dl(a.fq_rowg, b.fq_rowg)
             - dl(a.fq_alloc, b.fq_alloc) - dl(a.fq_shells, b.fq_shells) - dl(a.fq_ctx, b.fq_ctx)
-            - dl(a.fq_trim, b.fq_trim));
+            - dl(a.fq_trim, b.fq_trim) - dl(a.fq_groups, b.fq_groups));
     { // Executor reduction kernels, summed over all its users (formPQ + grow + comp-S): the four
         // parts have different fixes, and this is a process-global counter — not a sub-split of the
         // formPQ row above.
@@ -1232,6 +1274,18 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "pack+unpack", "[CPU]", h_pack);
     kid(4, "krylov", "[CPU]", h_kry);
     kid(4, "planEnum", "[CPU]", h_plan);
+    // a plan compiled beside the P/Q forming: planEnum is the wait for it, its parts the thread's time
+    kid(6, "beside the P/Q forming (hidden)", "[CPU]", dl(a.mp_async, b.mp_async));
+    kid(6, "tables + census", "[CPU]", dl(a.mp_prep, b.mp_prep) + dl(a.mp_census, b.mp_census));
+    kid(6, "expand", "[CPU]", dl(a.mp_expand, b.mp_expand));
+    kid(8, "longest unit (per bond)", "[CPU]", dl(a.mp_umax, b.mp_umax));
+    kid(8, "all units (CPU)", "[CPU]", dl(a.mp_usum, b.mp_usum));
+    kid(6, "place (operand table)", "[CPU]", dl(a.mp_place, b.mp_place));
+    kid(6, "write", "[CPU]", dl(a.mp_write, b.mp_write));
+    kid(6, "forming", "[CPU]", dl(a.mp_form, b.mp_form));
+    kid(8, "sources' first use", "[CPU]", dl(a.mp_ffirst, b.mp_ffirst));
+    kid(8, "operand table", "[CPU]", dl(a.mp_ftable, b.mp_ftable));
+    kid(8, "entries", "[CPU]", dl(a.mp_fwrite, b.mp_fwrite));
     kid(4, "ctorAlloc(upload)", "[CPU·IO]", h_alloc);
     kid(6, "resolve", "[CPU]", dl(a.mc_res, b.mc_res));
     kid(6, "upload", "[CPU·IO]", dl(a.mc_up, b.mc_up));
@@ -1240,16 +1294,25 @@ void prof_emit_summary(const RunContext &ctx,
     kid(4, "ctorGroup", "[CPU]", h_grp);
     kid(6, "schedule", "[CPU]", dl(a.mc_sch, b.mc_sch));
     kid(6, "reduction descriptors", "[CPU·IO]", dl(a.mc_red, b.mc_red));
+    kid(8, "pre-sum entries", "[CPU]", dl(a.mc_pfill, b.mc_pfill));
+    kid(8, "pre-sum groups", "[CPU]", dl(a.mc_pgroup, b.mc_pgroup));
+    kid(8, "pre-sum allocation + upload", "[IO]", dl(a.mc_pup, b.mc_pup));
     kid(6, "pointer arrays", "[CPU·IO]", dl(a.mc_ptr, b.mc_ptr));
     kid(6, "tile programs", "[CPU·IO]", dl(a.mc_til, b.mc_til));
+    kid(8, "upload", "[IO]", dl(a.mc_tup, b.mc_tup));
+    kid(8, "longest task (per bond)", "[CPU]", dl(a.mc_tmax, b.mc_tmax));
+    kid(8, "all tasks (CPU)", "[CPU]", dl(a.mc_tsum, b.mc_tsum));
     kid(4, "ctorForm", "[GPU]", h_form);
+    const double mv_est = dl(a.mv_est, b.mv_est), mv_rel = dl(a.mv_rel, b.mv_rel);
+    kid(4, "device estimate", "[CPU]", mv_est);
+    kid(4, "release (plan arrays, host operands)", "[CPU]", mv_rel);
     kid(4, "apply host (launch, sync)", "[CPU]", h_ahost);
     kid(4, "graph build", "[CPU]", h_graph);
     kid(4,
         "(other)",
         "[CPU]",
         mv_host - h_pack - h_kry - h_plan - h_alloc - h_grp - h_form - mv_sig - mv_kb - mv_dg - mv_diag - mv_guess
-            - mv_vec - h_ahost - h_graph);
+            - mv_vec - h_ahost - h_graph - mv_est - mv_rel);
     // decimate [CPU] — density matrix + per-sector eigh. rho/eigh are the shares of the sectors
     // this rank owns; share is the (ws,Vs) rendezvous (transfer + wait on
     // the slowest rank — the owner split balances the eigh d³, not the ρ d²·M);
@@ -1303,6 +1366,10 @@ void prof_emit_summary(const RunContext &ctx,
         kid(6, "host-prep", "[CPU]", nz(dl(a.rg[4], b.rg[4]) - f_hp - cs_hp));
     }
     kid(4, "fap_merge", "[CPU]", dl(a.g_fmerge, b.g_fmerge));
+    kid(6, "offsets + operand pool", "[CPU]", dl(a.g_fm_ops, b.g_fm_ops));
+    kid(6, "alloc", "[CPU]", dl(a.g_fm_alloc, b.g_fm_alloc));
+    kid(6, "fill", "[CPU]", dl(a.g_fm_fill, b.g_fm_fill));
+    kid(4, "families (signatures)", "[CPU]", dl(a.g_fams, b.g_fams));
     kid(4, "fap_ctx", "[CPU]", dl(a.g_fctx, b.g_fctx));
     kid(4, "fap_unpack", "[CPU]", dl(a.g_funpack, b.g_funpack));
     {

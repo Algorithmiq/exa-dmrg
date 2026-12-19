@@ -83,8 +83,12 @@ HostOperands::HostOperands(const MatvecPlan& plan) {
         by_out[static_cast<std::size_t>(o)].push_back(static_cast<int>(j));
     }
     std::vector<const double*> src(plan.form.size());
-    for (std::size_t j = 0; j < plan.form.size(); ++j)
+    for (std::size_t j = 0; j < plan.form.size(); ++j) {
+        if (plan.form[j].src_op < 0)
+            throw std::runtime_error(
+                "the host matvec reads a class forming entry, whose members live on the device only");
         src[j] = host_of(plan.form[j].src_op);
+    }
     // Row ranges of the formed blocks in parallel, heaviest first: each zeroes its rows and adds
     // the block's entries in plan order. A formed operand without entries is zero.
     struct Task {
@@ -165,7 +169,7 @@ namespace {
 // first (at least kMinTileRows each), then columns (at least kMinTileCols each). Appends the entries to ent and the
 // tasks to tasks, heaviest first. False when two slots overlap or the entries of one slot disagree on its shape.
 template <class Entry, class Slot>
-bool stage_slot_tasks(const std::vector<Entry>& entries,
+bool stage_slot_tasks(const EntryVec<Entry>& entries,
                       const std::vector<int>& order,
                       const std::vector<GemmRun>& runs,
                       int lo,

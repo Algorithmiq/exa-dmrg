@@ -1386,6 +1386,19 @@ set_tests_properties(
     ENVIRONMENT
       "COMPOP_GPU=1;COMPOP_MATVEC_ONE_LEG=1;${COMPOP_MPI_ENV}"
 )
+# The device plan compiled after the P/Q forming instead of beside it (the default): the same energy.
+add_test(
+  NAME compop_sweep_gpu_plan_sync_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
+    ${PROJECT_SOURCE_DIR}/tests/data/h4_sto3g.fcidump -2.166387448635
+)
+set_tests_properties(
+  compop_sweep_gpu_plan_sync_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "COMPOP_GPU=1;COMPOP_MATVEC_PLAN_ASYNC=0;${COMPOP_MPI_ENV}"
+)
 add_test(
   NAME compop_sweep_gpu_ssplit_mpi2
   COMMAND
@@ -1753,6 +1766,7 @@ set_tests_properties(
   compop_sweep_gpu_ssplit_np4
   compop_sweep_one_leg_mpi2
   compop_sweep_gpu_one_leg_mpi2
+  compop_sweep_gpu_plan_sync_mpi2
   PROPERTIES
     SKIP_REGULAR_EXPRESSION
       "SKIP:"

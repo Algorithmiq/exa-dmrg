@@ -277,7 +277,8 @@ __global__ void stack_scatter_kernel(const long* rowoff,
                                      int nkeys,
                                      long total,
                                      double* out,
-                                     long col_stride) {
+                                     long col_stride,
+                                     const int* tcols) {
     for (long idx = blockIdx.x * static_cast<long>(blockDim.x) + threadIdx.x; idx < total * nkeys;
          idx += static_cast<long>(gridDim.x) * blockDim.x) {
         const int k = static_cast<int>(idx / total);
@@ -292,9 +293,67 @@ __global__ void stack_scatter_kernel(const long* rowoff,
         }
         const long i = r - rowoff[lo];
         if (i >= elems[lo])
-            continue; // padding between blocks never happens, guard anyway
-        out[dstoff[lo] + static_cast<long>(k) * col_stride + i] += alpha[lo] * t[r + static_cast<long>(k) * ld_t];
+            continue; // a gap between blocks
+        long o = i;
+        if (tcols && tcols[lo] > 0) {
+            const long c = tcols[lo];
+            o = (i % c) * (elems[lo] / c) + i / c;
+        }
+        out[dstoff[lo] + static_cast<long>(k) * col_stride + o] += alpha[lo] * t[r + static_cast<long>(k) * ld_t];
     }
+}
+// stack_scatter_kernel for one block at offset 0, its fields as arguments.
+__global__ void stack_scatter1_kernel(int elems,
+                                      long dstoff,
+                                      double alpha,
+                                      const double* t,
+                                      long ld_t,
+                                      int nkeys,
+                                      double* out,
+                                      long col_stride,
+                                      int tcols) {
+    for (long idx = blockIdx.x * static_cast<long>(blockDim.x) + threadIdx.x; idx < static_cast<long>(elems) * nkeys;
+         idx += static_cast<long>(gridDim.x) * blockDim.x) {
+        const int k = static_cast<int>(idx / elems);
+        const long i = idx - static_cast<long>(k) * elems;
+        long o = i;
+        if (tcols > 0) {
+            const long c = tcols;
+            o = (i % c) * (elems / c) + i / c;
+        }
+        out[dstoff + static_cast<long>(k) * col_stride + o] += alpha * t[i + static_cast<long>(k) * ld_t];
+    }
+}
+__global__ void diag_add_kernel(double* out, const long* dstoff, const long* voff, const int* n, const double* vals) {
+    const int s = blockIdx.x;
+    const long ns = n[s];
+    double* d = out + dstoff[s];
+    const double* v = vals + voff[s];
+    for (long r = threadIdx.x; r < ns; r += blockDim.x)
+        d[r * (ns + 1)] += v[r];
+}
+void gpu_diag_add(double* out,
+                  const std::vector<long>& dstoff,
+                  const std::vector<int>& n,
+                  const std::vector<double>& vals) {
+    const int ns = static_cast<int>(dstoff.size());
+    if (ns == 0 || vals.empty() || !gpu_available())
+        return;
+    std::vector<long> lv(2 * static_cast<std::size_t>(ns));
+    long o = 0;
+    for (int s = 0; s < ns; ++s) {
+        lv[static_cast<std::size_t>(s)] = dstoff[static_cast<std::size_t>(s)];
+        lv[static_cast<std::size_t>(ns + s)] = o;
+        o += n[static_cast<std::size_t>(s)];
+    }
+    long* d_l = static_cast<long*>(res_get(19, lv.size() * sizeof(long)));
+    int* d_n = static_cast<int*>(res_get(20, n.size() * sizeof(int)));
+    double* d_v = static_cast<double*>(res_get(21, vals.size() * sizeof(double)));
+    check_gpu(cudaMemcpy(d_l, lv.data(), lv.size() * sizeof(long), cudaMemcpyHostToDevice), "diag add l h2d");
+    check_gpu(cudaMemcpy(d_n, n.data(), n.size() * sizeof(int), cudaMemcpyHostToDevice), "diag add n h2d");
+    check_gpu(cudaMemcpy(d_v, vals.data(), vals.size() * sizeof(double), cudaMemcpyHostToDevice), "diag add v h2d");
+    diag_add_kernel<<<ns, 128>>>(out, d_l, d_l + ns, d_n, d_v);
+    check_gpu(cudaGetLastError(), "diag add");
 }
 void gpu_stack_scatter(const std::vector<long>& rowoff,
                        const std::vector<int>& elems,
@@ -304,13 +363,29 @@ void gpu_stack_scatter(const std::vector<long>& rowoff,
                        long ld_t,
                        int nkeys,
                        double* out,
-                       long col_stride) {
+                       long col_stride,
+                       const std::vector<int>* tcols) {
     const int n = static_cast<int>(rowoff.size());
     if (n == 0 || nkeys == 0 || !gpu_available())
         return;
     const long total = rowoff.back() + elems.back();
     if (total == 0)
         return;
+    if (n == 1 && rowoff[0] == 0) { // one block: no tables to upload
+        const long work = total * nkeys;
+        const int blocks = static_cast<int>(std::min<long>((work + 255) / 256, 65535));
+        stack_scatter1_kernel<<<blocks, 256>>>(elems[0],
+                                               dstoff[0],
+                                               alpha[0],
+                                               t,
+                                               ld_t,
+                                               nkeys,
+                                               out,
+                                               col_stride,
+                                               tcols ? (*tcols)[0] : 0);
+        check_gpu(cudaGetLastError(), "stack scatter");
+        return;
+    }
     long* d_ro = static_cast<long*>(res_get(15, rowoff.size() * sizeof(long)));
     int* d_el = static_cast<int*>(res_get(16, elems.size() * sizeof(int)));
     long* d_do = static_cast<long*>(res_get(17, dstoff.size() * sizeof(long)));
@@ -321,7 +396,13 @@ void gpu_stack_scatter(const std::vector<long>& rowoff,
     check_gpu(cudaMemcpy(d_al, alpha.data(), alpha.size() * sizeof(double), cudaMemcpyHostToDevice), "scatter al h2d");
     const long work = total * nkeys;
     const int blocks = static_cast<int>(std::min<long>((work + 255) / 256, 65535));
-    stack_scatter_kernel<<<blocks, 256>>>(d_ro, d_el, d_do, d_al, n, t, ld_t, nkeys, total, out, col_stride);
+    int* d_tc = nullptr;
+    if (tcols) {
+        d_tc = static_cast<int*>(res_get(14, tcols->size() * sizeof(int)));
+        check_gpu(cudaMemcpy(d_tc, tcols->data(), tcols->size() * sizeof(int), cudaMemcpyHostToDevice),
+                  "scatter tc h2d");
+    }
+    stack_scatter_kernel<<<blocks, 256>>>(d_ro, d_el, d_do, d_al, n, t, ld_t, nkeys, total, out, col_stride, d_tc);
     check_gpu(cudaGetLastError(), "stack scatter");
 }
 

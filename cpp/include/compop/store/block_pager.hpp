@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -21,14 +22,28 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "compop/core/blockvec.hpp"
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/store/stack_layout.hpp"
 #include "compop/util/export.hpp"
 
 namespace compop {
+
+// A host image in chunks of `chunk` doubles each (a block may span two), pinned when the device allows it.
+struct SpillImage {
+    std::vector<double*> chunks;
+    std::size_t chunk = 0;
+    bool pinned = false;
+};
+// The A/B keys of a stash image, in the order of its stacked layout: with the block's sectors they give
+// the layout back (stack_layout), and the image holds the layout's slots in order.
+using AbImageKeys = std::vector<std::pair<OpKind, std::array<int, 4>>>;
+// The keys of the stacked layout `lay`, class by class and member by member.
+AbImageKeys ab_image_keys(const StackLayout& lay);
 
 // The first bytes of one A/B spill file, read ahead of its hydration (AbPrefetch), with the stamp of
 // the file they were read from. A hydration uses them only while the file still carries that stamp,
@@ -88,23 +103,33 @@ public:
     // `pre` (load_ab, load_ab_device): the file's first bytes, read ahead by AbPrefetch; ignored when
     // the file changed since.
     void save_ab(char side, int idx, const AbOps& ops, bool append = false) const;
+    // The spill of block blk as its stash image: `total` doubles of a host image (the stash's download),
+    // written whole after a short head. The keys of its layout are recorded first (note_ab_image).
+    void save_ab_image(char side, int idx, const BlockId& blk, const SpillImage& image, std::size_t total) const;
+    // Records that the spill of (side, idx) is an image of the layout of `keys` (the writer calls it when the
+    // job is submitted, so the hydration knows the layout before the write lands).
+    void note_ab_image(char side, int idx, std::shared_ptr<const AbImageKeys> keys) const;
+    // The layout keys of the spill of (side, idx) when it is an image, else null.
+    std::shared_ptr<const AbImageKeys> ab_image_keys(char side, int idx) const;
     // Whether save_ab writes the values as float (Config::ab_spill_fp32). Each segment records its
     // value type, so a file read back needs no setting.
     void set_ab_fp32(bool on) { ab_fp32_.store(on, std::memory_order_relaxed); }
     void load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre = nullptr) const;
     // Device hydration (A/B host-offload + GPU): stream the spill file straight into the
     // run's A/B device region -- the host store keeps its stubs. Each full operator is
-    // a bounded transient (read -> pinned upload -> freed); its blocks land at `cursor`
-    // (doubles) in `dev` and are registered under the block's operand ids, so every GPU
-    // consumer resolves them through the region fallback (compop_ab_ctx_set). Returns the
-    // advanced cursor.
-    std::size_t load_ab_device(char side,
-                               int idx,
-                               RenormBlock& b,
-                               GpuBondCtx& reg,
-                               double* dev,
-                               std::size_t cursor,
-                               const AbPrefix* pre = nullptr) const;
+    // a bounded transient (read -> pinned upload -> freed); its blocks land at `base` plus their
+    // offset in `lay` (doubles) in `dev` and are registered under the block's operand ids, so every
+    // GPU consumer resolves them through the region fallback (compop_ab_ctx_set). An image spill
+    // goes up whole, read in parallel: `lay` then starts with the image's layout (ab_image_keys),
+    // and its operators resolve through the layout once the caller sets it (GpuBondCtx::set_stack).
+    void load_ab_device(char side,
+                        int idx,
+                        RenormBlock& b,
+                        GpuBondCtx& reg,
+                        double* dev,
+                        const StackLayout& lay,
+                        std::size_t base,
+                        const AbPrefix* pre = nullptr) const;
     // The first `cap` bytes of a block's A/B spill (all of it when it is shorter). Null when the
     // file is missing, a read fails or `cancel` is set. Safe on any thread.
     std::unique_ptr<AbPrefix> read_ab_prefix(char side,
@@ -134,6 +159,8 @@ private:
     mutable std::mutex ids_mu_;                              // the asynchronous front-end saves on its own thread
     mutable std::map<std::pair<char, int>, BlockId> ids_;    // the identity of each saved block
     mutable std::map<std::pair<char, int>, BlockId> ab_ids_; // the block each A/B spill belongs to
+    // the layout keys of each image spill
+    mutable std::map<std::pair<char, int>, std::shared_ptr<const AbImageKeys>> ab_img_;
     void check_ab_owner(char side, int idx, const RenormBlock& b) const;
     std::string path(char side, int idx) const;
     std::string path(const std::string& tag, int idx) const;
@@ -142,6 +169,18 @@ private:
 
 // Scratch root for out-of-core paging: COMPOP_SCRATCH, else TMPDIR, else ".".
 std::string ooc_scratch_root();
+
+// The host-resident A/B (ab) and cre (cre) of block b that `lay` holds, uploaded through the upload
+// lane to `base` plus their offset in `lay` (doubles) in `dev`; the cre are registered in `reg`, the
+// A/B resolve through the layout once the caller sets it (GpuBondCtx::set_stack). The region must be
+// zeroed: the slots without a block are not written.
+void upload_ab_device(const RenormBlock& b,
+                      GpuBondCtx& reg,
+                      double* dev,
+                      const StackLayout& lay,
+                      std::size_t base,
+                      bool ab = true,
+                      bool cre = false);
 
 // Background writer for the A/B spill (one job per grow, or one per streamed part: the block's full
 // A/B operators, moved out of the grow — the host keeps only stubs). Bounded to one job in flight:
@@ -152,8 +191,16 @@ public:
     explicit AbWriter(const BlockPager& pager);
     ~AbWriter();                                                       // drains the in-flight job
     void submit(char side, int idx, AbOps&& ops, bool append = false); // append: see BlockPager::save_ab
-    void wait(char side, int idx);                                     // no-op unless (side, idx) is the in-flight job
-    void drain();                                                      // wait for any in-flight job
+    // The writer's host image of at least n doubles, free once the job in flight is done; submit_image writes
+    // its first `total` doubles (BlockPager::save_ab_image), and it must not change until that job is done.
+    const SpillImage& image(std::size_t n);
+    void submit_image(char side,
+                      int idx,
+                      const BlockId& blk,
+                      std::shared_ptr<const AbImageKeys> keys,
+                      std::size_t total);
+    void wait(char side, int idx); // no-op unless (side, idx) is the in-flight job
+    void drain();                  // wait for any in-flight job
 
 private:
     struct Impl;

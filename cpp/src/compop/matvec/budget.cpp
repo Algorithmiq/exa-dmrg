@@ -101,11 +101,24 @@ PlanBudget plan_budget(const OperandCensus& c,
     // budget below hands its VRAM to U/V and the formed set.
     if (!c.ab_used && compop_cfg().ab_release != 0 && m.ab_region)
         ext = ext > m.ab_region ? ext - m.ab_region : 0;
-    // The grow source the executor parks for the solve when nothing of this plan lives in it and
-    // the host can hold it leaves the ledger the same way; the decision is recorded for the executor.
+    // The grow source the executor parks for the solve when nothing of this plan lives in it, the host can hold
+    // it and its room is needed: beside it the formed set would not stay resident, or U/V would get less than the
+    // largest chunk (or the solve runs tight). Then it leaves the ledger the same way; the decision is recorded
+    // for the executor. Parked without need it only costs its trip to the host and back.
+    constexpr long kMaxChunkDoubles = 1L << 30;
     if (m.stash > 0 && !c.stash_used) {
-        ext = ext > m.stash ? ext - m.stash : 0;
-        b.park_stash = true;
+        const std::size_t cf = m.clean_free;
+        const std::size_t op_doubles = up_doubles + c.formed_doubles;
+        const std::size_t fixed_b = (op_doubles + dav_reserve + psi_sig + 2ul * (16u << 20)) * sizeof(double) + ext;
+        const bool resident = !c.forms || cf == 0 || fixed_b + cf / 8 <= cf;
+        const bool fixed_uv = r.chunk_budget > 0 || compop_cfg().gpu_chunk_doubles > 0;
+        const std::size_t reserve = std::max(op_doubles, m.dop_slot) + dav_reserve + psi_sig + ext / sizeof(double);
+        const bool full_uv =
+            fixed_uv || adaptive_uv_budget_doubles(reserve, cf) >= static_cast<std::size_t>(kMaxChunkDoubles);
+        if (r.tight || !resident || !full_uv) {
+            ext = ext > m.stash ? ext - m.stash : 0;
+            b.park_stash = true;
+        }
     }
     // The cre/des region's fate, as the executor will decide it (same rule): released by policy
     // (forced, or a large slice of the card) — then its hits are d_op copies and the driver's
@@ -201,7 +214,6 @@ PlanBudget plan_budget(const OperandCensus& c,
     // Int-safety clamp (applies to all three budget sources): the executor's reduction descriptors
     // hold 32-bit U/V offsets, so one chunk's buffer must stay below 2^31 doubles — cap at 1<<30
     // doubles (8.6 GB/buffer), more than any bond needs.
-    constexpr long kMaxChunkDoubles = 1L << 30;
     b.report.clamped = budget > kMaxChunkDoubles;
     if (b.report.clamped)
         budget = kMaxChunkDoubles;

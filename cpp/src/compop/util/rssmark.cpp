@@ -33,11 +33,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 
 namespace compop {
 namespace {
@@ -130,6 +132,8 @@ struct SamplerState {
                    // lifecycle
     std::condition_variable cv;
     std::map<std::string, double> sweep_peaks, bond_peaks;
+    std::map<std::string, std::pair<double, double>> sweep_cpu; // per phase path: (wall, process CPU) seconds
+    double last_wall = -1.0, last_cpu = 0.0;
     std::atomic<int> bond{-1};
     bool running = false, stop = false, atexit_set = false;
     std::string tag;
@@ -196,7 +200,19 @@ void sampler_loop() {
         const double rss = read_statm_mb();
         const std::string path = current_path();
         const int b = S.bond.load(std::memory_order_relaxed);
+        timespec tc{}, tw{};
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &tc);
+        clock_gettime(CLOCK_MONOTONIC, &tw);
+        const double cpu = static_cast<double>(tc.tv_sec) + 1e-9 * static_cast<double>(tc.tv_nsec),
+                     wall = static_cast<double>(tw.tv_sec) + 1e-9 * static_cast<double>(tw.tv_nsec);
         lk.lock();
+        if (S.last_wall >= 0.0) { // the interval since the last sample goes to the phase sampled now
+            auto &acc = S.sweep_cpu[path];
+            acc.first += wall - S.last_wall;
+            acc.second += cpu - S.last_cpu;
+        }
+        S.last_wall = wall;
+        S.last_cpu = cpu;
         fold_peak(rss);
         double &sp = S.sweep_peaks[path];
         if (rss > sp)
@@ -285,6 +301,7 @@ void rss_reset() {
     SamplerState &S = st();
     std::lock_guard<std::mutex> lk(S.mu);
     S.sweep_peaks.clear();
+    S.sweep_cpu.clear();
 }
 
 double rss_peak_mb() {
@@ -458,6 +475,16 @@ RssPeaks rss_phase_peaks_sweep() {
     SamplerState &S = st();
     std::lock_guard<std::mutex> lk(S.mu);
     return sorted(S.sweep_peaks);
+}
+
+RssCpu rss_phase_cpu_sweep() {
+    SamplerState &S = st();
+    std::lock_guard<std::mutex> lk(S.mu);
+    RssCpu v;
+    for (const auto &kv : S.sweep_cpu)
+        v.push_back({kv.first, kv.second.first, kv.second.second});
+    std::sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return std::get<1>(a) > std::get<1>(b); });
+    return v;
 }
 
 RssPeaks rss_phase_peaks_bond() {

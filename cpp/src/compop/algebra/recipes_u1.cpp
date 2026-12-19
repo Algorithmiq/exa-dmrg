@@ -36,41 +36,6 @@
 namespace compop {
 
 namespace {
-// Hash index over the shared `dots` pool. A linear scan × dot_eq per recipe entry would be
-// millions of entries × hundreds of dots at large K, the dominant grow/recipe host cost. The
-// index hashes the dot's content (zero-normalized: matmul products carry -0.0 where sums carry
-// +0.0, and dot_eq compares by value) and verifies bucket hits with
-// dot_eq — ids match the linear scan exactly (first equal wins; the pool never holds value
-// duplicates), so the recipes stay bit-identical. Each recipe builder constructs a local index
-// over the shared pool (re-indexing the prefix earlier builders appended — cheap, ~100s of dots).
-struct DotIndex {
-    std::vector<DenseMatrix>& dots;
-    std::unordered_map<std::uint64_t, std::vector<int>> h;
-    explicit DotIndex(std::vector<DenseMatrix>& d) : dots(d) {
-        for (int k = 0; k < static_cast<int>(d.size()); ++k)
-            h[hash(d[k])].push_back(k);
-    }
-    static std::uint64_t hash(const DenseMatrix& D) {
-        std::uint64_t x = 1469598103934665603ull
-                          ^ (static_cast<std::uint64_t>(D.rows()) << 32 ^ static_cast<std::uint64_t>(D.cols()));
-        for (const double v : D.data()) {
-            const double z = v + 0.0; // -0.0 → +0.0 (value hash, matching dot_eq's ==)
-            std::uint64_t b;
-            std::memcpy(&b, &z, sizeof b);
-            x = (x ^ b) * 1099511628211ull;
-        }
-        return x;
-    }
-    int id(const DenseMatrix& D) {
-        std::vector<int>& bucket = h[hash(D)];
-        for (int k : bucket)
-            if (dot_eq(dots[k], D))
-                return k;
-        dots.push_back(D);
-        bucket.push_back(static_cast<int>(dots.size()) - 1);
-        return static_cast<int>(dots.size()) - 1;
-    }
-};
 
 // The recipes below are the U(1) ones; their stores are read under the U(1) rules.
 const SymmetryRules& u1_rules() {
@@ -301,6 +266,163 @@ void comp_S_recipe_sys(const RenormBlock& X,
                 rec(i, s, bx.PX, d_st(s, t, 2), vppp, false, false, false);
         }
     });
+}
+
+void comp_S_groups_u1(const RenormBlock& X,
+                      int p,
+                      const Integrals& ints,
+                      const std::vector<int>& externals,
+                      const BSBlock& bx,
+                      const SiteOperators& so,
+                      bool sysSide,
+                      std::vector<SContrib>& recipe,
+                      std::vector<DenseMatrix>& dots,
+                      std::vector<SGroup>& groups) {
+    groups.clear();
+    const std::array<DenseMatrix, 2> oc = {so.cre_up.to_dense(), so.cre_dn.to_dense()};
+    const std::array<DenseMatrix, 2> oa = {so.des_up.to_dense(), so.des_dn.to_dense()};
+    const DenseMatrix oP = so.parity.to_dense();
+    const std::vector<int>& Sorb = X.e.orbs;
+    const int ne = static_cast<int>(externals.size());
+    // The dots as comp_S_recipe_env / comp_S_recipe_sys number them.
+    std::vector<DenseMatrix> cand = {sysSide ? so.identity.to_dense() : oP, oa[0], oa[1], oc[0], oc[1]};
+    for (int t = 0; t < 2; ++t)
+        cand.push_back(sysSide ? matmul(oc[t], oa[t]) : matmul(matmul(oc[t], oa[t]), oP));
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t) {
+            cand.push_back(sysSide ? matmul(oc[t], oa[s]) : matmul(matmul(oc[t], oP), oa[s]));
+            cand.push_back(sysSide ? matmul(oa[t], oa[s]) : matmul(matmul(oP, oa[t]), oa[s]));
+            cand.push_back(matmul(matmul(oc[t], oa[t]), oa[s]));
+        }
+    const auto d_a = [](int s) { return 1 + s; };
+    const auto d_c = [](int t) { return 3 + t; };
+    const auto d_kl = [](int t) { return 5 + t; };
+    const auto d_st = [](int s, int t, int k) { return 7 + 3 * (2 * s + t) + k; };
+    const BlockSparseOp& one = sysSide ? bx.PX : bx.IX;
+    // The rest of the recipe: X's own S, the site's own and the terms with two or three indices on p.
+    build_chunked(2 * ne, cand, dots, recipe, [&](int q, std::vector<SContrib>& part) {
+        const int ii = q / 2, s = q % 2;
+        auto rec = [&](const BlockSparseOp& src, int d, double w, bool par) {
+            part.push_back({{externals[ii], s, 0, 0}, d, &src, w, false, par, par, recipe_code(Fam::S)});
+        };
+        const int i = externals[ii];
+        rec(X.S.m.at({i, s}), 0, 1.0, false);
+        const double hip = ints.h(i, p, s);
+        if (hip != 0.0)
+            rec(one, d_a(s), 0.5 * hip, false);
+        for (int t = 0; t < 2; ++t) {
+            for (int gj : Sorb) { // {k,l}=p
+                const double v = ints.v(i, gj, p, p, s, t);
+                if (v != 0.0)
+                    rec(bx.des(loc(X, gj), s), d_kl(t), v, false);
+            }
+            for (int gl : Sorb) { // {j,k}=p (sys: the block parity on both sides)
+                const double v = ints.v(i, p, p, gl, s, t);
+                if (v != 0.0)
+                    rec(bx.des(loc(X, gl), t), d_st(s, t, 0), v, sysSide);
+            }
+            for (int gk : Sorb) { // {j,l}=p
+                const double v = ints.v(i, p, gk, p, s, t);
+                if (v != 0.0)
+                    rec(bx.cre(loc(X, gk), t), d_st(s, t, 1), v, false);
+            }
+            const double vppp = ints.v(i, p, p, p, s, t);
+            if (vppp != 0.0)
+                rec(one, d_st(s, t, 2), vppp, false);
+        }
+    });
+    if (Sorb.empty())
+        return;
+    // Class form. Members of every group: all ordered orbital pairs (a, b) of X, ascending; a group
+    // reads those of its class's canonical keys (μ = 2·orbital + spin ascending).
+    std::vector<int> so_(Sorb.begin(), Sorb.end());
+    std::sort(so_.begin(), so_.end());
+    const int n = static_cast<int>(so_.size());
+    std::vector<int> pos(static_cast<std::size_t>(so_.back() + 1), -1);
+    for (int a = 0; a < n; ++a)
+        pos[static_cast<std::size_t>(so_[static_cast<std::size_t>(a)])] = a;
+    const std::size_t nmem = static_cast<std::size_t>(n) * static_cast<std::size_t>(n);
+    const auto midx = [&](int x, int y) {
+        return static_cast<std::size_t>(pos[static_cast<std::size_t>(x)]) * static_cast<std::size_t>(n)
+               + static_cast<std::size_t>(pos[static_cast<std::size_t>(y)]);
+    };
+    // the group of (class kind/cs/ct, dot code, transpose, key spin s); the parities follow from the
+    // term (sys) and are part of the group
+    std::map<std::array<int, 8>, int> gix;
+    auto group = [&](OpKind kind, int cs, int ct, int dcode, bool tr, bool pb, bool pk, int s) {
+        const std::array<int, 8> k{static_cast<int>(kind), cs, ct, dcode, tr, pb, pk, s};
+        const auto [it, fresh] = gix.try_emplace(k, static_cast<int>(groups.size()));
+        if (fresh) {
+            SGroup G;
+            G.kind = kind;
+            G.s = cs;
+            G.t = ct;
+            G.did = dcode;
+            G.tr = tr;
+            G.parBra = pb;
+            G.parKet = pk;
+            G.family = recipe_code(Fam::S);
+            G.members.reserve(nmem);
+            for (int a = 0; a < n; ++a)
+                for (int b = 0; b < n; ++b)
+                    G.members.push_back({so_[static_cast<std::size_t>(a)], so_[static_cast<std::size_t>(b)], cs, ct});
+            for (const int i : externals)
+                G.keys.push_back({i, s, 0, 0});
+            G.W.assign(nmem * static_cast<std::size_t>(ne), 0.0);
+            groups.push_back(std::move(G));
+        }
+        return it->second;
+    };
+    // The groups of the three A/B terms per (s, t), fixed before the threads fill their columns:
+    // j=p B^{tt} (canonical, partner); k=p A^{st} or its partner A^{ts}, adjoint; l=p B^{ts} or its
+    // partner B^{st}. sys: the parities anchored to the stored matrix (comp_S_recipe_sys).
+    int gJ[2][2][2], gK[2][2][2], gL[2][2][2];
+    for (int s = 0; s < 2; ++s)
+        for (int t = 0; t < 2; ++t)
+            for (int tr = 0; tr < 2; ++tr) {
+                const bool sw = tr != 0;
+                gJ[s][t][tr] = group(OpKind::B, t, t, d_a(s), sw, sysSide && sw, sysSide && !sw, s);
+                gK[s][t][tr] = group(OpKind::A, sw ? t : s, sw ? s : t, d_c(t), true, false, sysSide, s);
+                gL[s][t][tr] = group(OpKind::B, sw ? s : t, sw ? t : s, d_a(t), sw, sysSide && !sw, sysSide && sw, s);
+            }
+#pragma omp parallel for schedule(dynamic, 1)
+    for (int q = 0; q < 2 * ne; ++q) {
+        const int ii = q / 2, s = q % 2;
+        const int i = externals[static_cast<std::size_t>(ii)];
+        auto col = [&](int g) {
+            return groups[static_cast<std::size_t>(g)].W.data() + static_cast<std::size_t>(ii) * nmem;
+        };
+        for (int t = 0; t < 2; ++t) {
+            for (int gk : Sorb)
+                for (int gl : Sorb) { // j=p: B^{tt}_kl
+                    const double v = ints.v(i, p, gk, gl, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const bool sw = gk > gl;
+                    col(gJ[s][t][sw])[sw ? midx(gl, gk) : midx(gk, gl)] += v;
+                }
+            for (int gj : Sorb)
+                for (int gl : Sorb) { // k=p: A^{st}_jl, partner −A^{ts}_lj
+                    const double v = ints.v(i, gj, p, gl, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const bool sw = 2 * gj + s > 2 * gl + t;
+                    col(gK[s][t][sw])[sw ? midx(gl, gj) : midx(gj, gl)] += sw ? -v : v;
+                }
+            for (int gj : Sorb)
+                for (int gk : Sorb) { // l=p: B^{ts}_kj, partner B^{st}_jk transposed
+                    const double v = ints.v(i, gj, gk, p, s, t);
+                    if (v == 0.0)
+                        continue;
+                    const bool sw = 2 * gk + t > 2 * gj + s;
+                    col(gL[s][t][sw])[sw ? midx(gj, gk) : midx(gk, gj)] += -v;
+                }
+        }
+    }
+    // the dot codes as ids of the shared pool
+    DotIndex didx(dots);
+    for (SGroup& G : groups)
+        G.did = didx.id(cand[static_cast<std::size_t>(G.did)]);
 }
 
 namespace {
@@ -535,6 +657,37 @@ void comp_PQ_recipe_sys(const Distribution& dist,
 // h.c. transposes). Env order: parity is in the dot → pure reduction (transpose flag only). The 4×4 dots
 // (block_hamiltonian / comp_S/P/Q on the centre site) carry the integrals. Mirrors the H of
 // build_env_dotblocks(keep_h_fold=true) term-for-term. `bx` must outlive the recipe (it holds the srcs).
+namespace {
+// The site operators of the pair sums on the one site p: P'^{st}_ij(p) = ½ (ip|jp)^{st} a_pt a_ps and
+// Q'^{st}_ij(p) = δ_st Σ_λ (ij|pp)^{sλ} n_pλ − (ip|pj)^{st} a†_pt a_ps, so every pair is integrals
+// times a few fixed dots (for s = t the exchange dot is n_ps and folds into the Coulomb weights).
+struct PairDotsU1 {
+    DenseMatrix P[2][2], Pt[2][2], X[2][2], N[2];
+    explicit PairDotsU1(const ExplicitBlock& dp) {
+        for (int s = 0; s < 2; ++s) {
+            N[s] = matmul(dp.cre[0][s], dp.des[0][s]);
+            for (int t = 0; t < 2; ++t) {
+                P[s][t] = matmul(dp.des[0][t], dp.des[0][s]);
+                Pt[s][t] = transpose(P[s][t]);
+                X[s][t] = matmul(dp.cre[0][t], dp.des[0][s]);
+            }
+        }
+    }
+    // The weights of the two Q' dots (q_dot) of the pair; false when both vanish.
+    bool q_weights(const Integrals& ints, int i, int j, int p, int s, int t, double w[2]) const {
+        if (s == t)
+            for (int l = 0; l < 2; ++l)
+                w[l] = ints.v(i, j, p, p, s, l) - (l == s ? ints.v(i, p, p, j, s, t) : 0.0);
+        else {
+            w[0] = -ints.v(i, p, p, j, s, t);
+            w[1] = 0.0;
+        }
+        return w[0] != 0.0 || w[1] != 0.0;
+    }
+    const DenseMatrix& q_dot(int s, int t, int d) const { return s == t ? N[d] : X[s][t]; }
+};
+} // namespace
+
 void comp_H_recipe_env(const RenormBlock& X,
                        int p,
                        const Integrals& ints,
@@ -564,6 +717,7 @@ void comp_H_recipe_env(const RenormBlock& X,
         rec(X.S.m.at({p, s}), dotU, 1.0, false);
         rec(X.S.m.at({p, s}), transpose(dotU), 1.0, true);
     }
+    const PairDotsU1 pd(dp);
     for (int gi : Sorb)
         for (int gj : Sorb)
             for (int s = 0; s < 2; ++s)
@@ -571,15 +725,23 @@ void comp_H_recipe_env(const RenormBlock& X,
                     // Base-only store (KY09 §III.A): the (gi,gj)↔(gj,gi) full-pair loop still runs — only
                     // the reads redirect (A partner = sign, B partner = transpose; the B h.c. is
                     // covered by the swapped-pair iteration).
-                    const Fetched2 fa = fetch_A(u1_rules(), X, {gi, gj, s, t});
-                    if (fa.op) {
-                        const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
-                        rec(*fa.op, Pd, fa.sign, false);
-                        rec(*fa.op, transpose(Pd), fa.sign, true);
+                    const double vp = ints.v(gi, p, gj, p, s, t);
+                    if (vp != 0.0) {
+                        const Fetched2 fa = fetch_A(u1_rules(), X, {gi, gj, s, t});
+                        if (fa.op) {
+                            rec(*fa.op, pd.P[s][t], fa.sign * 0.5 * vp, false);
+                            rec(*fa.op, pd.Pt[s][t], fa.sign * 0.5 * vp, true);
+                        }
                     }
+                    double wq[2];
+                    if (!pd.q_weights(ints, gi, gj, p, s, t, wq))
+                        continue;
                     const Fetched2 fb = fetch_B(u1_rules(), X, {gi, gj, s, t});
-                    if (fb.op)
-                        rec(*fb.op, comp_Q(dp, ints, gi, gj, s, t), 1.0, fb.tr);
+                    if (!fb.op)
+                        continue;
+                    for (int d = 0; d < 2; ++d)
+                        if (wq[d] != 0.0)
+                            rec(*fb.op, pd.q_dot(s, t, d), wq[d], fb.tr);
                 }
 }
 
@@ -613,20 +775,29 @@ void comp_H_recipe_sys(const RenormBlock& X,
         rec(X.S.m.at({p, s}), dc, -1.0, false, true);
         rec(X.S.m.at({p, s}), transpose(dc), -1.0, true, true);
     }
+    const PairDotsU1 pd(dp);
     for (int gi : Sorb)
         for (int gj : Sorb)
             for (int s = 0; s < 2; ++s)
                 for (int t = 0; t < 2; ++t) {
                     // Base-only store (KY09 §III.A): see comp_H_recipe_env — reads redirect, sum unchanged.
-                    const Fetched2 fa = fetch_A(u1_rules(), X, {gi, gj, s, t});
-                    if (fa.op) {
-                        const DenseMatrix Pd = comp_P(dp, ints, gi, gj, s, t);
-                        rec(*fa.op, Pd, fa.sign, false, false);
-                        rec(*fa.op, transpose(Pd), fa.sign, true, false);
+                    const double vp = ints.v(gi, p, gj, p, s, t);
+                    if (vp != 0.0) {
+                        const Fetched2 fa = fetch_A(u1_rules(), X, {gi, gj, s, t});
+                        if (fa.op) {
+                            rec(*fa.op, pd.P[s][t], fa.sign * 0.5 * vp, false, false);
+                            rec(*fa.op, pd.Pt[s][t], fa.sign * 0.5 * vp, true, false);
+                        }
                     }
+                    double wq[2];
+                    if (!pd.q_weights(ints, gi, gj, p, s, t, wq))
+                        continue;
                     const Fetched2 fb = fetch_B(u1_rules(), X, {gi, gj, s, t});
-                    if (fb.op)
-                        rec(*fb.op, comp_Q(dp, ints, gi, gj, s, t), 1.0, fb.tr, false);
+                    if (!fb.op)
+                        continue;
+                    for (int d = 0; d < 2; ++d)
+                        if (wq[d] != 0.0)
+                            rec(*fb.op, pd.q_dot(s, t, d), wq[d], fb.tr, false);
                 }
 }
 
@@ -751,10 +922,14 @@ void comp_normal_recipe_sys(const RenormBlock& X,
                 }
 }
 
-int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X) {
-    const OpId& id = c.src->id.get();
+int sh_source_owner(const Distribution& dist, const BlockSparseOp& src, const RenormBlock& X) {
+    const OpId& id = src.id.get();
     const int own = id.blk == X.id ? dist.owner(id) : -1;
     return own >= 0 ? own : dist.replicated_owner();
+}
+
+int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X) {
+    return sh_source_owner(dist, *c.src, X);
 }
 
 // filter_sh_recipe (declared in dotblocks_internal.hpp — shared by the grow and the matvec's comp-S,
@@ -809,11 +984,17 @@ void comp_grow_recipe(const RunContext& run,
                       bool sysSide,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots,
-                      bool h_only) {
+                      bool h_only,
+                      std::vector<SGroup>* groups) {
+    if (groups)
+        groups->clear();
     if (run.sym.spin_adapted()) {
         if (!h_only) {
             comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots);
-            comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
+            if (groups)
+                comp_S_groups_su2(X, p, ints, externals, bx, sysSide, recipe, dots, *groups);
+            else
+                comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
         }
         comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
     }
@@ -821,15 +1002,21 @@ void comp_grow_recipe(const RunContext& run,
         const SiteOperators so = make_site_operators();
         if (sysSide) {
             if (!h_only) {
-                comp_normal_recipe_sys(X, p, bx, so, recipe, dots);             // cre/A/B (families 0/1/2)
-                comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
+                comp_normal_recipe_sys(X, p, bx, so, recipe, dots); // cre/A/B (families 0/1/2)
+                if (groups)
+                    comp_S_groups_u1(X, p, ints, externals, bx, so, /*sysSide=*/true, recipe, dots, *groups);
+                else
+                    comp_S_recipe_sys(X, p, ints, externals, bx, so, recipe, dots); // S
             }
             comp_H_recipe_sys(X, p, ints, bx, so, recipe, dots); // H
         }
         else {
             if (!h_only) {
                 comp_normal_recipe_env(X, p, bx, so, recipe, dots);
-                comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
+                if (groups)
+                    comp_S_groups_u1(X, p, ints, externals, bx, so, /*sysSide=*/false, recipe, dots, *groups);
+                else
+                    comp_S_recipe_env(X, p, ints, externals, bx, so, recipe, dots);
             }
             comp_H_recipe_env(X, p, ints, bx, so, recipe, dots);
         }
@@ -845,7 +1032,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs(const RunContext& run,
                                                 const BSBlock& bx,
                                                 bool sysSide,
                                                 bool shells,
-                                                std::map<const double*, std::vector<FormEntry>>* forms) {
+                                                FormingEntries* forms) {
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     {
@@ -873,7 +1060,7 @@ CompPQFacs comp_PQ_facs(const RunContext& run,
                         const BSBlock& bx,
                         bool sysSide,
                         bool shells,
-                        std::map<const double*, std::vector<FormEntry>>* forms,
+                        FormingEntries* forms,
                         PQLegs* legs) {
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;

@@ -43,6 +43,8 @@
 
 namespace compop {
 
+struct PQPendingForming; // algebra/dotblocks.hpp
+
 // The bond work of a run over the chain in `store`. Bond b has the centre sites b and b+1, the
 // blocks {0..b-1} and {b+2..K-1} (the vacuum block at the chain ends). `sys` names the side a
 // decimation or a grow works on: the system block (a forward half) or the environment block. A
@@ -180,6 +182,11 @@ private:
     // nor stores them. stash: the device context that holds X's stubbed A/B (null: none). A no-op
     // when X has both families already, or is the vacuum, or `ext` is empty.
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
+    // The same in two steps, for a build that does other work between them: begin uploads the sources and leaves
+    // the shells of resident outputs in X (the plan can reference them), finish forms their values and trims the
+    // forming scratch. finish does nothing when begin had nothing to form.
+    void ensure_block_pq_begin(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
+    void ensure_block_pq_finish();
     // Opens the in-place cre/des windows of bond b's blocks (the host windows of the solve).
     void open_host_windows(int b);
     // Restarts the stash chain: no block is stashed and both slots are released.
@@ -216,6 +223,8 @@ private:
     GpuBondCtx g1slot_[2];
     // The forming chain of the current bond: the comp side's A/B sources, its formed P and Q.
     GpuBondCtx formpq_ctx_, formpq_pout_, formpq_qout_;
+    // The comp-S of the sys and the env half that stays on the device through the solve.
+    GpuBondCtx comps_out_[2];
     // The matvec by cells: the normal side's A/B of the grid row's pairs, on every rank of the row.
     GpuBondCtx rowrep_ctx_;
     // The matvec by cells: per bond, the ratio of the counted matvec work per row of every sector
@@ -232,6 +241,10 @@ private:
     // Puts back the store entries replicate_row_ab replaced and releases the replicas.
     void release_row_replicas();
     RenormBlock* formpq_blk_ = nullptr;
+    // Between ensure_block_pq_begin and _finish: the block whose P/Q form, and the rest of each family's forming
+    // (null: none left).
+    RenormBlock* pq_x_ = nullptr;
+    std::shared_ptr<PQPendingForming> pq_pending_[2];
     GpuBondCtx* g1prev_ = nullptr;
     int g1prev_bond_ = -100, g1fill_ = 0;
     // The built bond between build() and solve().

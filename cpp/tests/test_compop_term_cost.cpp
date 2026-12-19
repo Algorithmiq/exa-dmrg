@@ -106,14 +106,16 @@ bool close(double a, double b) {
 }
 
 double chain_total(UnitChains& tp) {
-    prune_chains(tp);
-    order_chains(tp);
+    if (!tp.ordered) {
+        prune_chains(tp);
+        order_chains(tp);
+    }
     double x = 0.0;
     for (const auto& g : tp.g1)
         x += 2.0 * g.rows * g.cols * g.k;
     for (const auto& g : tp.g2)
         x += 2.0 * g.rows * g.cols * g.k;
-    return x;
+    return x * tp.members(); // a family unit's entries are the template of every member
 }
 
 // The plan's GEMM flops of a term list expanded as the matvec expands it, in groups of one cost key.
@@ -196,6 +198,27 @@ void check_su2_bond(const RenormBlock& L,
                                     grouped,
                                     tc.load(pointers(h.terms), false),
                                     single);
+                    }
+                    // in the plan's families (zero blocks included)
+                    SU2ChainExpander fx(su2, h);
+                    fx.units(h.terms, test_run().dist, true, true);
+                    fx.prepare();
+                    double fam = 0.0;
+                    for (long u = 0; u < fx.size(); ++u) {
+                        UnitChains tp;
+                        fx.expand(u, tp);
+                        fam += chain_total(tp);
+                    }
+                    const double model = SU2TermCost(su2, h, true).load(pointers(h.terms), true);
+                    ++terms;
+                    if (!close(model, fam)) {
+                        ++bad;
+                        std::printf("  SU(2) N=%d 2S=%d %s load in families: %.6g plan %.6g\n",
+                                    n,
+                                    two_s,
+                                    nc ? "NC" : "CN",
+                                    model,
+                                    fam);
                     }
                 }
                 for (std::size_t i = 0; i < h.terms.size(); ++i) {

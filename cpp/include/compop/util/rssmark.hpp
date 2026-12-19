@@ -15,6 +15,7 @@
 #pragma once
 
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -75,5 +76,9 @@ void rss_set_bond(int b); // current bond: alarm/abort lines + reset of the per-
 using RssPeaks = std::vector<std::pair<std::string, double>>; // (phase path, peak MB), descending
 RssPeaks rss_phase_peaks_sweep();                             // since the last rss_reset
 RssPeaks rss_phase_peaks_bond();                              // since the last rss_set_bond
+// Per phase path since the last rss_reset: (path, wall seconds, process CPU seconds) from the sampler's intervals, the
+// longest first. CPU / wall is the mean number of busy cores of the process in that phase.
+using RssCpu = std::vector<std::tuple<std::string, double, double>>;
+RssCpu rss_phase_cpu_sweep();
 
 } // namespace compop

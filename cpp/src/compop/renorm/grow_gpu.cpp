@@ -39,6 +39,7 @@
 #include "compop/algebra/dotblocks_internal.hpp"
 #include "compop/algebra/resident_exec.hpp"
 #include "compop/backend/device.hpp"
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
@@ -46,7 +47,10 @@
 #include "compop/decimate/renorm_bs.hpp" // BlockC
 #include "compop/dist/distribution.hpp"  // the distributed grow's A/B output split
 #include "compop/matvec/executor.hpp"    // gpu_bs_release_matvec_buffers (free the matvec pool before the grow)
+#include "compop/renorm/grow_family.hpp"
+#include "compop/renorm/grow_sh.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/store/stack_layout.hpp"
 #include "compop/util/config.hpp" // grow_res_chunk_doubles / ab_stash_doubles
 #include "compop/util/cprof.hpp"
 
@@ -85,27 +89,29 @@ OperandHandle iso_handle(const BlockC& C, int b, int j) {
 // (collective); their entries in the returned map stay empty.
 // ab_sink: takes each completed A/B operator when they are not stashed; the returned map keeps stubs.
 // Requires a device.
-std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
-    const RunContext& run,
-    const std::vector<SContrib>& recipe,
-    const std::vector<DenseMatrix>& dots,
-    const std::vector<SecRange>& secs,
-    const BlockC& C,
-    GpuBondCtx* ab_ctx = nullptr,
-    std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
-    const GpuBondCtx* src_ctx = nullptr,
-    std::size_t stash_cap = 0,
-    ShDevice* shd = nullptr,
-    const AbSink* ab_sink = nullptr) {
-    auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
+// The recipe side of a device grow: the contributions by output key, the keys in order, the keys
+// this rank keeps as structure only and the families of keys. It follows from the recipe and the
+// rank's ownership, not from the isometry.
+struct GrowKeys {
+    std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash> bykey;
+    std::vector<std::array<int, 5>> keyList;
+    std::vector<char> structOnly;
+    std::vector<int> tmpl_of;                           // per key: the first key of its family
+    std::vector<int> tops;                              // the first keys, in key order
+    const std::vector<ShClassGroup>* cgroups = nullptr; // S cross terms in class form, outside bykey
+};
+
+GrowKeys group_grow_keys(const RunContext& run,
+                         const std::vector<SContrib>& recipe,
+                         const std::vector<ShClassGroup>* cgroups = nullptr) {
+    GrowKeys gk;
+    gk.cgroups = cgroups;
+    auto& bykey = gk.bykey;
+    const SymmetryRules& rules = run.sym;
+    const Distribution& dist = run.dist;
     // Group the recipe by (family, output operator key). The family tag keeps e.g. S {i,s,0,0} distinct
     // from A {i,0,0,0} in the unified call. keyList is sorted so a chunk is a contiguous range of operators
     // and the grouping is deterministic.
-    std::unordered_map<std::array<int, 5>, std::vector<const SContrib*>, ArrayHash> bykey;
-    const SymmetryRules& rules = run.sym;
-    const Distribution& dist = run.dist;
-    const bool su2 = rules.spin_adapted();
-    const int nds = rules.n_dot_states;
     for (const SContrib& c : recipe) {
         // Multi-rank: drop the A/B (and P/Q) outputs owned by other ranks — this rank forms
         // and projects only its 2-index share (the K²·M³-dominant grow work). The missing keys
@@ -117,7 +123,19 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             continue;
         bykey[{c.family, c.key[0], c.key[1], c.key[2], c.key[3]}].push_back(&c);
     }
-    std::vector<std::array<int, 5>> keyList;
+    // The output keys of the class groups that one of their rows reaches.
+    if (cgroups)
+        for (const ShClassGroup& cg : *cgroups) {
+            const SGroup& G = *cg.g;
+            const std::size_t nm = G.members.size();
+            for (std::size_t c = 0; c < G.keys.size(); ++c)
+                for (const int r : cg.row)
+                    if (G.W[static_cast<std::size_t>(r) + nm * c] != 0.0) {
+                        bykey.try_emplace({G.family, G.keys[c][0], G.keys[c][1], G.keys[c][2], G.keys[c][3]});
+                        break;
+                    }
+        }
+    std::vector<std::array<int, 5>>& keyList = gk.keyList;
     for (const auto& kv : bykey)
         keyList.push_back(kv.first);
     std::sort(keyList.begin(), keyList.end());
@@ -131,11 +149,84 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // rank-uniform, because the hydration layout and the recipe/region enumerations read the
     // structure. Only the execution is dropped (see the flattening below). des follows cre — it is
     // the transpose of it, and the transpose of a stub is a stub.
-    std::vector<char> structOnly(nop, 0);
+    std::vector<char>& structOnly = gk.structOnly;
+    structOnly.assign(static_cast<std::size_t>(nop), 0);
     if (run.comm.size > 1 && cd_distributed(rules, run.comm.size))
         for (int i = 0; i < nop; ++i)
             if (keyList[i][0] == recipe_code(Fam::Cre) && dist.s_key_owner(keyList[i][1], keyList[i][2]) != dist.rank())
                 structOnly[i] = 1;
+    // Families of operator keys: keys whose contributions have the same dots, ranks, flags, source sharing
+    // and source block patterns get the same sub-plans up to their source blocks and the forming weights.
+    // The first key of a family (in key order) is planned; the others take its sub-plans with their own
+    // sources and weights (the same products, so the same executor arrays as planning each key).
+    std::vector<std::vector<std::int64_t>> sig(static_cast<std::size_t>(nop));
+#pragma omp parallel for schedule(dynamic, 16)
+    for (int op = 0; op < nop; ++op) {
+        std::vector<std::int64_t>& g = sig[static_cast<std::size_t>(op)];
+        const std::vector<const SContrib*>& cs = bykey.at(keyList[op]);
+        g.push_back(keyList[op][0]);
+        g.push_back(structOnly[op]);
+        g.push_back(static_cast<std::int64_t>(cs.size()));
+        std::unordered_map<const BlockSparseOp*, std::int64_t> first;
+        for (std::size_t ci = 0; ci < cs.size(); ++ci) {
+            const SContrib& c = *cs[ci];
+            g.push_back(c.did);
+            g.push_back(c.two_k_src | c.two_k_dot << 10 | c.two_k_out << 20);
+            g.push_back((c.hc_pair ? 1 : 0) | (c.tr ? 2 : 0) | (c.parBra ? 4 : 0) | (c.parKet ? 8 : 0));
+            const auto [it, fresh] = first.try_emplace(c.src, static_cast<std::int64_t>(ci));
+            g.push_back(it->second);
+            if (!fresh)
+                continue;
+            const BlockSparseOp& src = *c.src;
+            g.push_back(src.nblocks());
+            for (int x = 0; x < src.nblocks(); ++x) {
+                g.push_back(static_cast<std::int64_t>(src.bra[static_cast<std::size_t>(x)]) << 32
+                            | static_cast<std::uint32_t>(src.ket[static_cast<std::size_t>(x)]));
+                g.push_back(static_cast<std::int64_t>(src.brows(x)) << 32 | static_cast<std::uint32_t>(src.bcols(x)));
+            }
+        }
+    }
+    gk.tmpl_of.resize(static_cast<std::size_t>(nop));
+    std::map<std::vector<std::int64_t>, int> fid;
+    for (int op = 0; op < nop; ++op) {
+        const auto [it, fresh] = fid.try_emplace(std::move(sig[static_cast<std::size_t>(op)]), op);
+        gk.tmpl_of[static_cast<std::size_t>(op)] = it->second;
+        if (fresh)
+            gk.tops.push_back(op);
+    }
+    return gk;
+}
+
+std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
+    const RunContext& run,
+    const std::vector<SContrib>& recipe,
+    const std::vector<DenseMatrix>& dots,
+    const std::vector<SecRange>& secs,
+    const BlockC& C,
+    GpuBondCtx* ab_ctx = nullptr,
+    std::map<std::array<int, 7>, std::size_t>* ab_layout = nullptr,
+    const GpuBondCtx* src_ctx = nullptr,
+    std::size_t stash_cap = 0,
+    ShDevice* shd = nullptr,
+    const AbSink* ab_sink = nullptr,
+    std::shared_ptr<const StackLayout>* ab_stack = nullptr,
+    bool ab_stub_only = false,
+    GrowKeys* pre_keys = nullptr) {
+    auto parity = [&](int sec) { return (secs[sec].q.n & 1) ? -1.0 : 1.0; };
+    const SymmetryRules& rules = run.sym;
+    const Distribution& dist = run.dist;
+    const bool su2 = rules.spin_adapted();
+    const int nds = rules.n_dot_states;
+    GrowKeys own_keys;
+    if (!pre_keys) {
+        CProfScope _f("grow/families");
+        own_keys = group_grow_keys(run, recipe);
+    }
+    GrowKeys& gk = pre_keys ? *pre_keys : own_keys;
+    const auto& bykey = gk.bykey;
+    const std::vector<std::array<int, 5>>& keyList = gk.keyList;
+    const std::vector<char>& structOnly = gk.structOnly;
+    const int nop = static_cast<int>(keyList.size());
 
     // Res-pool cap (formed facs + P1 + M) — the actual d_res device allocation. Chunks close when
     // the total res reaches RES_BUDGET, bounding the projection-intermediate pool directly (at high
@@ -407,10 +498,16 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     struct SubPlan {
         int keyidx = 0; // output operator = keyList[keyidx]
         std::vector<OperandHandle> lop;
-        std::vector<int> res_size, res_cols; // local res pool: formed facs, then P1, then M
+        std::vector<std::array<int, 2>> lsrc; // per lop entry: (contribution, source block), (−1, −1) for C
+        std::vector<int> res_size, res_cols;  // local res pool: formed facs, then P1, then M
         std::vector<ResidentRed> pre_reds;
-        std::vector<ResidentGemm> g1, g2; // g2.color = bare occurrence (chunk C1MAX added at merge)
+        std::vector<std::array<int, 2>> pre_src; // per pre_red: its own (contribution, source block)
+        std::vector<ResidentGemm> g1, g2;        // g2.color = bare occurrence (chunk C1MAX added at merge)
         std::vector<ResidentRed> reds;
+        // per reduction of a fac read in place: its weight without the fac's and the fac's contribution
+        // (−1: a formed fac, the weight is the reduction's own)
+        std::vector<double> red_w0;
+        std::vector<std::array<int, 2>> red_src;
         std::vector<int> out_size, out_rows, out_cols;
         std::vector<std::array<int, 2>> out_bk; // per local out idx: (Mbra, Mket)
         int c1max = 1;
@@ -435,16 +532,170 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             x = x << 12 | static_cast<std::uint64_t>(v);
         return x;
     };
+    // The weight of block x of contribution c in its formed fac: the parity flags anchor to the stored
+    // matrix's sectors (sector-constant ±1); `tr` is the adjoint tensor of the stored operator, its
+    // transpose, in SU(2) mode scaled per block by c_adj of the adjoint's (bra, ket) labels — the stored
+    // block's (ket, bra).
+    const auto cweight = [&](const SContrib& c, int x) {
+        const BlockSparseOp& src = *c.src;
+        double w = c.w;
+        if (c.parBra)
+            w *= parity(src.bra[x]);
+        if (c.parKet)
+            w *= parity(src.ket[x]);
+        if (c.tr && su2)
+            w *= rules.c_adj(secs[src.ket[x]].q.two_sz, secs[src.bra[x]].q.two_sz, c.two_k_src);
+        return w;
+    };
+    // The A/B stash: every A/B key of this rank gets its member slot in the stacked layout over the kept
+    // sectors (stack_layout); it is kept on the device when the layout fits stash_cap.
+    auto ab_kind = [&](int keyidx) {
+        const int fam = keyList[keyidx][0];
+        return fam == recipe_code(Fam::A) ? 0 : fam == recipe_code(Fam::B) ? 1 : -1;
+    };
+    StackLayout lay;
+    bool stash = false;
+    if (ab_ctx) {
+        std::vector<std::pair<OpKind, std::array<int, 4>>> abkeys;
+        for (int op = 0; op < nop; ++op) {
+            const int kind = ab_kind(op);
+            if (kind >= 0 && !structOnly[op])
+                abkeys.push_back({kind == 0 ? OpKind::A : OpKind::B,
+                                  {keyList[op][1], keyList[op][2], keyList[op][3], keyList[op][4]}});
+        }
+        lay = stack_layout(rules, C.keptSecs, abkeys);
+        stash = lay.total <= stash_cap;
+    }
+    // Family programs (grow_family.hpp): stashed A/B keys of one contribution whose source sits in a stacked
+    // layout on the device; their keys leave the per-key path.
+    std::vector<GrowFamily> gfams;
+    std::vector<char> famkey(static_cast<std::size_t>(nop), 0);
+    const bool sh_groups_on = gpu_available();
+    std::vector<std::vector<const double*>> cdev(static_cast<std::size_t>(nds));
+    if ((stash && src_ctx) || sh_groups_on) {
+        ctx.ensure_chain_uploaded();
+        for (int b = 0; b < nds; ++b)
+            for (int j = 0; j < C.slice[static_cast<std::size_t>(b)].nblocks(); ++j)
+                cdev[static_cast<std::size_t>(b)].push_back(ctx.device(iso_handle(C, b, j)));
+    }
+    if (stash && src_ctx) {
+        CProfScope _gf("grow/family_plan");
+        std::vector<const SContrib*> single(static_cast<std::size_t>(nop), nullptr);
+        for (int op = 0; op < nop; ++op) {
+            const std::vector<const SContrib*>& cs = bykey.at(keyList[op]);
+            if (ab_kind(op) >= 0 && !structOnly[op] && cs.size() == 1)
+                single[static_cast<std::size_t>(op)] = cs.front();
+        }
+        gfams = plan_grow_families(run, keyList, single, dots, secs, C, ctx, cdev);
+        for (const GrowFamily& f : gfams)
+            for (const int op : f.members)
+                famkey[static_cast<std::size_t>(op)] = 1;
+    }
+    // S/H group programs (grow_sh.hpp): every S/H key of this rank, in the order of their slots (above one
+    // rank the completion's key order); their keys leave the per-key path.
+    std::vector<int> sh_out;
+    std::vector<ShSlot> sh_slot_own;
+    std::vector<const ShSlot*> sh_slot;
+    std::vector<long> sh_len;
+    std::vector<ShGroup> sh_groups;
+    if (sh_groups_on) {
+        const auto is_sh = [&](int op) {
+            const int fam = keyList[static_cast<std::size_t>(op)][0];
+            return (fam == recipe_code(Fam::S) || fam == recipe_code(Fam::H)) && !structOnly[op];
+        };
+        if (sh_dev) {
+            for (const ShKey& k : shk) {
+                const auto it = std::lower_bound(keyList.begin(), keyList.end(), k.key);
+                if (it == keyList.end() || *it != k.key)
+                    continue;
+                const int op = static_cast<int>(it - keyList.begin());
+                if (!is_sh(op))
+                    continue;
+                sh_out.push_back(op);
+                sh_slot.push_back(&k.slot);
+                sh_len.push_back(k.len);
+            }
+        }
+        else {
+            const std::vector<SecRange>& kept = C.keptSecs;
+            for (int op = 0; op < nop; ++op)
+                if (is_sh(op))
+                    sh_out.push_back(op);
+            sh_slot_own.resize(sh_out.size());
+            for (std::size_t n = 0; n < sh_out.size(); ++n) {
+                const std::array<int, 5>& key = keyList[static_cast<std::size_t>(sh_out[n])];
+                const OpSymSet s_sym = op_sym(rules, OpKind::S, key[2], 0);
+                long len = 0;
+                for (int ob = 0; ob < static_cast<int>(kept.size()); ++ob)
+                    for (int ok = 0; ok < static_cast<int>(kept.size()); ++ok) {
+                        const bool allowed = key[0] == recipe_code(Fam::S)
+                                                 ? rules.allows(s_sym,
+                                                                kept[static_cast<std::size_t>(ob)].q,
+                                                                kept[static_cast<std::size_t>(ok)].q)
+                                                 : ob == ok;
+                        if (!allowed)
+                            continue;
+                        sh_slot_own[n][{ob, ok}] = len;
+                        len += static_cast<long>(kept[static_cast<std::size_t>(ob)].len)
+                               * kept[static_cast<std::size_t>(ok)].len;
+                    }
+                sh_len.push_back(len);
+            }
+            for (const ShSlot& sl : sh_slot_own)
+                sh_slot.push_back(&sl);
+        }
+        std::vector<const std::vector<const SContrib*>*> contribs;
+        for (const int op : sh_out)
+            contribs.push_back(&bykey.at(keyList[static_cast<std::size_t>(op)]));
+        static const std::vector<ShClassGroup> no_cgroups;
+        sh_groups = plan_grow_sh(run,
+                                 keyList,
+                                 sh_out,
+                                 contribs,
+                                 gk.cgroups ? *gk.cgroups : no_cgroups,
+                                 sh_slot,
+                                 dots,
+                                 secs,
+                                 C,
+                                 ctx,
+                                 cdev);
+        for (const int op : sh_out)
+            famkey[static_cast<std::size_t>(op)] = 1;
+    }
+    // The families of keys (group_grow_keys): only the first key of each is planned.
+    const std::vector<int>& tmpl_of = gk.tmpl_of;
+    std::vector<int> tops = gk.tops;
+    {
+        if (std::find(famkey.begin(), famkey.end(), 1)
+            != famkey.end()) { // a template only the programs use is not planned
+            std::vector<char> need(static_cast<std::size_t>(nop), 0);
+            for (int op = 0; op < nop; ++op)
+                if (!famkey[static_cast<std::size_t>(op)])
+                    need[static_cast<std::size_t>(tmpl_of[static_cast<std::size_t>(op)])] = 1;
+            tops.erase(
+                std::remove_if(tops.begin(), tops.end(), [&](int op) { return !need[static_cast<std::size_t>(op)]; }),
+                tops.end());
+        }
+        if (prof_level() >= 3 && run.comm.rank == 0)
+            std::fprintf(stderr,
+                         "    [debug] grow families: %d keys · %zu planned · %zu family programs\n",
+                         nop,
+                         tops.size(),
+                         gfams.size());
+    }
     // Phase 1 (parallel descriptor build): the operator sums expanded into matrix products on the
-    // host. Scope created by the master before the parallel region → wall time.
+    // host, for the first key of every family. Scope created by the master before the parallel region →
+    // wall time.
     auto _p1 = std::make_unique<CProfScope>("grow/fap_plan1");
 #pragma omp parallel for schedule(dynamic, 1)
-    for (int op = 0; op < nop; ++op) {
+    for (std::size_t ti = 0; ti < tops.size(); ++ti) {
+        const int op = tops[ti];
         // (1) gather the key's formed-fac descriptors — dedup contributions by (did, ob, ok).
         struct Contrib {
             OperandHandle src;
             double w;
             bool tr;
+            int ci, x; // the contribution (in the key's list) and its source block
         };
         // A formed fac is one (dot, effective bra sector, effective ket sector) — and, in SU(2)
         // mode, one rank triple and partner class: the projection's recoupling scalar is
@@ -459,21 +710,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         };
         std::vector<FacDesc> facs;
         std::unordered_map<std::array<int, 7>, int, ArrayHash> fbmap; // (did, ob, ok, ranks, hc_pair) → facs idx
-        for (const SContrib* cp : bykey.at(keyList[op])) {
-            const SContrib& c = *cp;
+        const std::vector<const SContrib*>& cs = bykey.at(keyList[op]);
+        for (std::size_t ci = 0; ci < cs.size(); ++ci) {
+            const SContrib& c = *cs[ci];
             const BlockSparseOp& src = *c.src;
             for (int x = 0; x < src.nblocks(); ++x) {
-                double w = c.w;
-                // the parity flags anchor to the stored matrix's sectors (sector-constant ±1)
-                if (c.parBra)
-                    w *= parity(src.bra[x]);
-                if (c.parKet)
-                    w *= parity(src.ket[x]);
-                // `tr` is the adjoint tensor of the stored operator: its transpose, in SU(2) mode
-                // scaled per block by c_adj of the adjoint's (bra, ket) labels — the stored block's
-                // (ket, bra). A literal-transpose partner (hc_pair) transposes the result once more.
-                if (c.tr && su2)
-                    w *= rules.c_adj(secs[src.ket[x]].q.two_sz, secs[src.bra[x]].q.two_sz, c.two_k_src);
+                const double w = cweight(c, x);
+                // a literal-transpose partner (hc_pair) transposes the adjoint once more
                 const bool tr = c.tr != c.hc_pair;
                 const int ob = tr ? src.ket[x] : src.bra[x];
                 const int ok = tr ? src.bra[x] : src.ket[x];
@@ -494,7 +737,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 else {
                     fi = it->second;
                 }
-                facs[fi].contribs.push_back({operand_handle(src, x), w, tr});
+                facs[fi].contribs.push_back({operand_handle(src, x), w, tr, static_cast<int>(ci), x});
             }
         }
         // (2) estimate each fac's projection res (fac + P1 + M) from the C block dims (size arithmetic, no
@@ -533,7 +776,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             f.est = e;
         }
         // (3) batch the facs: a batch closes once its estimate reaches RES_BUDGET (at least one fac). Each
-        // batch is one sub-plan: forming (step A), projection stage 1 (step B), stage 2 with the reduction.
+        // batch is one sub-plan: forming (step A), projection stage 1 (step B), stage 2 with the reduction. The
+        // batches are independent (a key of many, the folded H, plans them as tasks); the sub-plans keep their order.
+        std::vector<std::array<std::size_t, 2>> batches;
         for (std::size_t flo = 0; flo < facs.size();) {
             std::size_t fhi = flo, est = 0;
             while (fhi < facs.size()) {
@@ -542,16 +787,24 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 if (est >= RES_BUDGET)
                     break;
             }
-            SubPlan pl;
+            batches.push_back({flo, fhi});
+            flo = fhi;
+        }
+        std::vector<SubPlan> subs(batches.size());
+#pragma omp taskloop grainsize(1) default(shared) if (batches.size() > 1)
+        for (std::size_t bi = 0; bi < batches.size(); ++bi) {
+            const std::size_t flo = batches[bi][0], fhi = batches[bi][1];
+            SubPlan& pl = subs[bi];
             pl.keyidx = op;
             std::unordered_map<const double*, int> lopmap;
-            auto add_op_ptr = [&](const OperandHandle& oh) {
+            auto add_op_ptr = [&](const OperandHandle& oh, std::array<int, 2> from) {
                 auto it = lopmap.find(oh.host);
                 if (it != lopmap.end())
                     return it->second;
                 const int idx = static_cast<int>(pl.lop.size());
                 lopmap.emplace(oh.host, idx);
                 pl.lop.push_back(oh);
+                pl.lsrc.push_back(from);
                 return idx;
             };
             auto add_res = [&](int rows, int cols) {
@@ -562,15 +815,30 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 return idx;
             };
 
-            // Step A — form this batch's facs (each contrib summed into its fac via pre_reds).
-            std::map<int, std::vector<std::array<int, 5>>> opfacs; // did → [(ob,ok,res,rows,fac)] (drives emission)
+            // Step A — form this batch's facs (each contrib summed into its fac via pre_reds). In SU(2) mode a
+            // fac of one stored A/B block is read in place: stage 1 takes op(block) as its operand and the
+            // contribution's weight moves to the fac's reductions (its P1 and M slots are its own). A cre/des
+            // block may sit transposed in its slot, so those are formed.
+            std::map<int, std::vector<std::array<int, 5>>>
+                opfacs;                              // did → [(ob,ok,res | ~op,rows,fac)] (drives emission)
+            std::vector<char> inplace(fhi - flo, 0); // per fac of the batch (index fi − flo)
             for (std::size_t fi = flo; fi < fhi; ++fi) {
                 const FacDesc& f = facs[fi];
+                if (su2 && f.contribs.size() == 1) {
+                    const Contrib& cc = f.contribs.front();
+                    const OpId& oid = cc.src.id.op;
+                    if (oid.named() && (oid.fam == Fam::A || oid.fam == Fam::B)) {
+                        inplace[fi - flo] = 1;
+                        opfacs[f.did].push_back(
+                            {f.ob, f.ok, ~add_op_ptr(cc.src, {cc.ci, cc.x}), f.rows, static_cast<int>(fi)});
+                        continue;
+                    }
+                }
                 const int fres = add_res(f.rows, f.cols);
                 opfacs[f.did].push_back({f.ob, f.ok, fres, f.rows, static_cast<int>(fi)});
                 for (const Contrib& cc : f.contribs) {
                     ResidentRed pr;
-                    pr.res_src = add_op_ptr(cc.src);
+                    pr.res_src = add_op_ptr(cc.src, {cc.ci, cc.x});
                     pr.out_idx = fres;
                     pr.weight = cc.w;
                     pr.src_pool = 0;
@@ -578,6 +846,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     pr.rows = f.rows;
                     pr.cols = f.cols;
                     pl.pre_reds.push_back(pr);
+                    pl.pre_src.push_back({cc.ci, cc.x});
                 }
             }
 
@@ -604,7 +873,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                     const BlockSparseOp& Cb = C.slice[b];
                     for (const auto& fb : fkv.second) {
                         const int ob = fb[0], ok = fb[1], fres = fb[2], frows = fb[3], fidx = fb[4];
-                        const int fcols = pl.res_cols[fres];
+                        const int fcols = facs[static_cast<std::size_t>(fidx)].cols;
                         for (int j = 0; j < Cb.nblocks(); ++j) {
                             if (ok != Cb.bra[j])
                                 continue;
@@ -624,10 +893,17 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                             g.m = frows;
                             g.k = fcols;
                             g.n = Cb.blk[j].cols();
-                            g.a_pool = 1;
-                            g.a_idx = fres; // formed fac block (res pool, local)
+                            if (fres >= 0) {
+                                g.a_pool = 1;
+                                g.a_idx = fres; // formed fac block (res pool, local)
+                            }
+                            else { // the stored block in place (op pool, local), its transpose for tr
+                                g.a_pool = 0;
+                                g.a_idx = ~fres;
+                                g.transA = facs[static_cast<std::size_t>(fidx)].contribs.front().tr;
+                            }
                             g.b_pool = 0;
-                            g.b_idx = add_op_ptr(iso_handle(C, b, j)); // C.slice block (op pool, local)
+                            g.b_idx = add_op_ptr(iso_handle(C, b, j), {-1, -1}); // C.slice block (op pool, local)
                             g.c_idx = ridx;
                             g.beta = o == 0 ? 0.0 : 1.0;
                             g.color = o;
@@ -726,6 +1002,13 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                     r.res_src = mres;   // local res idx (M); src_pool stays 1
                                     r.out_idx = outidx; // local out idx
                                     r.weight = w;
+                                    pl.red_w0.push_back(w);
+                                    pl.red_src.push_back({-1, -1});
+                                    if (inplace[static_cast<std::size_t>(fidx) - flo]) {
+                                        const Contrib& cc = facs[static_cast<std::size_t>(fidx)].contribs.front();
+                                        r.weight = w * cc.w;
+                                        pl.red_src.back() = {cc.ci, cc.x};
+                                    }
                                     pl.reds.push_back(r);
                                 }
                                 else {
@@ -738,7 +1021,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                 g.k = Ca.blk[ip].rows();
                                 g.n = Pcols;
                                 g.a_pool = 0;
-                                g.a_idx = add_op_ptr(iso_handle(C, a, ip)); // C.slice block (op pool, local)
+                                g.a_idx = add_op_ptr(iso_handle(C, a, ip), {-1, -1}); // C.slice block (op pool, local)
                                 g.b_pool = 1;
                                 g.b_idx = p1res; // P1 block (res pool, local)
                                 g.c_idx = mres;
@@ -749,9 +1032,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                         }
                     }
             }
-            perKey[op].push_back(std::move(pl));
-            flo = fhi;
         } // end fac-batch loop
+        perKey[op] = std::move(subs);
     } // end per-key loop
     _p1.reset(); // close grow/fap_plan1 (phase 1 wall)
 
@@ -761,15 +1043,22 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // meaning for cre (ΔN = ±1 ⇒ no diagonal sector blocks at all), so zeros are exact. Block order
     // matches the executor unpack's first-seen order, keeping the structure byte-comparable to the
     // owner's.
-    std::vector<SubPlan> plans;
+    // A key runs its family's first key's sub-plans with its own source blocks and forming weights (the same
+    // formula on the same blocks, so the same doubles a plan of its own gives); the merge puts them in.
+    struct PlanRef {
+        const SubPlan* sp;
+        int keyidx;
+    };
+    std::vector<PlanRef> plans;
     std::optional<CProfScope> flat_scope;
     flat_scope.emplace("grow/flatten");
     for (int op = 0; op < nop; ++op) {
+        const std::vector<SubPlan>& own = perKey[static_cast<std::size_t>(tmpl_of[static_cast<std::size_t>(op)])];
         if (structOnly[op]) {
             BlockSparseOp& bs = result[keyList[op]];
             bs.why = StubWhy::Foreign;
             std::set<std::array<int, 2>> seen;
-            for (const SubPlan& sp : perKey[op])
+            for (const SubPlan& sp : own)
                 for (std::size_t li = 0; li < sp.out_bk.size(); ++li) {
                     if (!seen.emplace(std::array<int, 2>{sp.out_bk[li][0], sp.out_bk[li][1]}).second)
                         continue;
@@ -782,8 +1071,10 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 }
             continue;
         }
-        for (SubPlan& sp : perKey[op])
-            plans.push_back(std::move(sp));
+        if (famkey[static_cast<std::size_t>(op)])
+            continue;
+        for (const SubPlan& sp : own)
+            plans.push_back({&sp, op});
     }
     const int nplan = static_cast<int>(plans.size());
     flat_scope.reset();
@@ -794,9 +1085,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         std::size_t tot = 0, mx = 0;
         int mxp = 0;
         for (int p = 0; p < nplan; ++p) {
-            tot += plans[p].res_doubles;
-            if (plans[p].res_doubles > mx) {
-                mx = plans[p].res_doubles;
+            tot += plans[p].sp->res_doubles;
+            if (plans[p].sp->res_doubles > mx) {
+                mx = plans[p].sp->res_doubles;
                 mxp = p;
             }
         }
@@ -814,8 +1105,8 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                          k[2],
                          k[3],
                          k[4],
-                         plans[mxp].g1.size(),
-                         plans[mxp].g2.size(),
+                         plans[mxp].sp->g1.size(),
+                         plans[mxp].sp->g2.size(),
                          RES_BUDGET * 8 / 1e9);
         }
     }
@@ -824,49 +1115,142 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
     // indices to the chunk-global pools, run the executor, unpack. A key's sub-plans may span chunks, so the
     // unpack accumulates into result[key] (add to an existing (bra,ket) block, else push) — accmap tracks
     // which result block each (keyidx, bra, ket) lives in across chunks.
-    // A/B stash: when all A/B output blocks fit stash_cap, each gets an offset (doubles) in ab_ctx's
-    // buffer by cumulative block size, the chunk loop accumulates them there (keep) and ab_layout (keyed
-    // {family,k0..3,bra,ket}) reports the offsets. A block that several sub-plans contribute to has one
-    // offset (the keep sums the contributions, as the host unpack does). Otherwise ab_off stays empty:
-    // no keep, no layout, and the P/Q forming uploads its A/B sources.
+    // A/B stash (when the layout fits stash_cap): each A/B output block of the per-key plans gets its offset
+    // (doubles) in ab_ctx's buffer from the layout, the chunk loop accumulates it there (keep), the family
+    // programs write their members' slots, and ab_layout (keyed {family,k0..3,bra,ket}) reports the offsets.
+    // A block that several sub-plans contribute to has one offset (the keep sums the contributions, as the
+    // host unpack does). Without the stash: no keep, no layout, and the P/Q forming uploads its A/B sources.
     std::map<std::array<int, 3>, std::size_t> ab_off; // (keyidx,bra,ket) → offset (doubles) in ab_ctx
-    if (ab_ctx) {
-        std::map<std::array<int, 3>, std::size_t> cand;
-        std::size_t ab_total = 0;
+    if (stash) {
         for (int p = 0; p < nplan; ++p) {
-            // Stash A,B (families 1,2): they are the P,Q forming inputs and the bulk of the
-            // staging traffic; the residual staging is C.slice (the per-grow truncation matrix,
-            // not resident-able), so stashing cre/S/H would gain nothing and enlarge the stash.
-            const int fam = keyList[plans[p].keyidx][0];
-            if (fam != recipe_code(Fam::A) && fam != recipe_code(Fam::B))
+            const int kind = ab_kind(plans[p].keyidx);
+            if (kind < 0)
                 continue;
-            for (std::size_t li = 0; li < plans[p].out_bk.size(); ++li) {
-                const std::array<int, 3> k{plans[p].keyidx, plans[p].out_bk[li][0], plans[p].out_bk[li][1]};
-                if (cand.emplace(k, ab_total).second)
-                    ab_total += plans[p].out_size[li];
-            }
+            const std::array<int, 5>& fk = keyList[plans[p].keyidx];
+            const SubPlan& sp = *plans[p].sp;
+            for (std::size_t li = 0; li < sp.out_bk.size(); ++li)
+                ab_off.emplace(std::array<int, 3>{plans[p].keyidx, sp.out_bk[li][0], sp.out_bk[li][1]},
+                               static_cast<std::size_t>(lay.offset(kind == 0 ? OpKind::A : OpKind::B,
+                                                                   {fk[1], fk[2], fk[3], fk[4]},
+                                                                   sp.out_bk[li][0],
+                                                                   sp.out_bk[li][1])));
         }
-        if (ab_total <= stash_cap) { // fits ⇒ stash device-resident
-            ab_off = std::move(cand);
-            CProfScope _a("grow/ab_alloc");
-            ab_ctx->alloc_resident(ab_total);
-            if (ab_layout)
-                for (const auto& kv : ab_off) {
-                    const std::array<int, 5>& fk = keyList[kv.first[0]];
-                    (*ab_layout)[{fk[0], fk[1], fk[2], fk[3], fk[4], kv.first[1], kv.first[2]}] = kv.second;
+        CProfScope _a("grow/ab_alloc");
+        ab_ctx->alloc_resident(lay.total);
+        if (ab_layout) {
+            for (const auto& kv : ab_off) {
+                const std::array<int, 5>& fk = keyList[kv.first[0]];
+                (*ab_layout)[{fk[0], fk[1], fk[2], fk[3], fk[4], kv.first[1], kv.first[2]}] = kv.second;
+            }
+            for (const GrowFamily& f : gfams)
+                for (std::size_t m = 0; m < f.members.size(); ++m) {
+                    const std::array<int, 5>& fk = keyList[static_cast<std::size_t>(f.members[m])];
+                    const long base = lay.member_offset(f.out_kind, {fk[1], fk[2], fk[3], fk[4]});
+                    for (const int q : f.member_outs[m]) {
+                        const GrowFamily::Out& o = f.outs[static_cast<std::size_t>(q)];
+                        (*ab_layout)[{fk[0], fk[1], fk[2], fk[3], fk[4], o.bra, o.ket}] =
+                            static_cast<std::size_t>(base + o.off);
+                    }
                 }
         }
-        // else: ab_off stays empty, no device stash.
+        run_grow_families(gfams, keyList, lay, ab_ctx->stash_buffer(), RES_BUDGET, result, !ab_stub_only);
+        for (const GrowFamily& f : gfams)
+            g_fap_family_flops[keyList[static_cast<std::size_t>(f.members.front())][0]] +=
+                f.flops * static_cast<double>(f.members.size());
+        if (ab_stack)
+            *ab_stack = std::make_shared<const StackLayout>(std::move(lay));
+    }
+
+    // The S/H group programs. Above one rank they add into the completion's slabs, in slab order, and each
+    // slab's completion starts once its keys are done (before the per-key work, which has no S/H keys left);
+    // on one rank into a zeroed region in pieces, downloaded into the result.
+    if (sh_groups_on) {
+        for (const ShGroup& g : sh_groups)
+            g_fap_family_flops[keyList[static_cast<std::size_t>(sh_out[static_cast<std::size_t>(g.outs.front())])]
+                                      [0]] += g.flops;
+        if (sh_dev) {
+            std::size_t n = 0;
+            for (std::size_t j = 0; j < shs.size(); ++j) {
+                ShSlab& sl = shs[j];
+                sh_ensure(static_cast<int>(j));
+                const std::size_t lo = n;
+                std::vector<double*> outp(sh_out.size(), nullptr);
+                for (; n < sh_out.size(); ++n) {
+                    const ShKey& k =
+                        shk[static_cast<std::size_t>(sh_index.at(keyList[static_cast<std::size_t>(sh_out[n])]))];
+                    if (k.slab != static_cast<int>(j))
+                        break;
+                    outp[n] = sl.buf + (k.off - sl.off0);
+                }
+                run_grow_sh(sh_groups, static_cast<int>(lo), static_cast<int>(n), outp, RES_BUDGET);
+                CProfScope _b("grow/sh_reduce");
+                sl.ticket = gpu_allreduce_region_begin(sl.buf, static_cast<std::size_t>(sl.len));
+                sl.begun = true;
+            }
+        }
+        else {
+            // pieces of whole keys within a bounded region
+            constexpr long kPiece = long{64} << 20;
+            std::vector<std::vector<std::array<int, 2>>> written(sh_out.size());
+            {
+                std::vector<std::set<std::array<int, 2>>> w(sh_out.size());
+                for (const ShGroup& g : sh_groups)
+                    for (const int n : g.outs)
+                        w[static_cast<std::size_t>(n)].insert(g.written.begin(), g.written.end());
+                for (std::size_t n = 0; n < sh_out.size(); ++n)
+                    written[n].assign(w[n].begin(), w[n].end());
+            }
+            std::vector<double> h;
+            for (std::size_t lo = 0; lo < sh_out.size();) {
+                std::size_t hi = lo;
+                long tot = 0;
+                std::vector<long> off;
+                while (hi < sh_out.size() && (hi == lo || tot + sh_len[hi] <= kPiece)) {
+                    off.push_back(tot);
+                    tot += sh_len[hi];
+                    ++hi;
+                }
+                double* buf = gpu_region_scratch(static_cast<std::size_t>(std::max(tot, 1L)));
+                std::vector<double*> outp(sh_out.size(), nullptr);
+                for (std::size_t n = lo; n < hi; ++n)
+                    outp[n] = buf + off[n - lo];
+                run_grow_sh(sh_groups, static_cast<int>(lo), static_cast<int>(hi), outp, RES_BUDGET);
+                CProfScope _u("grow/sh_unpack");
+                h.resize(static_cast<std::size_t>(std::max(tot, 1L)));
+                gpu_lane_download(h.data(), buf, static_cast<std::size_t>(tot));
+                for (std::size_t n = lo; n < hi; ++n) {
+                    BlockSparseOp& op = result[keyList[static_cast<std::size_t>(sh_out[n])]];
+                    for (const std::array<int, 2>& bk : written[n]) {
+                        const int r = C.keptSecs[static_cast<std::size_t>(bk[0])].len,
+                                  c = C.keptSecs[static_cast<std::size_t>(bk[1])].len;
+                        const double* v = h.data() + off[n - lo] + sh_slot[n]->at(bk);
+                        op.bra.push_back(bk[0]);
+                        op.ket.push_back(bk[1]);
+                        op.blk.emplace_back(r, c, std::vector<double>(v, v + static_cast<long>(r) * c));
+                    }
+                }
+                lo = hi;
+            }
+        }
     }
 
     std::map<std::array<int, 3>, int> accmap; // (keyidx, bra, ket) → block index in result[key]
     int ab_next = 0;                          // the first operator key not yet handed to ab_sink
+    // a chunk's executor arrays, kept across the chunks (refilled, not reallocated)
+    std::vector<int> res_size, res_cols;
+    std::vector<ResidentRed> pre_reds, reds;
+    std::vector<ResidentGemm> gemms;
+    std::vector<int> out_size, out_rows, out_cols;
+    struct Unp {
+        int keyidx, outidx, bra, ket;
+    };
+    std::vector<Unp> unp;
     int lo = 0;
     while (lo < nplan) {
         int hi = lo;
         std::size_t rr = 0;
         while (hi < nplan) {
-            rr += plans[hi].res_doubles;
+            rr += plans[hi].sp->res_doubles;
             ++hi;
             if (rr >= RES_BUDGET)
                 break;
@@ -890,7 +1274,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         }
         int C1MAX = 1; // chunk-global stage-2 color base (= max stage-1 occurrence over the chunk)
         for (int p = lo; p < hi; ++p)
-            C1MAX = std::max(C1MAX, plans[p].c1max);
+            C1MAX = std::max(C1MAX, plans[p].sp->c1max);
 
         std::unordered_map<const double*, int> opmap; // global op pool: distinct source + C.slice blocks
         std::vector<OperandHandle> ops;
@@ -903,69 +1287,136 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
             ops.push_back(oh);
             return idx;
         };
-        std::vector<int> res_size, res_cols;
-        std::vector<ResidentRed> pre_reds, reds;
-        std::vector<ResidentGemm> gemms;
-        std::vector<int> out_size, out_rows, out_cols;
-        struct Unp {
-            int keyidx, outidx, bra, ket;
-        };
-        std::vector<Unp> unp;
+        for (auto* v : {&res_size, &res_cols, &out_size, &out_rows, &out_cols})
+            v->clear();
+        pre_reds.clear();
+        reds.clear();
+        gemms.clear();
+        unp.clear();
         {
-            CProfScope _m("grow/fap_merge"); // phase 2 sequential remap (local→global pool indices)
-            for (int p = lo; p < hi; ++p) {
-                SubPlan& pl = plans[p];
-                if (run.cfg.debug || cprof_on()) { // per-family GEMM work: what distributing a family buys
+            CProfScope _m("grow/fap_merge"); // phase 2 remap (local→global pool indices)
+            // Per sub-plan its first slot in every pool and list (prefix sums) and its operands' global
+            // indices (deduplicated by host buffer, in order of first use); then the sub-plans write their
+            // entries at their places in parallel.
+            const int npl = hi - lo;
+            std::optional<CProfScope> part;
+            part.emplace("grow/fap_merge/ops"); // the offsets and the operand pool (serial)
+            std::vector<std::array<std::size_t, 5>> at(static_cast<std::size_t>(npl) + 1); // res, out, pre, gemm, red
+            std::vector<std::vector<int>> gop(static_cast<std::size_t>(npl));
+            // a family member's source blocks and weights (none for the key that was planned)
+            const auto member_srcs = [&](const PlanRef& r) -> const std::vector<const SContrib*>* {
+                return r.keyidx != r.sp->keyidx ? &bykey.at(keyList[r.keyidx]) : nullptr;
+            };
+            // a sub-plan's C-block entries in the pool, once per chunk for all the keys that run it
+            std::unordered_map<const SubPlan*, std::vector<int>> cglob;
+            for (int q = 0; q < npl; ++q) {
+                const SubPlan& pl = *plans[lo + q].sp;
+                const std::vector<const SContrib*>* cs = member_srcs(plans[lo + q]);
+                const std::array<std::size_t, 5>& a = at[static_cast<std::size_t>(q)];
+                at[static_cast<std::size_t>(q) + 1] = {a[0] + pl.res_size.size(),
+                                                       a[1] + pl.out_size.size(),
+                                                       a[2] + pl.pre_reds.size(),
+                                                       a[3] + pl.g1.size() + pl.g2.size(),
+                                                       a[4] + pl.reds.size()};
+                std::vector<int>& g = gop[static_cast<std::size_t>(q)];
+                g.resize(pl.lop.size());
+                std::vector<int>& cg = cglob[&pl];
+                if (cg.size() != pl.lop.size()) {
+                    cg.assign(pl.lop.size(), -1);
+                    for (std::size_t i = 0; i < pl.lop.size(); ++i)
+                        if (pl.lsrc[i][0] < 0)
+                            cg[i] = add_op(pl.lop[i]);
+                }
+                for (std::size_t i = 0; i < pl.lop.size(); ++i) {
+                    const auto [ci, x] = pl.lsrc[i];
+                    g[i] = ci < 0
+                               ? cg[i]
+                               : add_op(cs ? operand_handle(*(*cs)[static_cast<std::size_t>(ci)]->src, x) : pl.lop[i]);
+                }
+            }
+            const std::array<std::size_t, 5>& tot = at[static_cast<std::size_t>(npl)];
+            part.emplace("grow/fap_merge/alloc");
+            res_size.resize(tot[0]);
+            res_cols.resize(tot[0]);
+            out_size.resize(tot[1]);
+            out_rows.resize(tot[1]);
+            out_cols.resize(tot[1]);
+            unp.resize(tot[1]);
+            pre_reds.resize(tot[2]);
+            gemms.resize(tot[3]);
+            reds.resize(tot[4]);
+            part.emplace("grow/fap_merge/fill");
+            const bool count_flops =
+                run.cfg.debug || cprof_on(); // per-family GEMM work: what distributing a family buys
+            std::vector<double> flq(count_flops ? static_cast<std::size_t>(npl) : 0, 0.0);
+#pragma omp parallel for schedule(dynamic, 16)
+            for (int q = 0; q < npl; ++q) {
+                const SubPlan& pl = *plans[lo + q].sp;
+                const int keyidx = plans[lo + q].keyidx;
+                const std::vector<const SContrib*>* cs = member_srcs(plans[lo + q]);
+                const std::array<std::size_t, 5>& a = at[static_cast<std::size_t>(q)];
+                const std::vector<int>& g = gop[static_cast<std::size_t>(q)];
+                const int res_base = static_cast<int>(a[0]);
+                const int out_base = static_cast<int>(a[1]);
+                if (count_flops) {
                     double fl = 0.0;
-                    for (const ResidentGemm& g : pl.g1)
-                        fl += 2.0 * g.m * g.n * g.k;
-                    for (const ResidentGemm& g : pl.g2)
-                        fl += 2.0 * g.m * g.n * g.k;
-                    g_fap_family_flops[keyList[pl.keyidx][0]] += fl;
+                    for (const ResidentGemm& x : pl.g1)
+                        fl += 2.0 * x.m * x.n * x.k;
+                    for (const ResidentGemm& x : pl.g2)
+                        fl += 2.0 * x.m * x.n * x.k;
+                    flq[static_cast<std::size_t>(q)] = fl;
                 }
-                const int res_base = static_cast<int>(res_size.size());
-                const int out_base = static_cast<int>(out_size.size());
-                std::vector<int> gop(pl.lop.size()); // local op idx → global op idx
-                for (std::size_t i = 0; i < pl.lop.size(); ++i)
-                    gop[i] = add_op(pl.lop[i]);
-                res_size.insert(res_size.end(), pl.res_size.begin(), pl.res_size.end());
-                res_cols.insert(res_cols.end(), pl.res_cols.begin(), pl.res_cols.end());
-                for (ResidentRed r : pl.pre_reds) {
-                    r.res_src = gop[r.res_src];
+                std::copy(pl.res_size.begin(), pl.res_size.end(), res_size.begin() + static_cast<long>(a[0]));
+                std::copy(pl.res_cols.begin(), pl.res_cols.end(), res_cols.begin() + static_cast<long>(a[0]));
+                std::size_t w = a[2];
+                for (std::size_t i = 0; i < pl.pre_reds.size(); ++i) {
+                    ResidentRed r = pl.pre_reds[i];
+                    r.res_src = g[static_cast<std::size_t>(r.res_src)];
                     r.out_idx += res_base;
-                    pre_reds.push_back(r);
+                    if (cs) // its own contribution (two contributions may read one block, each with its weight)
+                        r.weight = cweight(*(*cs)[static_cast<std::size_t>(pl.pre_src[i][0])], pl.pre_src[i][1]);
+                    pre_reds[w++] = r;
                 }
-                for (ResidentGemm g : pl.g1) {
-                    g.a_idx += res_base;
-                    g.b_idx = gop[g.b_idx];
-                    g.c_idx += res_base;
-                    gemms.push_back(g);
+                w = a[3];
+                for (ResidentGemm x : pl.g1) { // A: a formed fac (res) or a stored block read in place (op)
+                    x.a_idx = x.a_pool == 0 ? g[static_cast<std::size_t>(x.a_idx)] : x.a_idx + res_base;
+                    x.b_idx = g[static_cast<std::size_t>(x.b_idx)];
+                    x.c_idx += res_base;
+                    gemms[w++] = x;
                 }
-                for (ResidentGemm g : pl.g2) {
-                    g.a_idx = gop[g.a_idx];
-                    g.b_idx += res_base;
-                    g.c_idx += res_base;
-                    g.color += C1MAX;
-                    gemms.push_back(g);
+                for (ResidentGemm x : pl.g2) {
+                    x.a_idx = g[static_cast<std::size_t>(x.a_idx)];
+                    x.b_idx += res_base;
+                    x.c_idx += res_base;
+                    x.color += C1MAX;
+                    gemms[w++] = x;
                 }
-                for (ResidentRed r : pl.reds) {
+                w = a[4];
+                for (std::size_t i = 0; i < pl.reds.size(); ++i) {
+                    ResidentRed r = pl.reds[i];
                     r.res_src += res_base;
                     r.out_idx += out_base;
-                    reds.push_back(r);
+                    if (cs && pl.red_src[i][0] >= 0) // a fac read in place: the key's weight on the reduction
+                        r.weight = pl.red_w0[i]
+                                   * cweight(*(*cs)[static_cast<std::size_t>(pl.red_src[i][0])], pl.red_src[i][1]);
+                    reds[w++] = r;
                 }
-                out_size.insert(out_size.end(), pl.out_size.begin(), pl.out_size.end());
-                out_rows.insert(out_rows.end(), pl.out_rows.begin(), pl.out_rows.end());
-                out_cols.insert(out_cols.end(), pl.out_cols.begin(), pl.out_cols.end());
+                std::copy(pl.out_size.begin(), pl.out_size.end(), out_size.begin() + static_cast<long>(a[1]));
+                std::copy(pl.out_rows.begin(), pl.out_rows.end(), out_rows.begin() + static_cast<long>(a[1]));
+                std::copy(pl.out_cols.begin(), pl.out_cols.end(), out_cols.begin() + static_cast<long>(a[1]));
                 for (std::size_t li = 0; li < pl.out_bk.size(); ++li)
-                    unp.push_back({pl.keyidx, out_base + static_cast<int>(li), pl.out_bk[li][0], pl.out_bk[li][1]});
+                    unp[a[1] + li] = {keyidx, out_base + static_cast<int>(li), pl.out_bk[li][0], pl.out_bk[li][1]};
             }
+            for (int q = 0; q < static_cast<int>(flq.size()); ++q)
+                g_fap_family_flops[keyList[plans[lo + q].keyidx][0]] += flq[static_cast<std::size_t>(q)];
         } // close grow/fap_merge
 
-        // A/B stash (only when it fit the cap, ab_off non-empty): this chunk's A/B output blocks are also
+        // A/B stash (only when it fits the cap): this chunk's A/B output blocks are also
         // accumulated into ab_ctx's device buffer (keep), where the P/Q forming and the next grow read
         // them. If not stashed, keep is empty.
-        const bool ab_stashed = !ab_off.empty();
-        std::vector<std::array<long, 5>> keep; // {out_idx, ab_ctx offset, 1, 0, 0} (contiguous)
+        const bool ab_stashed = stash;
+        const bool ab_dev_only = stash && ab_stub_only; // the kept A/B are not downloaded
+        std::vector<std::array<long, 5>> keep;          // {out_idx, ab_ctx offset, 1, 0, 0} (contiguous)
         if (ab_stashed)
             for (const Unp& u : unp) {
                 const int fam = keyList[u.keyidx][0];
@@ -1006,13 +1457,16 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                                       ab_stashed ? ab_ctx->stash_buffer() : nullptr,
                                       keep,
                                       false,
-                                      route.empty() ? nullptr : &route);
+                                      route.empty() ? nullptr : &route,
+                                      ab_dev_only);
         }
         {
             CProfScope _u("grow/fap_unpack");
             for (const Unp& u : unp) {
                 if (sh_dev && sh_of(u.keyidx) >= 0)
                     continue; // routed to the device region
+                if (ab_dev_only && ab_kind(u.keyidx) >= 0)
+                    continue; // in the stash only; stubbed below
                 BlockSparseOp& bs = result[keyList[u.keyidx]];
                 const std::array<int, 3> ak{u.keyidx, u.bra, u.ket};
                 auto it = accmap.find(ak);
@@ -1044,6 +1498,7 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                 if (op.nblocks() == 0)
                     continue;
                 BlockSparseOp full = std::move(op);
+                bs_sort_blocks(full); // the order of the in-memory A/B (take_projected)
                 op = bs_stub_of(full, StubWhy::Offloaded);
                 done.emplace_back(k, std::move(full));
             }
@@ -1091,6 +1546,78 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
         sh_rebuild_all();
         shd->used = true;
     }
+    // A/B kept on the device only: each operator becomes an offloaded stub of its stash blocks, (bra, ket)
+    // ordered, with the diagonals gathered from the stash in one pass.
+    if (stash && ab_stub_only) {
+        CProfScope _s("grow/ab_stubs");
+        const StackLayout& L = ab_stack && *ab_stack ? **ab_stack : lay; // the layout moved out above
+        std::vector<std::vector<std::array<long, 3>>> blocks(static_cast<std::size_t>(nop)); // {bra, ket, off}
+        for (const auto& [k, o] : ab_off)
+            blocks[static_cast<std::size_t>(k[0])].push_back({k[1], k[2], static_cast<long>(o)});
+        for (const GrowFamily& f : gfams)
+            for (std::size_t m = 0; m < f.members.size(); ++m) {
+                const std::array<int, 5>& fk = keyList[static_cast<std::size_t>(f.members[m])];
+                const long base = L.member_offset(f.out_kind, {fk[1], fk[2], fk[3], fk[4]});
+                for (const int q : f.member_outs[m]) {
+                    const GrowFamily::Out& o = f.outs[static_cast<std::size_t>(q)];
+                    blocks[static_cast<std::size_t>(f.members[m])].push_back({o.bra, o.ket, base + o.off});
+                }
+            }
+        // The operators with blocks in key order, their stubs and their first block and diagonal element
+        // in the download order; then every stub is built on its own.
+        std::vector<int> sops;
+        std::vector<BlockSparseOp*> sdst;
+        std::vector<long> boff{0}, doff{0};
+        for (int op = 0; op < nop; ++op) {
+            const std::vector<std::array<long, 3>>& bl = blocks[static_cast<std::size_t>(op)];
+            if (bl.empty())
+                continue;
+            long nd = 0;
+            for (const std::array<long, 3>& b : bl)
+                nd += std::min(C.keptSecs[static_cast<std::size_t>(b[0])].len,
+                               C.keptSecs[static_cast<std::size_t>(b[1])].len);
+            sops.push_back(op);
+            sdst.push_back(&result[keyList[op]]);
+            boff.push_back(boff.back() + static_cast<long>(bl.size()));
+            doff.push_back(doff.back() + nd);
+        }
+        const long ns = static_cast<long>(sops.size());
+        std::vector<std::array<long, 3>> spec(static_cast<std::size_t>(boff.back()));
+#pragma omp parallel for schedule(dynamic, 8)
+        for (long i = 0; i < ns; ++i) {
+            std::vector<std::array<long, 3>>& bl = blocks[static_cast<std::size_t>(sops[static_cast<std::size_t>(i)])];
+            std::sort(bl.begin(), bl.end());
+            BlockSparseOp& st = *sdst[static_cast<std::size_t>(i)];
+            st = BlockSparseOp();
+            st.why = StubWhy::Offloaded;
+            st.bra.reserve(bl.size());
+            st.ket.reserve(bl.size());
+            st.vrows.reserve(bl.size());
+            st.vcols.reserve(bl.size());
+            st.blk.reserve(bl.size());
+            std::array<long, 3>* sp = spec.data() + boff[static_cast<std::size_t>(i)];
+            for (const std::array<long, 3>& b : bl) {
+                const int r = C.keptSecs[static_cast<std::size_t>(b[0])].len;
+                const int c = C.keptSecs[static_cast<std::size_t>(b[1])].len;
+                st.bra.push_back(static_cast<int>(b[0]));
+                st.ket.push_back(static_cast<int>(b[1]));
+                st.vrows.push_back(r);
+                st.vcols.push_back(c);
+                st.blk.emplace_back(std::min(r, c), 1, 0.0);
+                *sp++ = {b[2], std::min(r, c), c};
+            }
+        }
+        std::vector<double> diag(static_cast<std::size_t>(doff.back()));
+        gpu_download_diags(ab_ctx->stash_buffer(), spec, diag.data());
+#pragma omp parallel for schedule(dynamic, 8)
+        for (long i = 0; i < ns; ++i) {
+            const double* at = diag.data() + doff[static_cast<std::size_t>(i)];
+            for (DenseMatrix& d : sdst[static_cast<std::size_t>(i)]->blk) {
+                std::copy(at, at + d.rows(), d.data().begin());
+                at += d.rows();
+            }
+        }
+    }
     if (run.cfg.debug && run.comm.rank == 0) {
         double t = 0.0;
         for (double f : g_fap_family_flops)
@@ -1108,6 +1635,87 @@ std::map<std::array<int, 5>, BlockSparseOp> form_and_project_facs_gpu(
                          g_fap_family_flops[6] / 1e12);
     }
     return result;
+}
+} // namespace
+
+namespace {
+// A device grow's recipe with its key grouping. The recipe points into bx and the grouping into the
+// recipe, so the object is built in place and never moved.
+struct GrowPre {
+    BSBlock bx;
+    std::vector<SContrib> recipe;
+    std::vector<DenseMatrix> dots; // shared across families (each comp_*_recipe dedups dots into it)
+    std::vector<SGroup> groups;
+    std::vector<ShClassGroup> cgroups;
+    GrowKeys keys;
+    explicit GrowPre(const RenormBlock& X) : bx(bs_block(X)) {}
+};
+
+// The grow's recipe and its key grouping. With src_ctx and the S/H group programs, the S cross terms
+// over X's A/B come in class form: a group reads the rows this rank owns from its stacked class, and a
+// row outside the stack goes to the recipe.
+std::unique_ptr<GrowPre> grow_pre_of(const RunContext& run,
+                                     const RenormBlock& X,
+                                     int p,
+                                     const Integrals& ints,
+                                     const std::vector<int>& externals,
+                                     bool sysSide,
+                                     const GpuBondCtx* src_ctx) {
+    auto g = std::make_unique<GrowPre>(X);
+    const bool classes = src_ctx && gpu_available();
+    {
+        CProfScope _r("grow/recipe");
+        comp_grow_recipe(run,
+                         X,
+                         p,
+                         ints,
+                         externals,
+                         g->bx,
+                         sysSide,
+                         g->recipe,
+                         g->dots,
+                         false,
+                         classes ? &g->groups : nullptr);
+        const Distribution& dist = run.dist;
+        for (const SGroup& G : g->groups) {
+            const OpStore<std::array<int, 4>>& st = G.kind == OpKind::A ? X.A : X.B;
+            ShClassGroup cg;
+            cg.g = &G;
+            cg.base = src_ctx->stacked_class(X.id, G.kind, G.s, G.t, &cg.cls);
+            const std::size_t nm = G.members.size();
+            for (std::size_t r = 0; r < nm; ++r) {
+                const auto it = st.m.find(G.members[r]);
+                if (it == st.m.end() || (dist.size() > 1 && sh_source_owner(dist, it->second, X) != dist.rank()))
+                    continue;
+                if (cg.base) {
+                    const std::array<int, 2> ij{G.members[r][0], G.members[r][1]};
+                    const auto m = std::lower_bound(cg.cls->members.begin(), cg.cls->members.end(), ij);
+                    if (m != cg.cls->members.end() && *m == ij) {
+                        cg.row.push_back(static_cast<int>(r));
+                        cg.member.push_back(static_cast<int>(m - cg.cls->members.begin()));
+                        cg.src.push_back(&it->second);
+                        continue;
+                    }
+                }
+                for (std::size_t c = 0; c < G.keys.size(); ++c) {
+                    const double w = G.W[r + nm * c];
+                    if (w == 0.0)
+                        continue;
+                    SContrib x{G.keys[c], G.did, &it->second, w, G.tr, G.parBra, G.parKet, G.family};
+                    x.hc_pair = G.hc_pair;
+                    x.two_k_src = G.two_k_src;
+                    x.two_k_dot = G.two_k_dot;
+                    x.two_k_out = G.two_k_out;
+                    g->recipe.push_back(x);
+                }
+            }
+            if (!cg.row.empty())
+                g->cgroups.push_back(std::move(cg));
+        }
+    }
+    CProfScope _f("grow/families");
+    g->keys = group_grow_keys(run, g->recipe, &g->cgroups);
+    return g;
 }
 } // namespace
 
@@ -1149,29 +1757,28 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const GpuBondCtx* src_ctx,
     std::size_t stash_cap,
     ShDevice* shd,
-    const AbSink* ab_sink) {
-    const BSBlock bx = bs_block(X);
-    std::vector<SContrib> recipe;
-    std::vector<DenseMatrix> dots; // shared across families (each comp_*_recipe dedups dots into it)
-    {
-        CProfScope _r("grow/recipe");
-        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/true, recipe, dots);
-    }
+    const AbSink* ab_sink,
+    std::shared_ptr<const StackLayout>* ab_stack,
+    bool ab_stub_only) {
+    std::unique_ptr<GrowPre> g = grow_pre_of(run, X, p, ints, externals, /*sysSide=*/true, src_ctx);
     {
         CProfScope _r("grow/release_mv");
         gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
     }
     return form_and_project_facs_gpu(run,
-                                     recipe,
-                                     dots,
-                                     bx.secs,
+                                     g->recipe,
+                                     g->dots,
+                                     g->bx.secs,
                                      C,
                                      ab_ctx,
                                      ab_layout,
                                      src_ctx,
                                      stash_cap,
                                      shd,
-                                     ab_sink);
+                                     ab_sink,
+                                     ab_stack,
+                                     ab_stub_only,
+                                     &g->keys);
 }
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RunContext& run,
@@ -1185,29 +1792,28 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const GpuBondCtx* src_ctx,
     std::size_t stash_cap,
     ShDevice* shd,
-    const AbSink* ab_sink) {
-    const BSBlock bx = bs_block(X);
-    std::vector<SContrib> recipe;
-    std::vector<DenseMatrix> dots;
-    {
-        CProfScope _r("grow/recipe");
-        comp_grow_recipe(run, X, p, ints, externals, bx, /*sysSide=*/false, recipe, dots);
-    }
+    const AbSink* ab_sink,
+    std::shared_ptr<const StackLayout>* ab_stack,
+    bool ab_stub_only) {
+    std::unique_ptr<GrowPre> g = grow_pre_of(run, X, p, ints, externals, /*sysSide=*/false, src_ctx);
     {
         CProfScope _r("grow/release_mv");
         gpu_bs_release_matvec_buffers(); // matvec done for this bond → free its pool so the grow reuses the VRAM
     }
     return form_and_project_facs_gpu(run,
-                                     recipe,
-                                     dots,
-                                     bx.secs,
+                                     g->recipe,
+                                     g->dots,
+                                     g->bx.secs,
                                      C,
                                      ab_ctx,
                                      ab_layout,
                                      src_ctx,
                                      stash_cap,
                                      shd,
-                                     ab_sink);
+                                     ab_sink,
+                                     ab_stack,
+                                     ab_stub_only,
+                                     &g->keys);
 }
 
 } // namespace compop

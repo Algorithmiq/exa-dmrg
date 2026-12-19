@@ -15,11 +15,19 @@
 // The bond matvec (matvec/matvec.hpp): the device and host plans and their executors.
 #include "compop/matvec/matvec.hpp"
 
+#include <omp.h>
+
+#include <algorithm>
+#include <exception>
+#include <memory>
 #include <optional>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "compop/backend/device.hpp"
 #include "compop/matvec/estimate.hpp"
+#include "compop/matvec/schedule.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/util/bsprof.hpp"
@@ -29,8 +37,32 @@
 
 namespace compop {
 
+void MatvecPlan::release_build_arrays() {
+    struct Arrays {
+        EntryVec<G1> g1;
+        EntryVec<G2> g2;
+        EntryVec<Red> red, pre;
+        std::vector<OperandHandle> ops;
+        std::vector<Chunk> chunks;
+        std::vector<std::array<long, 3>> units;
+        std::shared_ptr<const PreGather> pre_gather;
+    };
+    auto held = std::make_unique<Arrays>(Arrays{std::exchange(g1, {}),
+                                                std::exchange(g2, {}),
+                                                std::exchange(red, {}),
+                                                std::exchange(pre, {}),
+                                                std::exchange(ops, {}),
+                                                std::exchange(chunks, {}),
+                                                std::exchange(units, {}),
+                                                std::exchange(pre_gather, {})});
+    std::thread([h = std::move(held)]() mutable { h.reset(); }).detach();
+}
+
 Matvec::Matvec() = default;
-Matvec::~Matvec() = default;
+Matvec::~Matvec() {
+    if (plan_thread_.joinable())
+        plan_thread_.join(); // an unused plan of a bond that went away
+}
 
 void Matvec::set_roots(int k) {
     k = k < 1 ? 1 : k;
@@ -55,7 +87,48 @@ void Matvec::set_device(bool on) {
         drop_device();
 }
 
+void Matvec::start_device_plan() {
+    if (plan_ || plan_thread_.joinable())
+        return;
+    // the caller's work beside the plan (the P/Q forming's host side) keeps a few cores
+    constexpr int kAside = 4;
+    const int threads = std::max(1, omp_get_max_threads() - kAside);
+    plan_error_ = nullptr;
+    plan_thread_ = std::thread([this, threads] {
+        omp_set_num_threads(threads);
+        try {
+            const double t0 = cprof_now();
+            plan_async_ = std::make_unique<MatvecPlan>(compile_device_deferred());
+            plan_async_s_ = cprof_now() - t0;
+        }
+        catch (...) {
+            plan_error_ = std::current_exception();
+        }
+    });
+}
+
+void Matvec::join_device_plan() {
+    if (!plan_thread_.joinable())
+        return;
+    const double t0 = cprof_now();
+    plan_thread_.join();
+    const double waited = cprof_now() - t0;
+    if (plan_error_) {
+        std::exception_ptr e = plan_error_;
+        plan_error_ = nullptr;
+        std::rethrow_exception(e);
+    }
+    cprof_add("mvplan/async", plan_async_s_);
+    cprof_add("mvplan/async-wait", waited);
+    if (bsprof_on())
+        bsprof_add(BsPhase::PlanEnum, waited);
+    gpu_res_release_buffers(); // the previous bond's grow pool is free for this bond's matvec
+    apply_deferred_residency();
+    plan_ = std::move(plan_async_);
+}
+
 const MatvecPlan& Matvec::device_plan(bool tight) {
+    join_device_plan();
     if (!plan_) {
         const bool prof = bsprof_on();
         gpu_res_release_buffers(); // the previous bond's grow pool is free for this bond's matvec
@@ -95,8 +168,11 @@ void Matvec::build_device(bool tight) {
     if (prof)
         rss_mark();
     // the device holds the plan now: pack/unpack read only the layout
-    plan_->release_build_arrays();
-    release_host_operands();
+    {
+        CProfScope _r("mv/release");
+        plan_->release_build_arrays();
+        release_host_operands();
+    }
     if (prof)
         rss_mark();
 }
@@ -106,12 +182,20 @@ SolveAgreement Matvec::agreement_figures() {
 }
 
 const MatvecDevice& Matvec::device_estimate() {
-    if (!estimate_)
-        estimate_ = std::make_unique<MatvecDevice>(estimate_matvec_device(device_plan(), op_ctx(), cols_));
+    if (!estimate_) {
+        const MatvecPlan& p = device_plan();
+        CProfScope _e("mv/estimate");
+        estimate_ = std::make_unique<MatvecDevice>(estimate_matvec_device(p, op_ctx(), cols_));
+    }
     return *estimate_;
 }
 
 void Matvec::drop_device() {
+    if (plan_thread_.joinable()) { // its plan goes too
+        plan_thread_.join();
+        plan_async_.reset();
+        plan_error_ = nullptr;
+    }
     exec_.reset();
     plan_.reset();
     estimate_.reset();

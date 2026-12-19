@@ -49,6 +49,7 @@
 #include "compop/memory/run_memory.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp"
+#include "compop/store/stack_layout.hpp"
 #include "compop/util/config.hpp"
 #include "compop/util/cprof.hpp"
 #include "compop/util/run_context.hpp"
@@ -1373,6 +1374,11 @@ void take_projected(const RunContext& run,
                     Y.A.set({gi, gj, st[0], st[1]}, take({recipe_code(Fam::A), gi, gj, st[0], st[1]}));
                 Y.B.set({gi, gj, st[0], st[1]}, take({recipe_code(Fam::B), gi, gj, st[0], st[1]}));
             }
+    // A and B in (bra, ket) order, the order of their stubs and spills, so that every later sum over their
+    // blocks runs in the same order whether they stay in memory or come back from the stash or the disk.
+    for (auto* st : {&Y.A.m, &Y.B.m})
+        for (auto& kv : *st)
+            bs_sort_blocks(kv.second);
     if (shd && shd->used) {
         for (int i : externals)
             for (int s = 0; s < n1; ++s)
@@ -1481,30 +1487,20 @@ RenormBlock grow_h_only(const RunContext& run,
 
 namespace {
 
-// Register every A,B block of Y at its device offset in the resident stash (filled by the GPU
-// projection's keep-loop, keyed {family,k0..3,bra,ket} in `layout`), so (a) this bond's P,Q
-// forming and (b) the next grow's projection reference the device-resident A,B instead of
-// re-uploading them. Only A,B are stashed — they are the P,Q forming inputs and the bulk of
-// the re-upload traffic. The layout names each block completely; the host stores are not read.
-void register_ops_resident(const RenormBlock& Y,
-                           const std::map<std::array<int, 7>, std::size_t>& layout,
-                           GpuBondCtx& ctx) {
-    for (const auto& [k, off] : layout)
-        ctx.register_resident(
-            make_operand_id(make_op_id(Y.id, recipe_fam(k[0]), kViewPlain, k[1], k[2], k[3], k[4]), k[5], k[6]),
-            off);
-}
-
 // The A/B host-offload step of the GPU grow: move the real operators into *spill (the caller's
 // AbWriter streams them to disk), keep compact diagonal stubs in the block (the stubs keep the
-// operators' ids, under which the stash registers them). Runs before register_ops_resident.
+// operators' ids, under which the stash layout resolves them).
 // Gated on the stash: an op is stubbed only when the device stash holds it (its blocks are in
 // `layout` — all-or-nothing per grow, see the stash cap) — every consumer of a stub (the matvec
 // plan, the P/Q forming, the next grow's projection) reads the resident device copy, never host
 // bytes. A grow whose stash did not fit keeps its A/B, on the host or streamed to the caller's sink.
+// The spill is written in the order of the stacked layout (stack_layout: class (family, s, t), then
+// (i, j), blocks bra-major as take_projected leaves them), so that a device hydration reads it into
+// contiguous runs.
 void spill_ab(RenormBlock& Y, AbOps& spill, const std::map<std::array<int, 7>, std::size_t>& layout) {
     if (layout.empty())
         return; // stash skipped → the A/B stay where the projection left them
+    const std::size_t first = spill.size();
     auto one = [&](int fam, OpStore<std::array<int, 4>>& S) {
         for (auto& kv : S.m) {
             if (kv.second.nblocks() == 0)
@@ -1519,6 +1515,11 @@ void spill_ab(RenormBlock& Y, AbOps& spill, const std::map<std::array<int, 7>, s
     };
     one(recipe_code(Fam::A), Y.A);
     one(recipe_code(Fam::B), Y.B);
+    std::sort(spill.begin() + static_cast<std::ptrdiff_t>(first), spill.end(), [](const auto& a, const auto& b) {
+        const std::array<int, 5>& x = a.first;
+        const std::array<int, 5>& y = b.first;
+        return std::array<int, 5>{x[0], x[3], x[4], x[1], x[2]} < std::array<int, 5>{y[0], y[3], y[4], y[1], y[2]};
+    });
     Y.ab_stub = true;
 }
 
@@ -1575,6 +1576,7 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
     GpuBondCtx local_abctx;
     GpuBondCtx& abctx = out_ctx ? *out_ctx : local_abctx; // reset above; refilled by the projection
     std::map<std::array<int, 7>, std::size_t> ab_layout;
+    std::shared_ptr<const StackLayout> ab_stack;
     std::map<std::array<int, 5>, BlockSparseOp> R;
     // Multi-rank: complete the projected S/H on the device (ShDevice) — owned S keys and H come
     // back finished, foreign S keys as stubs; the host merge below is then skipped.
@@ -1592,6 +1594,11 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
         bi.dop_slot = gpu_bs_dop_slot_doubles();
         stash_cap = plan_stash_budget(bi, PlannerKnobs::of(run.cfg));
     }
+    // With the offload and an image taker, stashed A/B stay on the device and come back as stubs.
+    const bool image = ab_spill && ab.image;
+    // The stashed A/B resolve through the stash layout (set_stack below); the offsets of each block are
+    // only needed by the spill of host operators.
+    std::map<std::array<int, 7>, std::size_t>* abl = ab_spill && !image ? &ab_layout : nullptr;
     // The streamed A/B carry the grown block's identities.
     bool streamed = false;
     const AbSink sink = [&](AbOps&& ops) {
@@ -1611,11 +1618,13 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
                                                externals,
                                                C,
                                                &abctx,
-                                               &ab_layout,
+                                               abl,
                                                in_ctx,
                                                stash_cap,
                                                sh_dev ? &shd : nullptr,
-                                               ab.sink ? &sink : nullptr)
+                                               ab.sink ? &sink : nullptr,
+                                               &ab_stack,
+                                               image)
                     : form_project_all_env_gpu(run,
                                                X,
                                                p,
@@ -1623,11 +1632,13 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
                                                externals,
                                                C,
                                                &abctx,
-                                               &ab_layout,
+                                               abl,
                                                in_ctx,
                                                stash_cap,
                                                sh_dev ? &shd : nullptr,
-                                               ab.sink ? &sink : nullptr);
+                                               ab.sink ? &sink : nullptr,
+                                               &ab_stack,
+                                               image);
     }
     // X's host data is fully consumed by the projection (everything below reads R / Y / abctx);
     // let the caller free the old block now instead of holding it next to the fully-built Y.
@@ -1641,16 +1652,21 @@ RenormBlock grow_renorm_gpu(const RunContext& run,
         seal_ids(Y); // the spill's stubs and the stash registration carry the identities
     }
     // P and Q are linear in A and B, so renormalizing them equals forming them from the renormalized
-    // A/B (form_comp_P/Q_gpu), which reads the device copies registered below (register_ops_resident).
+    // A/B (form_comp_P/Q_gpu), which reads the device copies through the stash layout (set_stack below).
     // Offload: stub the stash-covered A/B first (spill_ab is layout-gated), then register them
     // under their ids, which the stubs carry and every later consumer looks up.
-    if (ab_spill) {
+    if (image && ab_stack) {
+        CProfScope _t("grow/ab_image");
+        (*ab.image)(abctx.stash_buffer(), *ab_stack, Y);
+        Y.ab_stub = true;
+    }
+    else if (ab_spill) {
         CProfScope _t("grow/ab_spill");
         spill_ab(Y, *ab_spill, ab_layout);
     }
-    {
+    if (ab_stack) {
         CProfScope _t("grow/finish");
-        register_ops_resident(Y, ab_layout, abctx);
+        abctx.set_stack(Y.id, ab_stack, 0);
     }
     if (form_pq) {
         {

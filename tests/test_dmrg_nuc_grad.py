@@ -235,7 +235,10 @@ class UnrestrictedCASSCF(unittest.TestCase):
             )
 
         mc = _tight(make(mf))
-        mc.kernel()
+        # From FCI's orbitals, so both gradients are taken at one stationary point: from UHF, FCI
+        # stops on a saddle point that roundoff in the DMRG RDMs may leave for the minimum 23 mHa
+        # below, a soft one where two runs stop 1e-6 apart in the gradient.
+        mc.kernel(ref.mo_coeff)
         self.assertTrue(mc.converged)
         self.assertLess(abs(mc.e_tot - ref.e_tot), 1e-8)
         de = ug.Gradients(mc).kernel()

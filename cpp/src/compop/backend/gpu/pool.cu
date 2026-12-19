@@ -52,9 +52,11 @@ struct BgSlot {
 // operator blocks), 1 = d_res (GEMM results), 2/3/4 = A/B/C pointer arrays, 5 = d_out (reduction
 // outputs), 6 = reduction descriptors / keep source pointers, 7-8 = keep metadata, 9 unused,
 // 10-12 = stack-gather descriptors, 13-18 = descriptors shared by the transposed reduction, the
-// keep prefix, block dots, stack_add and the stack scatter. The shared slots are safe because every
-// user uploads synchronously on the default stream.
-BgSlot g_res[19];
+// keep prefix, block dots, stack_add and the stack scatter, 19-28 = the family programs (template
+// tiles, products, pools, stamped tiles and products, member bases, factor weights, packed sources,
+// factor tiles and products; slot 1 holds their scratch), 29 = the tables of a family batch. The shared slots are safe
+// because every user works on the default stream, in order.
+BgSlot g_res[30];
 
 void* res_get(int slot, std::size_t bytes) {
     BgSlot& s = g_res[slot];

@@ -34,6 +34,7 @@ constexpr std::size_t kTrim = std::size_t{4} << 30;                // the region
 constexpr std::size_t kHostRegionStaging = std::size_t{512} << 20; // the device staging's cap
 constexpr std::size_t kUploadLane = std::size_t{128} << 20;        // the upload lane's two pinned buffers
 constexpr std::size_t kOpStage = std::size_t{32} << 20;            // one buffer of the d_op upload's pinned pair
+constexpr std::size_t kFamilyStaging = std::size_t{64} << 20;      // the grow's family tables: two pinned pieces
 
 // The phases from `first` through `last`.
 constexpr unsigned span(MemPhase first, MemPhase last) {
@@ -70,13 +71,14 @@ void forecast_bond_blocks(const RunContext& run,
     }
     else {
         // one rank: the upload lane (the A/B window, the bond contexts' uploads and the stash park
-        // take it from the first bond on), from the matvec the d_op upload's pair, from the solve the
-        // bounce the Davidson reads its diagonal through (the grow's downloads may grow it)
+        // take it from the first bond on) and the grow's family tables, from the matvec the d_op
+        // upload's pair, from the solve the bounce the Davidson reads its diagonal through (the grow's
+        // downloads may grow it)
         std::size_t blk = 0; // the largest operand block
         for (const BlockShape* X : {&L, &R})
             for (const SecRange& r : X->secs)
                 blk = std::max(blk, static_cast<std::size_t>(r.len) * r.len);
-        const std::size_t lane = kUploadLane;
+        const std::size_t lane = kUploadLane + kFamilyStaging;
         const std::size_t pair = 2 * std::max(kOpStage, blk * kD);
         const std::size_t diag = std::min(kHostRegionStaging, in.psi * kD);
         const std::size_t held = in.staging_pinned;
@@ -141,7 +143,7 @@ void forecast_bond_blocks(const RunContext& run,
     }
     // The A/B window: the owned A/B pairs of the blocks the host does not hold whole.
     if (in.ab_device) {
-        std::size_t ab = 0;
+        std::size_t ab = in.ab_cre;
         for (const BlockShape* X : in.ab)
             if (X)
                 ab += estimate_ab_owned_doubles(run, *X, in.rank, in.np);
@@ -180,12 +182,16 @@ void forecast_bond_blocks(const RunContext& run,
                   MemFigure::Bound);
         }
     }
-    if (!in.comp_ab_stashed)
-        f.add(MemTag::BondCtx,
-              estimate_ab_owned_doubles(run, X, in.rank, in.np) * kD,
-              MemPhase::FormPQ,
-              MemPhase::Davidson,
-              MemFigure::Bound);
+    // The complementary block's A/B the forming uploads: as its values form, after the comp-S forming
+    // when the matvec plan compiles beside it, unless the spin-adapted comp-S forming reads them first.
+    if (!in.comp_ab_stashed) {
+        const bool late = cfg.matvec_plan_async != 0 && !run.sym.spin_adapted();
+        f.add_phases(MemTag::BondCtx,
+                     estimate_ab_owned_doubles(run, X, in.rank, in.np) * kD,
+                     late ? span(MemPhase::FormPQ, MemPhase::FormPQ) | span(MemPhase::Matvec, MemPhase::Davidson)
+                          : span(MemPhase::FormPQ, MemPhase::Davidson),
+                     MemFigure::Bound);
+    }
     // The forming's executor pool and, above one rank, the slab slots of the P/Q forming and the
     // comp-S completion (one pool of slots, trimmed only once the matvec is set up), the comp-S
     // context and the stacked-forming scratch. Budgets cap them.
@@ -273,14 +279,21 @@ void forecast_grow(const RunContext& run,
     // too when they do not stay on the device. A parked stash's host copy leaves before they
     // arrive, so the grow holds the larger of the two.
     const BlockDoubles y = estimate_block_doubles(run, Y, ext_y, in.rank, in.np);
-    // One rank: the grow downloads the grown block's operators through the pinned bounce, which
-    // grows past the Davidson's diagonal up to its cap.
+    // The pinned staging the grow adds: on one rank the bounce the grown block's operators come down
+    // through, which grows past the Davidson's diagonal up to its cap; out of core the image a stash
+    // goes to the pager through, chunks that stay for the run's largest stash.
+    std::size_t pin = 0;
     if (in.np <= 1) {
         const std::size_t dl = std::min(kHostRegionStaging, y.total() * kD);
         const std::size_t had = std::min(kHostRegionStaging, in.psi * kD);
-        if (dl > had)
-            f.raise(MemTag::Staging, MemPhase::Grow, f.phase_bytes(MemPhase::Grow, MemKind::Pinned) + dl - had);
+        pin += dl > had ? dl - had : 0;
     }
+    if (stashed && in.image_chunk > 0) {
+        const std::size_t need = (stash + in.image_chunk - 1) / in.image_chunk * in.image_chunk;
+        pin += need > in.image_held ? (need - in.image_held) * kD : 0;
+    }
+    if (pin > 0)
+        f.add(MemTag::Staging, pin, MemPhase::Grow, MemPhase::Predict, MemFigure::Cap, MemKind::Pinned);
     const bool streamed = !stashed && in.ab_streamed;
     const std::size_t grown = (y.total() - (stashed || streamed ? y.A + y.B : 0)) * kD;
     const std::size_t parked = f.named_bytes(MemPhase::Grow, MemSpace::Host, "parked stash");

@@ -216,8 +216,12 @@ void gpu_stack_scatter(const std::vector<long>&,
                        long,
                        int,
                        double*,
-                       long) {
+                       long,
+                       const std::vector<int>*) {
     throw std::runtime_error("gpu_stack_scatter: built without the GPU backend");
+}
+void gpu_diag_add(double*, const std::vector<long>&, const std::vector<int>&, const std::vector<double>&) {
+    throw std::runtime_error("gpu_diag_add: built without the GPU backend");
 }
 void gpu_region_upload(double*, const double*, std::size_t) {
     throw std::runtime_error("gpu_region_upload: built without the GPU backend");
@@ -286,6 +290,10 @@ void gpu_upload_stage_issue(int, double*, std::size_t n) {
         no_gpu(__func__);
 }
 void gpu_upload_stage_drain() {}
+void gpu_lane_upload(void*, const void*, std::size_t bytes) {
+    if (bytes)
+        throw std::runtime_error("gpu_lane_upload: built without the GPU backend");
+}
 void gpu_lane_download(double*, const double*, std::size_t n) {
     if (n)
         throw std::runtime_error("gpu_lane_download: built without the GPU backend");
@@ -304,8 +312,19 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>&,
                                double*,
                                const std::vector<std::array<long, 5>>&,
                                bool,
-                               const std::vector<std::pair<int, double*>>*) {
+                               const std::vector<std::pair<int, double*>>*,
+                               bool) {
     throw std::runtime_error("gpu_resident_batched_gemm: built without the GPU backend");
+}
+void gpu_pack_slices(const std::vector<OperandHandle>&, const std::vector<PackSlice>&, double*, const GpuBondCtx*) {
+    throw std::runtime_error("gpu_pack_slices: built without the GPU backend");
+}
+void gpu_gather_weights(double*,
+                        const double*,
+                        long,
+                        const std::vector<int>&,
+                        const std::vector<std::array<long, 3>>&) {
+    throw std::runtime_error("gpu_gather_weights: built without the GPU backend");
 }
 
 struct GpuBondCtx::Impl {};
@@ -314,6 +333,7 @@ GpuBondCtx::~GpuBondCtx() = default;
 void GpuBondCtx::reset() {}
 void GpuBondCtx::add(const std::vector<OperandHandle>&) {}
 void GpuBondCtx::ensure_uploaded() const {}
+void GpuBondCtx::ensure_chain_uploaded() const {}
 void GpuBondCtx::alloc_resident(std::size_t) {}
 double* GpuBondCtx::stash_buffer() {
     return nullptr;
@@ -325,6 +345,13 @@ bool GpuBondCtx::empty() const {
     return true;
 }
 void GpuBondCtx::release_buffer() {}
+void GpuBondCtx::set_stack(const BlockId&, std::shared_ptr<const StackLayout>, std::size_t) {}
+const double* GpuBondCtx::stacked(const BlockId&, OpKind, const std::array<int, 4>&, const StackClass**) const {
+    return nullptr;
+}
+const double* GpuBondCtx::stacked_class(const BlockId&, OpKind, int, int, const StackClass**) const {
+    return nullptr;
+}
 void GpuBondCtx::park() {}
 void GpuBondCtx::unpark() {}
 void GpuBondCtx::set_mem_tag(MemTag) {}
@@ -332,6 +359,9 @@ bool GpuBondCtx::parked() const {
     return false;
 }
 bool GpuBondCtx::has_own(const OperandHandle&) const {
+    return false;
+}
+bool GpuBondCtx::holds(const double*) const {
     return false;
 }
 const double* GpuBondCtx::device(const OperandHandle&, bool* tr) const {
@@ -357,6 +387,12 @@ std::size_t GpuExecutor::op_doubles(const MatvecPlan&, const GpuBondCtx*) {
     return 0;
 }
 std::size_t GpuExecutor::form_cache_doubles(const MatvecPlan&) {
+    return 0;
+}
+bool GpuExecutor::fused_issue(const MatvecPlan&) {
+    return false;
+}
+std::size_t GpuExecutor::tile_program_bytes(const MatvecPlan&) {
     return 0;
 }
 int GpuExecutor::size() const {
@@ -391,6 +427,9 @@ std::size_t gpu_free_vram_bytes() {
 }
 void gpu_download_diag(const double*, int, int, double*) {}
 void gpu_download_diags(const double*, const std::vector<std::array<long, 3>>&, double*) {}
+void gpu_class_diag_gemm(const double*, long, int, const std::vector<long>&, const double*, int, double*) {
+    throw std::runtime_error("gpu_class_diag_gemm: built without the GPU backend");
+}
 std::size_t gpu_total_vram_bytes() {
     return 0;
 }
@@ -452,6 +491,18 @@ int gpu_region_max_inflight() {
 double* gpu_pinned_stage(std::size_t) {
     return nullptr;
 }
+const std::vector<double*>* gpu_spill_chunks(std::size_t) {
+    return nullptr;
+}
+std::size_t gpu_spill_chunk_doubles() {
+    return 0;
+}
+std::size_t gpu_spill_image_doubles() {
+    return 0;
+}
+void gpu_image_download(const std::vector<double*>&, std::size_t, bool, const double*, std::size_t) {}
+void gpu_image_download_async(const std::vector<double*>&, std::size_t, const double*, std::size_t) {}
+void gpu_image_wait() {}
 std::size_t gpu_pinned_stage_bytes() {
     return 0;
 }
@@ -468,6 +519,9 @@ bool gpu_cd_allreduce_begin(double* d, std::size_t n) {
 void gpu_cd_allreduce_end() {}
 bool gpu_eigh(int, const double*, double*, double*) {
     return false;
+}
+std::size_t gpu_eigh_reserve(int) {
+    return 0;
 }
 std::size_t gpu_bs_pool_bytes() {
     return 0;
@@ -570,6 +624,20 @@ GpuOverlap::~GpuOverlap() = default;
 void GpuOverlap::site(const std::vector<double>&, std::size_t, std::size_t, const std::vector<OverlapTask>&) {}
 std::vector<double> GpuOverlap::env() const {
     return {};
+}
+
+void gpu_family_run_batch(const std::vector<FamCall>&, std::size_t) {
+    throw std::runtime_error("gpu_family_run_batch: built without the GPU backend");
+}
+
+void gpu_ints_upload(const FCIDUMP&) {}
+void gpu_pq_weights(double*,
+                    int,
+                    const std::vector<int>&,
+                    const std::vector<PQWCol>&,
+                    const std::vector<std::array<int, 2>>&,
+                    const FCIDUMP&) {
+    throw std::runtime_error("gpu_pq_weights: built without the GPU backend");
 }
 
 } // namespace compop

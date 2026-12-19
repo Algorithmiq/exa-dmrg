@@ -77,6 +77,11 @@ inline void for_each_tile(int m, int n, F&& f) {
         }
 }
 
+// The number of tiles for_each_tile cuts an m × n block into: a side of length l takes ceil(l / 64).
+constexpr long tile_count(int m, int n) {
+    return static_cast<long>((m + 63) / 64) * ((n + 63) / 64);
+}
+
 // D += A · B on FP64 tensor cores (m8n8k4): lane l holds A(l/4, l%4), B(l%4, l/4) and D(l/4, 2(l%4)+q).
 __device__ inline void dmma(double (&d)[2], double a, double b) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800

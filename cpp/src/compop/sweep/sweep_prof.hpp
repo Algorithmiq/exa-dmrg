@@ -132,12 +132,22 @@ struct ProfSnap {
     // The matvec constructor's operand resolution, upload, region release and buffers.
     double mc_res = 0, mc_up = 0, mc_rel = 0, mc_buf = 0;
     double mc_sch = 0, mc_red = 0, mc_ptr = 0, mc_til = 0; // ctorGroup: schedule, descriptors, pointers, tiles
-    double b_sload = 0, b_srows = 0;                       // the S split: the ranks' loads, the S keys' rows
+    double mc_tup = 0;                                     // the tile programs' upload
+    double mc_tmax = 0, mc_tsum = 0; // the tile build's longest task per bond, and all its tasks (CPU seconds)
+    double mc_pfill = 0, mc_pgroup = 0, mc_pup = 0; // pre-sum descriptors: entries, groups, allocation + upload
+    // planEnum: the expander's tables and the operand census, the expansion, placement, write and forming; the
+    // device estimate of the plan
+    double mp_prep = 0, mp_census = 0, mp_async = 0, mp_expand = 0, mp_place = 0, mp_write = 0, mp_form = 0, mv_est = 0;
+    double mp_ffirst = 0, mp_ftable = 0,
+           mp_fwrite = 0;            // forming: the sources' first use, the operand table, the entries
+    double mp_umax = 0, mp_usum = 0; // the expansion's longest unit per bond, and all its units (CPU seconds)
+    double mv_rel = 0;               // the plan's build arrays and the host operands released after the executor
+    double b_sload = 0, b_srows = 0; // the S split: the ranks' loads, the S keys' rows
     // Hydration sub-phases. The completion's wall time is only interpretable once the layout walk,
     // the region zeroing, the owner uploads, the arrival skew and the transfer are separated.
     double cd_lay = 0, cd_alloc = 0, cd_fill = 0, cd_red = 0, cd_tr = 0;
     double cd_wait = 0;
-    double fq_zero = 0, fq_form = 0, fq_copy = 0;
+    double fq_zero = 0, fq_form = 0, fq_copy = 0, fq_fw = 0, fq_fu = 0, fq_fs = 0, fq_fg = 0, fq_groups = 0;
     double fq_vote = 0; // the resident-decision vote: the first blocking collective of the bond  // formPQ slab
                         // zeroing, per-slab forming call, owned-segment copy  // the asynchronous hydration's
                         // completion, waited for ahead of the build
@@ -192,7 +202,8 @@ struct ProfSnap {
     double d_noi = 0; // decimate/noise — the perturbative-noise density mix (noisy sweeps only)
     double p_plan = 0, p_form = 0, p_run = 0, p_shr = 0; // predict sub-splits (plan/queue/device run/share)
     double p_part = 0, p_iso = 0;                        // the per-root parts whole, the isometry fetch
-    double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0; // gpu_proj internals
+    double g_recipe = 0, g_fexec = 0, g_fmerge = 0, g_fctx = 0, g_funpack = 0, g_fm_ops = 0, g_fm_alloc = 0,
+           g_fm_fill = 0, g_fams = 0; // gpu_proj internals
     // gpu_proj: the host plan, the S/H completion (issue + wait, unpack) and the A/B stream
     double g_plan1 = 0, g_shred = 0, g_shunp = 0, g_abstr = 0;
     // gpu_proj: releasing the matvec pool, the S/H layout, the plan list, the A/B stash allocation

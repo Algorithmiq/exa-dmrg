@@ -103,8 +103,8 @@ double max_diff(const DotBlockVec& a, const DotBlockVec& b) {
 }
 
 // Every bond of the chain of fd under the symmetry mode: the worst relative deviation, the doubles
-// formed on the host and the bonds without a target-sector wavefunction.
-void check_chain(const FCIDUMP& fd, SymMode mode, int cap, double& worst, long& formed, int& empty) {
+// formed on the host, the bonds without a target-sector wavefunction and the plans' family segments.
+void check_chain(const FCIDUMP& fd, SymMode mode, int cap, double& worst, long& formed, int& empty, long& fams) {
     const SymmetryRules& rules = symmetry_rules(mode);
     const RunContext& run = test_run(mode);
     const int K = fd.norb;
@@ -155,6 +155,7 @@ void check_chain(const FCIDUMP& fd, SymMode mode, int cap, double& worst, long& 
             const DotBlockVec got = shells.apply(psi);
             const MatvecPlan plan = shells.make_host_plan();
             formed += static_cast<long>(HostOperands(plan).formed_doubles());
+            fams += static_cast<long>(plan.fams.size());
             const double d_shell = max_diff(got, ref) / scale;
             const double d_mat = max_diff(oracle.apply(psi), ref) / scale;
             const double d_replay = max_diff(shells.apply_bs_via_plan(plan, psi), ref) / scale;
@@ -195,20 +196,23 @@ int main(int argc, char** argv) {
     double worst = 0.0;
     long formed = 0;
     int empty = 0; // bonds without a target-sector wavefunction
-    check_chain(fd, SymMode::U1, cap, worst, formed, empty);
+    long fams = 0; // family segments: the groups that differ only in operators and weights run one template
+    check_chain(fd, SymMode::U1, cap, worst, formed, empty, fams);
     // degenerate UHF: alpha = beta = the restricted block, the alpha-beta block the same block
     FCIDUMP fu = fd;
     fu.uhf = true;
     fu.h1b = fd.h1e;
     fu.h2bb = fd.h2e;
     fu.h2ab = fd.h2e;
-    check_chain(fu, SymMode::UHF_U1, cap, worst, formed, empty);
-    std::printf("worst relative deviation %.3e, %ld doubles formed on the host, %d empty bonds\n",
+    check_chain(fu, SymMode::UHF_U1, cap, worst, formed, empty, fams);
+    std::printf("worst relative deviation %.3e, %ld doubles formed on the host, %d empty bonds, %ld family segments\n",
                 worst,
                 formed,
-                empty);
+                empty,
+                fams);
     CHECK(worst <= 1e-12);
     CHECK(formed > 0);
     CHECK(empty == 0);
+    CHECK(fams > 0);
     return dmrg_test::summary();
 }

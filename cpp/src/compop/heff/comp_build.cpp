@@ -20,8 +20,12 @@
 #include "compop/heff/comp.hpp"
 
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
+#include <optional>
 
 #include <array>
 #include <memory>
@@ -266,6 +270,132 @@ SPlacer shape_placer(Place& place, int side) {
 }
 
 // The rows of the S keys summed over the ranks, every rank having costed its own keys.
+// Everything a key's row costs depend on but the operators' data: per term the operators' block sectors, the
+// zero pattern of the dots and of the coefficient (a chain runs where its weight is nonzero), the flags and the
+// spin payload, the row restriction, and which earlier term shares each operator. Keys of one signature have the
+// same rows.
+std::vector<std::int64_t> rows_signature(const TermList& ts) {
+    std::vector<std::int64_t> s;
+    const auto op = [&](const BlockSparseOp* O) {
+        if (!O) {
+            s.push_back(-1);
+            return;
+        }
+        s.push_back(O->nblocks());
+        for (int x = 0; x < O->nblocks(); ++x)
+            s.push_back(static_cast<std::int64_t>(O->bra[static_cast<std::size_t>(x)]) << 32
+                        | static_cast<std::uint32_t>(O->ket[static_cast<std::size_t>(x)]));
+    };
+    const auto dot = [&](const DenseMatrix* D) {
+        if (!D) {
+            s.push_back(-1);
+            return;
+        }
+        s.push_back(D->rows());
+        s.push_back(D->cols());
+        std::int64_t bits = 0;
+        int n = 0;
+        for (const double v : D->data()) {
+            bits = bits << 1 | (v != 0.0 ? 1 : 0);
+            if (++n == 62) {
+                s.push_back(bits);
+                bits = 0;
+                n = 0;
+            }
+        }
+        s.push_back(bits);
+    };
+    for (std::size_t j = 0; j < ts.size(); ++j) {
+        const HTerm& t = ts[j];
+        op(t.L);
+        op(t.R);
+        dot(t.D1);
+        dot(t.D2);
+        const SymPayload& y = t.sym;
+        s.insert(s.end(),
+                 {t.coeff != 0.0 ? 1 : 0,
+                  t.hc,
+                  t.sys_jw,
+                  y.kL,
+                  y.kC1,
+                  y.kSys,
+                  y.kC2,
+                  y.kR,
+                  y.kEnv,
+                  y.trL,
+                  y.trR,
+                  y.swapL,
+                  y.swapR,
+                  t.keep_side,
+                  reinterpret_cast<std::intptr_t>(t.keep.get())});
+        long shL = -1, shR = -1;
+        for (std::size_t q = 0; q < j; ++q) {
+            if (shL < 0 && t.L && ts[q].L == t.L)
+                shL = static_cast<long>(q);
+            if (shR < 0 && t.R && ts[q].R == t.R)
+                shR = static_cast<long>(q);
+        }
+        s.push_back(shL);
+        s.push_back(shR);
+    }
+    return s;
+}
+
+// The rows of this rank's keys (k = rank, rank + size, ...): each key's terms from terms(k, ts) (false: the key
+// has none), costed by rows(ts, out); the keys of one signature costed once, in parallel over the signatures.
+template <class Terms, class Rows>
+void key_rows(const Distribution& dist,
+              std::size_t nkeys,
+              const std::vector<std::vector<double>*>& out,
+              Terms&& terms,
+              Rows&& rows) {
+    std::vector<long> mine;
+    for (long k = dist.rank(); k < static_cast<long>(nkeys); k += dist.size())
+        mine.push_back(k);
+    std::vector<TermList> ts(mine.size());
+    std::vector<std::vector<std::int64_t>> sig(mine.size());
+    std::vector<char> has(mine.size(), 0);
+    std::optional<CProfScope> _ks(std::in_place, "rows/sig");
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long i = 0; i < static_cast<long>(mine.size()); ++i)
+        if (terms(mine[static_cast<std::size_t>(i)], ts[static_cast<std::size_t>(i)])) {
+            has[static_cast<std::size_t>(i)] = 1;
+            sig[static_cast<std::size_t>(i)] = rows_signature(ts[static_cast<std::size_t>(i)]);
+        }
+    std::map<std::vector<std::int64_t>, std::size_t> first; // signature → its first key
+    std::vector<std::size_t> rep(mine.size());
+    std::vector<std::size_t> reps;
+    for (std::size_t i = 0; i < mine.size(); ++i) {
+        if (!has[i])
+            continue;
+        const auto [it, fresh] = first.try_emplace(std::move(sig[i]), i);
+        rep[i] = it->second;
+        if (fresh)
+            reps.push_back(i);
+    }
+    if (prof_level() >= 3 && dist.rank() == 0) {
+        // the structures' sizes: what one signature less would save
+        std::size_t nt = 0;
+        for (const TermList& t : ts)
+            nt += t.size();
+        std::fprintf(stderr,
+                     "    [debug] S rows: %zu keys of this rank in %zu structures, %zu terms\n",
+                     mine.size(),
+                     reps.size(),
+                     nt);
+    }
+    _ks.emplace("rows/cost");
+#pragma omp parallel for schedule(dynamic, 1)
+    for (long r = 0; r < static_cast<long>(reps.size()); ++r) {
+        const std::size_t i = reps[static_cast<std::size_t>(r)];
+        rows(ts[i], *out[static_cast<std::size_t>(mine[i])]);
+    }
+    _ks.reset();
+    for (std::size_t i = 0; i < mine.size(); ++i)
+        if (has[i] && rep[i] != i)
+            *out[static_cast<std::size_t>(mine[i])] = *out[static_cast<std::size_t>(mine[rep[i]])];
+}
+
 void sum_rows(const Distribution& dist, const std::vector<std::vector<double>*>& out, std::size_t nsec) {
     if (dist.size() == 1 || out.empty())
         return;
@@ -336,27 +466,31 @@ void form_split_s(CompH& h, const TermList& post, Form&& form, bool region, cons
         const std::size_t nsec = (s_left ? h.sysSecs : h.envSecs).size();
         for (std::vector<double>* rows : out)
             rows->assign(nsec, 0.0);
-#pragma omp parallel for schedule(dynamic, 1)
-        for (long k = dist.rank(); k < static_cast<long>(keys.size()); k += dist.size()) {
-            const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
-            const std::vector<Fac>& cre = (s_left ? h.env.cre : h.sys.cre).at(*key).facs;
-            std::vector<double>& rows = *out[static_cast<std::size_t>(k)];
-            // the key's terms, expanded as the plan expands them (one group with a cost key)
-            TermList ts;
-            for (const Fac& a : *facs)
-                for (const Fac& b : cre)
-                    for (const bool hc : {false, true})
-                        ts.push_back(s_left ? u1_term(a.ptr(), &a.dot, &b.dot, b.ptr(), 1.0, hc, true, 0)
-                                            : u1_term(b.ptr(), &b.dot, &a.dot, a.ptr(), 1.0, hc, true, 0));
-            std::vector<const HTerm*> group;
-            for (const HTerm& t : ts)
-                group.push_back(&t);
-            if (run.cfg.matvec_group != 0)
-                tc.s_rows(group, s_left, rows);
-            else
-                for (const HTerm* t : group)
-                    tc.s_rows(*t, s_left, rows);
-        }
+        key_rows(
+            dist,
+            keys.size(),
+            out,
+            [&](long k, TermList& ts) {
+                // the key's terms, expanded as the plan expands them (one group with a cost key)
+                const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
+                const std::vector<Fac>& cre = (s_left ? h.env.cre : h.sys.cre).at(*key).facs;
+                for (const Fac& a : *facs)
+                    for (const Fac& b : cre)
+                        for (const bool hc : {false, true})
+                            ts.push_back(s_left ? u1_term(a.ptr(), &a.dot, &b.dot, b.ptr(), 1.0, hc, true, 0)
+                                                : u1_term(b.ptr(), &b.dot, &a.dot, a.ptr(), 1.0, hc, true, 0));
+                return true;
+            },
+            [&](const TermList& ts, std::vector<double>& rows) {
+                std::vector<const HTerm*> group;
+                for (const HTerm& t : ts)
+                    group.push_back(&t);
+                if (run.cfg.matvec_group != 0)
+                    tc.s_rows(group, s_left, rows);
+                else
+                    for (const HTerm* t : group)
+                        tc.s_rows(*t, s_left, rows);
+            });
         sum_rows(dist, out, nsec);
         sp[side] = dist.s_split(c, run.cfg, &load, by_host);
         return &sp[side];
@@ -385,7 +519,7 @@ template <class FormS>
 void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool region, const RunContext& run) {
     const Distribution& dist = run.dist;
     CProfScope _sp("build/compS-split");
-    const SU2TermCost tc(run.sym, h);
+    const SU2TermCost tc(run.sym, h, run.cfg.matvec_family != 0);
     std::vector<double> load = rank_loads(h, post, dist, tc, run.cfg.matvec_group != 0);
     const bool by_host = region && dist.s_slab_directed();
     // 0: the sys half (S' on L, keys i of env), 1: the env half
@@ -409,30 +543,35 @@ void form_split_s_su2(CompH& h, const TermList& post, FormS&& form_s, bool regio
         const std::size_t nsec = (s_left ? h.sysSecs : h.envSecs).size();
         for (std::vector<double>* rows : out)
             rows->assign(nsec, 0.0);
-#pragma omp parallel for schedule(dynamic, 1)
-        for (long k = dist.rank(); k < static_cast<long>(keys.size()); k += dist.size()) {
-            const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
-            std::vector<double>& rows = *out[static_cast<std::size_t>(k)];
-            const auto ci = cre_of.find({(*key)[0], 0});
-            if (ci == cre_of.end())
-                continue;
-            // the key's terms, expanded as the plan expands them (one unit with a cost key)
-            TermList ts;
-            for (const Fac& a : *facs)
-                for (const Fac& b : ci->second.facs)
-                    for (const bool hc : {false, true}) {
-                        ts.push_back(s_left ? su2_cross_term(a, b, 1.0, true, 0) : su2_cross_term(b, a, 1.0, true, 0));
-                        ts.back().hc = hc;
-                    }
-            std::vector<const HTerm*> group;
-            for (const HTerm& t : ts)
-                group.push_back(&t);
-            if (run.cfg.matvec_group != 0)
-                tc.s_rows(group, s_left, rows);
-            else
-                for (const HTerm* t : group)
-                    tc.s_rows(*t, s_left, rows);
-        }
+        key_rows(
+            dist,
+            keys.size(),
+            out,
+            [&](long k, TermList& ts) {
+                // the key's terms, expanded as the plan expands them (one unit with a cost key)
+                const auto& [key, facs] = keys[static_cast<std::size_t>(k)];
+                const auto ci = cre_of.find({(*key)[0], 0});
+                if (ci == cre_of.end())
+                    return false;
+                for (const Fac& a : *facs)
+                    for (const Fac& b : ci->second.facs)
+                        for (const bool hc : {false, true}) {
+                            ts.push_back(s_left ? su2_cross_term(a, b, 1.0, true, 0)
+                                                : su2_cross_term(b, a, 1.0, true, 0));
+                            ts.back().hc = hc;
+                        }
+                return true;
+            },
+            [&](const TermList& ts, std::vector<double>& rows) {
+                std::vector<const HTerm*> group;
+                for (const HTerm& t : ts)
+                    group.push_back(&t);
+                if (run.cfg.matvec_group != 0)
+                    tc.s_rows(group, s_left, rows);
+                else
+                    for (const HTerm* t : group)
+                        tc.s_rows(*t, s_left, rows);
+            });
         sum_rows(dist, out, nsec);
         sp[side] = dist.s_split(c, run.cfg, &load, by_host);
         return &sp[side];
@@ -524,7 +663,8 @@ CompH build_comp(const RunContext& run,
                  bool comp_shell,
                  const GpuBondCtx* ab_ctx,
                  bool device,
-                 int one_leg) {
+                 int one_leg,
+                 std::array<GpuBondCtx*, 2> s_out) {
     const Distribution& dist = run.dist;
     if (one_leg < 0)
         one_leg = run.cfg.matvec_one_leg;
@@ -545,10 +685,13 @@ CompH build_comp(const RunContext& run,
         SU2Formed fs;
         if (forming) {
             fs.s = true;
+            fs.ab_ctx = ab_ctx;
             if (!split_on) {
                 CProfScope _s("build/compS-form-gpu");
-                fs.s_sys = comp_S_facs_su2_gpu_reduced(run, Lb, c1, ints, sysExt, /*sysSide=*/true, ab_ctx);
-                fs.s_env = comp_S_facs_su2_gpu_reduced(run, Rb, c2, ints, envExt, /*sysSide=*/false, ab_ctx);
+                fs.s_sys =
+                    comp_S_facs_su2_gpu_reduced(run, Lb, c1, ints, sysExt, /*sysSide=*/true, ab_ctx, {}, s_out[0]);
+                fs.s_env =
+                    comp_S_facs_su2_gpu_reduced(run, Rb, c2, ints, envExt, /*sysSide=*/false, ab_ctx, {}, s_out[1]);
             }
         }
         SU2SplitS split;
@@ -607,8 +750,8 @@ CompH build_comp(const RunContext& run,
         if (dist.distributed() && s_device) {
             CProfScope _sf("build/compS-form-gpu");
             if (s_done == Distribution::SCompletion::DeviceRegion) {
-                h.sys.S = build_comp_S_facs_sys_gpu_reduced(run, Lb, c1, ints, sysExt, ab_ctx, place_sys);
-                h.env.S = build_comp_S_facs_env_gpu_reduced(run, Rb, c2, ints, envExt, ab_ctx, place_env);
+                h.sys.S = build_comp_S_facs_sys_gpu_reduced(run, Lb, c1, ints, sysExt, ab_ctx, place_sys, s_out[0]);
+                h.env.S = build_comp_S_facs_env_gpu_reduced(run, Rb, c2, ints, envExt, ab_ctx, place_env, s_out[1]);
                 // the column path's buffers serve both halves, then go
                 gpu_tagged_scratch_release(MemTag::ColRegion);
                 gpu_tagged_scratch_release(MemTag::SrcSlices);

@@ -110,7 +110,8 @@ std::uint32_t last_block_gen();
 // Views of a stored operator.
 enum : std::uint8_t {
     kViewPlain = 0,
-    kViewAdj = 1, // the adjoint of the stored operator (des = cre†)
+    kViewAdj = 1,    // the adjoint of the stored operator (des = cre†)
+    kViewFormed = 2, // a factor formed for the dot-extended block (key: output key and dot id)
 };
 
 // One operator: the block instance, the family, the view and the store key (unused slots 0).

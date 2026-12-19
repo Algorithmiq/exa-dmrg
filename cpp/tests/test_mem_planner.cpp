@@ -40,7 +40,7 @@ constexpr std::size_t GiB = std::size_t{1} << 30;
 
 struct Expect {
     FormMode form;
-    bool managed, ab_device, p_res, q_res, stash, cd_release, cd_stream;
+    bool managed, ab_device, p_res, q_res, stash, cd_release, cd_stream, park;
     long pq_slab;
 };
 
@@ -141,8 +141,9 @@ void check_row(const Row& r) {
     eq(b.stash == r.want.stash, "stash");
     eq(b.cd_release == r.want.cd_release, "cd_release");
     eq(b.cd_stream == r.want.cd_stream, "cd_stream");
+    eq(b.park_stash == r.want.park, "park_stash");
     eq(b.pq_slab_budget == r.want.pq_slab, "pq_slab_budget");
-    std::printf("%-22s form %d res %d arm %d park %d · U/V %ld · ext %.2f GiB · fixed %.2f GiB%s\n",
+    std::printf("%-24s form %d res %d arm %d park %d · U/V %ld · ext %.2f GiB · fixed %.2f GiB%s\n",
                 r.name,
                 static_cast<int>(b.form),
                 b.form_resident ? 1 : 0,
@@ -158,7 +159,7 @@ constexpr long kSlab = 256L << 20;
 constexpr FormMode R = FormMode::Resident, A = FormMode::ArmCdResident, L = FormMode::Rolling;
 
 const Row kRows[] = {
-    {"resident", [](BondInputs&, Config&) {}, {R, false, false, true, true, true, false, false, kSlab}},
+    {"resident", [](BondInputs&, Config&) {}, {R, false, false, true, true, true, false, false, false, kSlab}},
     {"rolling",
      [](BondInputs& in, Config&) {
          in.formed_doubles = 11'000'000'000; // 88 GB
@@ -168,7 +169,7 @@ const Row kRows[] = {
          in.ab_window_mode = true;
          in.ab_window = 11'000'000'000;
      },
-     {L, true, false, false, true, false, false, false, kSlab}},
+     {L, true, false, false, true, false, false, false, false, kSlab}},
     {"armed cre/des",
      [](BondInputs& in, Config&) {
          in.ranks = 2;
@@ -179,42 +180,42 @@ const Row kRows[] = {
          in.p_owned = in.q_owned = 2'000'000'000;
          in.p_max_slab = in.q_max_slab = 100'000'000;
      },
-     {A, false, false, true, true, true, false, false, kSlab}},
+     {A, false, false, true, true, true, false, false, false, kSlab}},
     {"forced rolling",
      [](BondInputs&, Config& c) { c.form_resident = 0; },
-     {R, false, false, true, true, true, false, false, kSlab}},
+     {R, false, false, true, true, true, false, false, false, kSlab}},
     {"forced resident",
      [](BondInputs& in, Config& c) {
          in.formed_doubles = 11'000'000'000;
          c.form_resident = 1;
      },
-     {L, false, false, true, true, true, false, false, kSlab}},
+     {L, false, false, true, true, true, false, false, false, kSlab}},
     {"tight",
      [](BondInputs& in, Config&) {
          in.tight = true;
          in.free_now = 12 * GiB; // U/V from what is free now
      },
-     {R, false, false, true, true, true, false, false, kSlab}},
+     {R, false, false, true, true, true, false, false, false, kSlab}},
     {"small card",
      [](BondInputs& in, Config&) {
          in.total = 24 * GiB; // the adaptive U/V stays under the offset clamp
          in.clean_free = 22 * GiB;
          in.free_now = 20 * GiB;
      },
-     {R, false, false, true, true, true, false, false, kSlab}},
+     {R, false, false, true, true, true, false, false, false, kSlab}},
     {"chunk knob",
      [](BondInputs&, Config& c) { c.gpu_chunk_doubles = 20000; },
-     {R, false, false, true, true, true, false, false, kSlab}},
+     {R, false, false, true, true, true, false, false, false, kSlab}},
     {"caller chunk",
      [](BondInputs& in, Config&) { in.chunk_budget = 70000; },
-     {R, false, false, true, true, true, false, false, kSlab}},
+     {R, false, false, true, true, true, false, false, false, kSlab}},
     {"offset clamp",
      [](BondInputs& in, Config& c) {
          in.clean_free = in.total = 4096 * GiB;
          c.wastack_chunk_doubles = 1000;
      },
-     {R, false, false, true, true, true, false, false, 1000}},
-    {"park and A/B release",
+     {R, false, false, true, true, true, false, false, false, 1000}},
+    {"A/B release, stash kept", // the card has room for the stash: it stays
      [](BondInputs& in, Config&) {
          in.stash = 4 * GiB;
          in.park_room = 100 * GiB;
@@ -225,7 +226,40 @@ const Row kRows[] = {
          in.ab_offload = true;
          in.ab_grown = 2'000'000'000; // over the default, within the offload's device cap
      },
-     {R, false, true, true, true, true, false, false, kSlab}},
+     {R, false, true, true, true, true, false, false, false, kSlab}},
+    {"park for the formed set",
+     [](BondInputs& in, Config&) {
+         in.stash = 4 * GiB;
+         in.park_room = 100 * GiB;
+         in.ab_region = 3 * GiB;
+         in.external = 9 * GiB;
+         in.formed_doubles = 9'260'000'000; // resident only without the stash
+         in.ab_window_mode = true;
+         in.ab_window = 200'000'000;
+         in.ab_offload = true;
+         in.ab_grown = 2'000'000'000;
+     },
+     {R, false, true, true, true, true, false, false, true, kSlab}},
+    {"park for U/V",
+     [](BondInputs& in, Config&) {
+         in.total = 24 * GiB; // beside the stash U/V gets less than the largest chunk
+         in.clean_free = 22 * GiB;
+         in.free_now = 20 * GiB;
+         in.formed_doubles = 500'000'000;
+         in.stash = 4 * GiB;
+         in.park_room = 100 * GiB;
+         in.external = 6 * GiB;
+     },
+     {R, false, false, true, true, true, false, false, true, kSlab}},
+    {"park when tight",
+     [](BondInputs& in, Config&) {
+         in.tight = true;
+         in.free_now = 12 * GiB;
+         in.stash = 4 * GiB;
+         in.park_room = 100 * GiB;
+         in.external = 6 * GiB;
+     },
+     {R, false, false, true, true, true, false, false, true, kSlab}},
     {"park off",
      [](BondInputs& in, Config& c) {
          in.stash = 4 * GiB;
@@ -235,7 +269,7 @@ const Row kRows[] = {
          c.stash_park = 0;
          c.formpq_resident = 0;
      },
-     {R, false, false, false, false, true, false, false, kSlab}},
+     {R, false, false, false, false, true, false, false, false, kSlab}},
     {"stash read, no room",
      [](BondInputs& in, Config&) {
          in.stash = 4 * GiB;
@@ -244,10 +278,10 @@ const Row kRows[] = {
          in.ab_used = true;
          in.external = 9 * GiB;
      },
-     {R, false, false, true, true, true, false, false, kSlab}},
+     {R, false, false, true, true, true, false, false, false, kSlab}},
     {"no device",
      [](BondInputs& in, Config&) { in.clean_free = in.total = in.free_now = 0; },
-     {R, false, false, false, false, true, false, false, kSlab}},
+     {R, false, false, false, false, true, false, false, false, kSlab}},
     {"cre/des by size",
      [](BondInputs& in, Config&) {
          in.ranks = 2;
@@ -255,7 +289,7 @@ const Row kRows[] = {
          in.cd_doubles = 50'000'000;
          in.p_owned = in.q_owned = 50'000'000;
      },
-     {R, false, false, true, true, true, true, true, kSlab}},
+     {R, false, false, true, true, true, true, true, false, kSlab}},
     {"cre/des forced",
      [](BondInputs& in, Config& c) {
          in.ranks = 2;
@@ -264,7 +298,7 @@ const Row kRows[] = {
          c.cd_release = 1;
          c.cd_stream = 0;
      },
-     {R, false, false, true, true, true, true, false, kSlab}},
+     {R, false, false, true, true, true, true, false, false, kSlab}},
     {"cre/des streamed",
      [](BondInputs& in, Config& c) {
          in.ranks = 2;
@@ -273,14 +307,14 @@ const Row kRows[] = {
          in.cd_streamed = true;
          c.cd_stream = 1;
      },
-     {R, false, false, true, true, true, false, true, kSlab}},
+     {R, false, false, true, true, true, false, true, false, kSlab}},
     {"rolling window knob",
      [](BondInputs& in, Config& c) {
          in.formed_doubles = 11'000'000'000;
          c.form_chunk_doubles = 50000;
          c.ab_stash_doubles = 0;
      },
-     {L, false, false, true, true, false, false, false, kSlab}},
+     {L, false, false, true, true, false, false, false, false, kSlab}},
 };
 
 void live_sets() {
@@ -310,8 +344,8 @@ void single_rules() {
     CHECK(plan_managed_op(0, 0, 0, 0, 0, k));
 }
 
-// The plan from a bond's agreed figures: the slab budgets from the smallest baseline, the P/Q and
-// A/B fits from the largest lack, the knobs winning.
+// The plan from a bond's agreed figures: the slab budgets from the smallest baseline, the P/Q, A/B
+// and comp-S fits from the largest lack, the knobs winning.
 void agreed_plans() {
     PlannerKnobs k;
     BondAgreement a; // one rank: the agreement is its own figures
@@ -320,12 +354,18 @@ void agreed_plans() {
     BondBudget b = plan_agreed(a, k);
     CHECK(b.pq_slab_budget == static_cast<long>(4 * GiB / 8 / 4)); // the small card caps the slab
     CHECK(b.comps_slab_budget == static_cast<long>(4 * GiB / 8 / 4));
-    CHECK(!b.p_resident && !b.q_resident && !b.ab_window_device); // nothing to decide
+    CHECK(!b.p_resident && !b.q_resident && !b.ab_window_device && !b.comps_resident); // nothing to decide
     a.v[BondAgreement::PLack] = -1.0;
     a.v[BondAgreement::QLack] = 1.0;
     a.v[BondAgreement::AbLack] = 0.0;
+    a.v[BondAgreement::CompsLack] = 0.0;
     b = plan_agreed(a, k);
-    CHECK(b.p_resident && !b.q_resident && b.ab_window_device);
+    CHECK(b.p_resident && !b.q_resident && b.ab_window_device && b.comps_resident);
+    a.v[BondAgreement::CompsLack] = 1.0;
+    CHECK(!plan_agreed(a, k).comps_resident);
+    // the comp-S outputs' room: a quarter of the baseline, at most a sixteenth of the device
+    CHECK(plan_comps_room(8 * GiB, 80 * GiB) == 2 * GiB);
+    CHECK(plan_comps_room(64 * GiB, 80 * GiB) == 5 * GiB);
     k.formpq_resident = 1;
     CHECK(plan_agreed(a, k).q_resident);
     k.formpq_resident = 0;

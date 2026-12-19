@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -26,6 +27,7 @@ namespace compop {
 
 namespace {
 std::map<std::string, double> g_acc; // bucket name → accumulated seconds
+std::mutex g_mu;                     // the buckets: a plan compiled on a thread of its own adds to them too
 int g_force = -1;                    // -1 = use the environment; 0/1 = forced by cprof_set_enabled
 int g_level = 0;                     // shared profiling verbosity (RunOptions.profiling)
 } // namespace
@@ -52,15 +54,18 @@ double cprof_now() {
 }
 
 void cprof_add(const char* name, double s) {
+    const std::lock_guard<std::mutex> lk(g_mu);
     g_acc[name] += s;
 }
 
 double cprof_get(const char* name) {
+    const std::lock_guard<std::mutex> lk(g_mu);
     const auto it = g_acc.find(name);
     return it == g_acc.end() ? 0.0 : it->second;
 }
 
 void cprof_print() {
+    const std::lock_guard<std::mutex> lk(g_mu);
     if (!cprof_on() || g_acc.empty())
         return;
     std::vector<std::pair<std::string, double>> v(g_acc.begin(), g_acc.end());

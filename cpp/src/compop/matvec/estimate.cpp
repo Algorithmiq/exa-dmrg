@@ -32,10 +32,14 @@ namespace compop {
 MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ctx, int kcap) {
     MatvecDevice d;
     d.op = GpuExecutor::op_doubles(p, op_ctx);
+    const int kc = kcap < 1 || p.sub_blocks ? 1 : kcap;
     d.work = (static_cast<std::size_t>(p.total_psi) + static_cast<std::size_t>(p.total_sig)
               + static_cast<std::size_t>(p.total_U) + static_cast<std::size_t>(p.total_V))
-             * static_cast<std::size_t>(kcap < 1 || p.sub_blocks ? 1 : kcap);
-    // the GEMM pointer triples; the reduction entries and their groups (one per chunk and σ block)
+             * static_cast<std::size_t>(kc);
+    // the fused stages' tile programs; the batched issue (not fused, or more than one column): the
+    // GEMM pointer triples, the reduction entries and their groups (one per chunk and σ block)
+    const bool fused = GpuExecutor::fused_issue(p);
+    const bool batched = !fused || kc > 1;
     std::vector<long> keys;
     const auto distinct = [&keys](auto lo, auto hi, auto key) {
         keys.clear();
@@ -45,34 +49,98 @@ MatvecDevice estimate_matvec_device(const MatvecPlan& p, const GpuBondCtx* op_ct
         return static_cast<std::size_t>(std::unique(keys.begin(), keys.end()) - keys.begin());
     };
     const auto s_off = [](const MatvecPlan::Red& r) { return r.s_off; };
-    std::size_t red_groups = p.chunks.empty() ? distinct(p.red.begin(), p.red.end(), s_off) : 0;
-    for (const MatvecPlan::Chunk& c : p.chunks)
-        red_groups += distinct(p.red.begin() + c.red_lo, p.red.begin() + c.red_hi, s_off);
-    // the pre-sums likewise (one group per slot)
-    std::size_t pre_groups = 0;
-    for (const MatvecPlan::Chunk& c : p.chunks)
-        pre_groups += distinct(p.pre.begin() + c.pre_lo, p.pre.begin() + c.pre_hi, s_off);
+    std::size_t red_groups = 0;
+    if (batched && p.red_groups >= 0)
+        red_groups = static_cast<std::size_t>(p.red_groups);
+    else if (batched && p.chunks.empty())
+        red_groups = distinct(p.red.begin(), p.red.end(), s_off);
+    else if (batched) {
+        // the σ blocks a chunk reduces into, counted through the packed blocks' offsets (an offset of
+        // no block: its own group, sorted apart)
+        std::vector<long> offs(p.psi.blk.size());
+        for (std::size_t b = 0; b < offs.size(); ++b)
+            offs[b] = p.psi.blk[b].off;
+        std::sort(offs.begin(), offs.end());
+        for (const MatvecPlan::Chunk& ck : p.chunks) {
+            // per thread the blocks it met; an offset of no block apart
+            std::vector<char> hit(offs.size(), 0);
+            std::vector<long> other;
+#pragma omp parallel
+            {
+                std::vector<char> mine(offs.size(), 0);
+                std::vector<long> mo;
+                long prev = -1;
+#pragma omp for schedule(static) nowait
+                for (int i = ck.red_lo; i < ck.red_hi; ++i) {
+                    const long o = p.red[static_cast<std::size_t>(i)].s_off;
+                    if (o == prev)
+                        continue;
+                    prev = o;
+                    const auto it = std::lower_bound(offs.begin(), offs.end(), o);
+                    if (it != offs.end() && *it == o)
+                        mine[static_cast<std::size_t>(it - offs.begin())] = 1;
+                    else
+                        mo.push_back(o);
+                }
+#pragma omp critical
+                {
+                    for (std::size_t b = 0; b < mine.size(); ++b)
+                        hit[b] = static_cast<char>(hit[b] | mine[b]);
+                    other.insert(other.end(), mo.begin(), mo.end());
+                }
+            }
+            std::sort(other.begin(), other.end());
+            red_groups += static_cast<std::size_t>(std::count(hit.begin(), hit.end(), 1))
+                          + static_cast<std::size_t>(std::unique(other.begin(), other.end()) - other.begin());
+        }
+    }
+    // the pre-sums likewise (one group per slot, a slot's entries one after another)
+    std::size_t pre_groups = p.pre_groups >= 0 ? static_cast<std::size_t>(p.pre_groups) : 0;
+    for (const MatvecPlan::Chunk& c : p.chunks) {
+        if (p.pre_groups >= 0)
+            break;
+        long n = 0;
+#pragma omp parallel for schedule(static) reduction(+ : n)
+        for (int i = c.pre_lo; i < c.pre_hi; ++i)
+            n += i == c.pre_lo
+                         || p.pre[static_cast<std::size_t>(i)].s_off != p.pre[static_cast<std::size_t>(i) - 1].s_off
+                     ? 1
+                     : 0;
+        pre_groups += static_cast<std::size_t>(n);
+    }
     // the forming entries and their groups (one per formed block, per chunk for the window), and
     // the zero-fill list of the blocks formed into d_op
-    std::size_t form_groups =
-        distinct(p.form.begin(), p.form.end(), [](const MatvecPlan::Form& f) { return static_cast<long>(f.out_op); });
+    // (a formed block's entries follow one another, in p.form and in a chunk's cform)
+    long nform = 0;
+#pragma omp parallel for schedule(static) reduction(+ : nform)
+    for (long j = 0; j < static_cast<long>(p.form.size()); ++j)
+        nform += j == 0 || p.form[static_cast<std::size_t>(j)].out_op != p.form[static_cast<std::size_t>(j) - 1].out_op
+                     ? 1
+                     : 0;
+    std::size_t form_groups = static_cast<std::size_t>(nform);
     for (const MatvecPlan::Chunk& c : p.chunks)
-        form_groups += distinct(p.cform.begin() + c.f_lo, p.cform.begin() + c.f_hi, [](const MatvecPlan::CForm& f) {
-            return f.out_off;
-        });
+        for (int j = c.f_lo; j < c.f_hi; ++j)
+            form_groups += j == c.f_lo
+                                   || p.cform[static_cast<std::size_t>(j)].out_off
+                                          != p.cform[static_cast<std::size_t>(j) - 1].out_off
+                               ? 1
+                               : 0;
     std::size_t zero = 0;
     for (std::size_t i = 0; i < p.op_formed.size(); ++i)
         zero += p.op_formed[i] != 0 && (p.form_resident || p.op_formed[i] == 2) ? 1 : 0;
-    d.desc = 24 * (p.g1.size() + p.g2.size()) + 12 * p.red.size() + 4 * (5 * red_groups + 1)
-             + 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
+    d.desc = 20 * (p.form.size() + p.cform.size()) + 28 * form_groups + 12 * zero;
+    if (fused)
+        d.desc += GpuExecutor::tile_program_bytes(p);
+    if (batched)
+        d.desc += 24 * (p.g1.size() + p.g2.size()) + 12 * p.red.size() + 4 * (5 * red_groups + 1);
     if (!p.pre.empty())
         d.desc += 12 * p.pre.size() + 4 * (5 * pre_groups + 1);
-    if (p.sub_blocks) { // the reduction runs of the windows' rectangles, their entries and windows
+    if (batched && p.sub_blocks) { // the reduction runs of the windows' rectangles, their entries and windows
         const std::array<long, 2> rs = reduce_run_sizes(p);
         const std::size_t ne = static_cast<std::size_t>(rs[0]), ng = static_cast<std::size_t>(rs[1]);
         d.desc += 12 * (ne - std::min(ne, p.red.size())) + 4 * 5 * (ng - std::min(ng, red_groups)) + 16 * (ne + ng);
     }
-    if (kcap > 1 && !p.sub_blocks) // the Ψ/U/V pointers of the wide stages and the packed block table
+    if (kc > 1) // the Ψ/U/V pointers of the wide stages and the packed block table
         d.desc += 16 * (p.g1.size() + p.g2.size()) + 8 * (p.psi.blk.size() + 1);
     if (compop_cd_stream_active()) // the alignment pad of a streamed slice's forming descriptors
         d.desc += 64;

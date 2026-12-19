@@ -51,4 +51,11 @@ std::size_t mem_host_room_free() {
     return room > rss ? room - rss : 0;
 }
 
+bool mem_host_trim_due() {
+    const std::size_t host = mem_capacity().host;
+    if (host == 0)
+        return true;
+    return static_cast<std::size_t>(rss_vmrss_mb() * 1048576.0) > host / 2;
+}
+
 } // namespace compop

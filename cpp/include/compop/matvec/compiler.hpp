@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -32,6 +33,7 @@ namespace compop {
 
 class ChainExpander;
 struct FormEntry;
+struct FormingEntries;
 struct PlanBudget;
 struct Config;
 struct SymmetryRules;
@@ -39,6 +41,15 @@ struct SymmetryRules;
 // The GEMM chains of one unit: its stage-1 and stage-2 entries, pre-sums and reductions with U/V
 // offsets local to the unit, operand ids into its own operand list, and its U/V extents (the
 // pre-sum slots are part of the V extent).
+// A share of a pre-sum's or a reduction's weight: a · coeff · D1(d1a, d1b) · D2(d2a, d2b) of term `term` of the unit,
+// the coefficient and the dot elements of that term as chain_weight_su2 reads them (an index −1: no dot, a factor
+// one), a the rest of the chain's weight.
+struct WeightPart {
+    double a;
+    int term;
+    signed char d1a, d1b, d2a, d2b;
+};
+
 struct UnitChains {
     std::vector<MatvecPlan::G1> g1;
     std::vector<MatvecPlan::G2> g2;
@@ -48,6 +59,20 @@ struct UnitChains {
     long uloc = 0, vloc = 0;
     // The entries apply row ranges of their blocks (MatvecPlan::sub_blocks).
     bool sub_blocks = false;
+    // The expansion pruned and ordered the chains already (prune_chains, order_chains).
+    bool ordered = false;
+    // A family unit's members (nm > 1), each placed on its own (a chunk may close between them): the
+    // entries are the template, the chains of every member with U/V offsets local to the member and
+    // operand ids into one member's operands; member m runs them on its operands ops[m · n, (m + 1) · n)
+    // (n = ops.size() / nm), on U/V slots of its own (uloc and vloc are one member's extents) and with
+    // its weights mzred[m · red.size() + i], mzpre[m · pre.size() + i].
+    int nm = 1;
+    std::vector<double> mzred, mzpre;
+    // A recorded expansion (the template of a family): pre and red entry i's weight is the sum of the parts
+    // wpart[w[0], w[0] + w[1]) of wpre[i] / wred[i], in chain order (none: a weight that is not a chain's).
+    std::vector<WeightPart> wpart;
+    std::vector<std::array<int, 2>> wpre, wred;
+    int members() const { return nm; }
     bool empty() const { return g1.empty() && g2.empty() && red.empty() && pre.empty(); }
 };
 
@@ -60,6 +85,9 @@ void prune_chains(UnitChains& tp);
 // writers' operands and shapes and in the order of their Ψ rows, the stage-1 entries in that order.
 // A function of the entries alone.
 void order_chains(UnitChains& tp);
+// The FLOPs of the stage-1 and stage-2 entries as order_chains leaves them, counted without laying out
+// their U slots.
+double ordered_flops(const UnitChains& tp);
 
 // How the compile merges the units.
 struct CompilePolicy {
@@ -71,7 +99,7 @@ struct CompilePolicy {
     double reserve = 0.0;    // reserve the entries from the first pass, times this headroom (0: none)
     bool window = false;     // a rolling plan records the formed blocks of each chunk (its window)
     bool skip_empty = false; // a unit without entries takes no part in the chunk placement
-    int grain = 16;          // units per thread in the expansion
+    int grain = 1;           // units a thread takes at a time in the expansion and the write
     const char* name = "";   // the symmetry in the fingerprint line
     // The plan's units carry SU(2) labels (MatvecPlan::spin_adapted).
     bool spin_adapted = false;
@@ -81,9 +109,9 @@ struct CompilePolicy {
 // weighted sources it is the sum of, wired after the merge and rolled through the chunk windows of
 // a rolling plan.
 struct FormingSet {
-    const std::map<const double*, std::vector<FormEntry>>* entries = nullptr;
+    const FormingEntries* entries = nullptr;
     // Whether the block with this host buffer is formed.
-    bool formed(const double* host) const { return entries && entries->count(host) != 0; }
+    bool formed(const double* host) const;
 };
 
 // The source of a forming entry as an operand.
@@ -92,7 +120,6 @@ OperandHandle source_operand(const FormEntry& e);
 // What the operand table knows about the operands besides their handles.
 struct CompileOperands {
     const OperandResolver* resolver = nullptr;                              // a unit operand's site (content dedup)
-    const OperandResolver* source_resolver = nullptr;                       // a forming source's site
     const std::unordered_map<const double*, signed char>* family = nullptr; // op_fam
     const std::unordered_map<const double*, OpTag>* tag = nullptr;          // op_tag
 };
@@ -104,6 +131,9 @@ CompilePolicy compile_policy(const Config& cfg, const SymmetryRules& rules);
 // Wall times of the compile phases (bsprof only) and the largest pass of unit chains (debug only).
 struct CompileStats {
     double expand = 0.0, place = 0.0, write = 0.0, forming = 0.0;
+    double unit_max = 0.0, unit_sum = 0.0; // the expansion's longest unit and all its units (CPU seconds)
+    long unit_max_id = -1;                 // the longest unit
+    std::size_t unit_max_entries = 0;      // its entries (all members)
     std::size_t pass_peak_bytes = 0;
 };
 

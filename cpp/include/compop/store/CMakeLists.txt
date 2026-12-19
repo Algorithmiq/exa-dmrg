@@ -11,4 +11,5 @@ target_sources(
         renorm_block.hpp
         residency.hpp
         serialize.hpp
+        stack_layout.hpp
 )

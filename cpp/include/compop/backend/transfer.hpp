@@ -33,6 +33,23 @@ int gpu_region_max_inflight();
 // a drain before the host reads the staging.
 double* gpu_pinned_stage(std::size_t doubles);
 std::size_t gpu_pinned_stage_bytes();
+// The pinned chunks (gpu_spill_chunk_doubles() each) of the A/B spill image, at least `doubles` in all: a pool
+// that only grows, so a run pins its largest image once; nullptr without a device or when pinning fails.
+const std::vector<double*>* gpu_spill_chunks(std::size_t doubles);
+std::size_t gpu_spill_chunk_doubles();
+// The doubles the pinned chunks of the spill image hold so far.
+std::size_t gpu_spill_image_doubles();
+// n doubles from the device into host chunks of `chunk` doubles each: one copy per chunk when they are
+// pinned, else through the bounce.
+void gpu_image_download(const std::vector<double*>& chunks,
+                        std::size_t chunk,
+                        bool pinned,
+                        const double* dev,
+                        std::size_t n);
+// The same into pinned chunks, queued on the download lane behind the work queued so far; gpu_image_wait waits for
+// it (from any thread).
+void gpu_image_download_async(const std::vector<double*>& chunks, std::size_t chunk, const double* dev, std::size_t n);
+void gpu_image_wait();
 void gpu_region_download_async(double* host_pinned, const double* dev, std::size_t n, int slot);
 void gpu_region_slot_reuse_fence(int slot);
 
@@ -49,6 +66,9 @@ void gpu_region_download_drain();
 // by all threads: no device staging and no pinned memory beyond the lane's. Returns once the copy
 // has landed.
 void gpu_lane_download(double* host, const double* dev, std::size_t n);
+// The other way: a large host-to-device copy of `bytes` through the same two pinned buffers, the host
+// side copied by all threads while the previous buffer goes up. Returns once the copy has landed.
+void gpu_lane_upload(void* dev, const void* host, std::size_t bytes);
 
 // Device-to-device gather: for each {dst_off, src_off, len} copy len doubles src+src_off →
 // dst+dst_off. Compacts this rank's owned P/Q output blocks out of the full reduced forming
@@ -111,6 +131,17 @@ void gpu_download_diag(const double* dev_block, int len, int cols, double* host_
 // spec[i][0], its diagonal has spec[i][1] elements and its rows have spec[i][2] columns; the
 // diagonals land one after the other in `host`.
 void gpu_download_diags(const double* d_base, const std::vector<std::array<long, 3>>& spec, double* host);
+
+// The diagonals of weighted member sums of a stacked class, C = D · W: D[e, m] is element e of the
+// members' diagonals (member m at base + m · stride, element e at src[e]), W (nm × nk, column-major)
+// the weights of the nk columns. C (E × nk, column-major, E = src.size()) lands in `host`.
+void gpu_class_diag_gemm(const double* base,
+                         long stride,
+                         int nm,
+                         const std::vector<long>& src,
+                         const double* w,
+                         int nk,
+                         double* host);
 
 // Plain H2D into a device region at an offset (doubles) — the hydration's owner-slot fill.
 void gpu_region_h2d(double* base, std::size_t off, const double* host, std::size_t n);

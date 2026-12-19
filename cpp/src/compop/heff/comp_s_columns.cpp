@@ -632,7 +632,6 @@ void comp_s_columns(const RunContext& run,
             }
         }
     const auto parity = [&](int sec) { return (secs[static_cast<std::size_t>(sec)].q.n & 1) ? -1.0 : 1.0; };
-    const long budget = static_cast<long>(forming_budget_doubles(run.cfg));
     std::vector<std::size_t> roff(static_cast<std::size_t>(g.cols) + 1, 0);
     auto out_keys = [&](std::size_t o) { return static_cast<long>(pl.outs[o].keys.size()); };
 
@@ -712,7 +711,7 @@ void comp_s_columns(const RunContext& run,
             }
             gpu_region_zero(send, at);
             gpu_region_zero(recv, roff.back());
-            pack_row_slices(todo, send, ctx, budget);
+            pack_row_slices(todo, send, ctx);
         }
         dist.row_exchange(send, so, sn, recv, ro, rn);
     };

@@ -17,6 +17,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <new>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -25,6 +27,30 @@
 #include "compop/store/operand.hpp"
 
 namespace compop {
+
+struct PreGather; // matvec/schedule.hpp
+
+// An allocator whose resize leaves the new elements unconstructed: the plan's entry arrays (aggregates of
+// scalars) are sized first and then written in parallel, every element once, so no thread writes them twice
+// and the pages are first touched by the threads that fill them.
+template <class T>
+struct EntryAlloc : std::allocator<T> {
+    template <class U>
+    struct rebind {
+        using other = EntryAlloc<U>;
+    };
+    EntryAlloc() = default;
+    template <class U>
+    EntryAlloc(const EntryAlloc<U>&) noexcept {}
+    template <class U>
+    void construct(U*) noexcept {}
+    template <class U, class... A>
+    void construct(U* p, A&&... a) {
+        ::new (static_cast<void*>(p)) U(std::forward<A>(a)...);
+    }
+};
+template <class T>
+using EntryVec = std::vector<T, EntryAlloc<T>>;
 
 // Block-sparse matvec plan for the executors (GpuExecutor, HostExecutor): Ψ/σ and the stage
 // intermediates U/V are block-sparse (packed per (sector,sector) block) instead of dense per-term
@@ -76,7 +102,7 @@ struct MatvecPlan {
         bool op_left = false;
         int b_row = 0;
     };
-    std::vector<G1> g1;
+    EntryVec<G1> g1;
 
     // Stage-2: V[v_off] (rows×cols, ld=cols) = sgn · op(A) · B. A = ops[a_op] (a_ld-wide),
     // transA; B = U[b_off] (k×cols, ld=cols) — or the packed Ψ at b_off when b_psi (identity-O^R
@@ -99,7 +125,7 @@ struct MatvecPlan {
         int a_row = 0;
         bool b_v = false;
     };
-    std::vector<G2> g2;
+    EntryVec<G2> g2;
 
     // ζ-reduction: sig[s_off] (rows×cols) += zeta · SRC[v_off]; SRC = V, or U when from_u
     // (identity-O^L term — its stage-2 copy is skipped; O^R is non-null there, so the U slot is
@@ -116,12 +142,13 @@ struct MatvecPlan {
         bool from_psi = false;
         int block_len() const { return s_rows > 0 ? s_rows * s_cols : rows * cols; }
     };
-    std::vector<Red> red;
+    EntryVec<Red> red;
     // The pre-sum between the stages: V[s_off] (a pre-sum slot of the V buffer, rows×cols) =
     // Σ zeta · SRC over the entries of the slot in plan order; SRC = U[v_off] (from_u) or the packed
     // Ψ at v_off (from_psi). A stage-2 entry with b_v reads the slot, so several weighted inputs of
-    // one operator block cost one GEMM. The slot is overwritten, and no entry has a window.
-    std::vector<Red> pre;
+    // one operator block cost one GEMM. The slot is overwritten, and no entry has a window. A slot's
+    // entries follow one another.
+    EntryVec<Red> pre;
     // Some entries apply a row range of a block (the matvec by cells): operand rows, stage-1 Ψ
     // columns (a_ld > k) or reduction windows. Such a plan runs one column per apply.
     bool sub_blocks = false;
@@ -146,6 +173,23 @@ struct MatvecPlan {
         int pre_lo = 0, pre_hi = 0; // its pre-sum entries
     };
     std::vector<Chunk> chunks;
+    // The members of a family unit placed in one chunk (SU2ChainExpander::units), at least two: member
+    // m's entries follow member 0's at the same distance m times the member's entry counts — g1 entry
+    // g1 + m · n1 + i is entry g1 + i with u_off m · du further, and likewise g2 (v_off and a pre-sum
+    // source m · dv further, a U source m · du, a Ψ source the same), red (v_off m · du from U, m · dv
+    // from V, the same σ block) and pre (a U source m · du further, the slot m · dv) — with the
+    // member's own operands and weights.
+    struct FamSeg {
+        int chunk, nm;
+        int g1, n1, g2, n2, red, nr, pre, np;
+        long du, dv;
+    };
+    std::vector<FamSeg> fams;
+    // The compiler's counts for the device estimate (−1: not counted): the σ blocks each chunk reduces into, summed
+    // over the chunks, and the pre-sum slots.
+    long red_groups = -1, pre_groups = -1;
+    // The pre-sums as gather groups (matvec/schedule.hpp), made with a device plan; null: the executor makes them.
+    std::shared_ptr<const PreGather> pre_gather;
 
     // Device forming: ops blocks flagged op_formed are not uploaded — they are formed in d_op
     // from other ops blocks (the forming inputs, which are uploaded) via weighted reductions,
@@ -153,14 +197,20 @@ struct MatvecPlan {
     // (transpose ⇒ out[r,c] += w·src[c,r]). This is the complementary-operator forming
     // (P/Q/S = Σ integral·stored-op) done on the GPU from the resident operators — no host
     // materialization, no separate forming-input round-trip. Empty ⇒ every op block is uploaded.
+    // A class entry (src_op −1) sums the nm members of a stacked class slot on the device: member m at
+    // cls + m · stride, weight w · form_w[woff + m].
     struct Form {
         int out_op; // ops index of the formed block (op_formed[out_op] != 0)
-        int src_op; // ops index of an uploaded source block
+        int src_op; // ops index of an uploaded source block, −1 for a class entry
         double w;
         int transpose;  // 1 ⇒ out[r,c] += w·src[c,r] (src is cols×rows)
         int rows, cols; // out block dims
+        const double* cls = nullptr;
+        long stride = 0, woff = 0;
+        int nm = 0;
     };
-    std::vector<Form> form;
+    EntryVec<Form> form;
+    std::vector<double> form_w; // the member weights of the class entries
     // Per ops block: 0 = uploaded; 1 = formed — once into its d_op slot by the executor ctor in a
     // resident plan, in the rolling window in a rolling plan; 2 = a rolling plan's block formed once
     // into its d_op slot by the executor ctor (the partial residency — see form_resident below).
@@ -180,12 +230,15 @@ struct MatvecPlan {
     std::vector<long> cwin_off; // parallel: the op's offset in the chunk window
     struct CForm {              // per-chunk forming entries (sliced by Chunk.f_lo/f_hi)
         long out_off;           // window offset of the formed block (chunk-local)
-        int src_op;             // ops index of an uploaded source block
+        int src_op;             // ops index of an uploaded source block, −1 for a class entry (as Form)
         double w;
         int transpose;
         int rows, cols;
+        const double* cls = nullptr;
+        long stride = 0, woff = 0;
+        int nm = 0;
     };
-    std::vector<CForm> cform;
+    EntryVec<CForm> cform;
     long window_doubles = 0; // window buffer size = max over chunks of win_doubles
     // Device bytes the executor hands back before the solve: the regions and the grow source its
     // operands do not live in.
@@ -193,15 +246,9 @@ struct MatvecPlan {
 
     // Free the heavy build-time descriptor arrays once the GpuExecutor ctor has uploaded them to
     // the device; pack/unpack only need the layout afterwards.
-    void release_build_arrays() {
-        g1 = {};
-        g2 = {};
-        red = {};
-        pre = {};
-        ops = {};
-        chunks = {};
-        units = {};
-    }
+    // The executor holds the plan now: the build arrays go, freed on a thread of their own (large arrays take
+    // long to unmap, and nothing waits for them).
+    void release_build_arrays();
 };
 
 // A hash of everything the executor reads from a compiled plan (entries, chunks, operand sizes and

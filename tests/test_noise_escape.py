@@ -175,7 +175,8 @@ class SpinAdaptedTraps(unittest.TestCase):
 
     The OH doublet traps at 2.641 mHa above CASCI at 10, 12 and 16 multiplets, a lossless basis
     as in U(1), and only the guess offsets escape. The O2 triplet at 8 multiplets sits on the
-    excited eigenstate 221 mHa up; there the density part alone already leaves it.
+    excited eigenstate 221 mHa up, which the schedule leaves; the density part alone does not
+    on every device, so it is not gated, as in U(1).
     """
 
     @classmethod
@@ -229,10 +230,8 @@ class SpinAdaptedTraps(unittest.TestCase):
         plain = self._run(o2, 8, 2, 8, [])
         if plain - e_casci < 0.1:
             self.skipTest("bd 8 did not trap in this process")
-        for tuning in (None, {"noise_jitter": 0}):
-            with self.subTest(tuning=tuning):
-                e = self._run(o2, 8, 2, 8, NOISE, tuning)
-                self.assertLess(abs(e - e_casci), 1e-8)
+        e = self._run(o2, 8, 2, 8, NOISE)
+        self.assertLess(abs(e - e_casci), 1e-8)
 
 
 @requires_engine

@@ -106,6 +106,7 @@ struct BondAgreement {
         PLack,       // bytes the P outputs lack to stay on the device (≤ 0: they fit; -1e300: none)
         QLack,       // the same for the Q outputs next to the P outputs
         AbLack,      // bytes the A/B window lacks to be a device region (-1e300: no window)
+        CompsLack,   // bytes the comp-S outputs lack to stay on the device (-1e300: none formed)
         Phase0,      // the predicted device bytes of each bond phase from here
         Count = Phase0 + static_cast<int>(MemPhase::Count)
     };
@@ -114,8 +115,9 @@ struct BondAgreement {
 };
 // The largest figures over the ranks (one collective above one rank).
 BondAgreement agree_bond(const BondAgreement& local);
-// The bond's plan from the agreed figures: the slab budgets, whether the P and the Q outputs stay
-// on the device and whether the A/B window is a device region. A knob that forces a mode wins.
+// The bond's plan from the agreed figures: the slab budgets, whether the P, the Q and the comp-S
+// outputs stay on the device and whether the A/B window is a device region. A knob that forces a
+// mode wins.
 BondBudget plan_agreed(const BondAgreement& a, const PlannerKnobs& k, PlannerPolicy policy = PlannerPolicy::V0);
 // A bond's second agreement, once every rank has compiled its matvec plan: the figures of the
 // solve and the grow, the largest of each over the ranks (a free amount enters negated). One
@@ -157,6 +159,9 @@ int plan_host_kcap(int k, int maxdim, int n, int np, std::size_t column_bytes, s
 // every output; more: the owned share, the largest slab and the slab budget) with a quarter and
 // 512 MiB to spare.
 std::size_t plan_pq_need_bytes(std::size_t total, std::size_t owned, std::size_t max_slab, int ranks, long slab_budget);
+// The device memory the comp-S outputs may stay in: a quarter of the baseline and a sixteenth of the
+// device.
+std::size_t plan_comps_room(std::size_t baseline, std::size_t device_total);
 
 // The single decisions plan_bond is made of.
 // The forming window and the forming, comp-S and grow budgets (doubles), capped by the baseline.

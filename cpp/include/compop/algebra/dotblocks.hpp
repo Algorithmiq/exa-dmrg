@@ -19,6 +19,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 #include "compop/core/coupled.hpp" // the dot-extended basis of a block
@@ -34,7 +35,8 @@
 
 namespace compop {
 
-class GpuBondCtx; // per-bond device-resident operator context (store/residency.hpp)
+class GpuBondCtx;   // per-bond device-resident operator context (store/residency.hpp)
+struct StackLayout; // the stacked A/B layout (store/stack_layout.hpp)
 
 // One (block ⊗ dot) factor of an operator: O += coeff · kron(block, dot) on the system side,
 // kron(dot, block) on the environment side. A µ-term of the matvec is one system factor times one
@@ -173,6 +175,28 @@ OpStore<std::array<int, 4>> form_comp_Q_gpu(const RunContext& run,
                                             const std::vector<int>& externals,
                                             const GpuBondCtx* ctx = nullptr,
                                             GpuBondCtx* out_ctx = nullptr);
+// The same forming in two steps, for a caller that does other work between them: begin lays the outputs out, agrees
+// on their residency with the other ranks, places their region and returns the store — the shells the matvec plan
+// references, or the finished host blocks when the outputs do not stay on the device (pending is null then); finish
+// forms the values into the region and reads the shells' diagonals back into the store (which may have moved).
+struct PQPendingForming;
+struct PQBegun {
+    OpStore<std::array<int, 4>> ops;
+    std::shared_ptr<PQPendingForming> pending;
+};
+PQBegun form_comp_P_gpu_begin(const RunContext& run,
+                              const RenormBlock& X,
+                              const Integrals& ints,
+                              const std::vector<int>& externals,
+                              const GpuBondCtx* ctx,
+                              GpuBondCtx* out_ctx);
+PQBegun form_comp_Q_gpu_begin(const RunContext& run,
+                              const RenormBlock& X,
+                              const Integrals& ints,
+                              const std::vector<int>& externals,
+                              const GpuBondCtx* ctx,
+                              GpuBondCtx* out_ctx);
+void form_comp_pq_gpu_finish(PQPendingForming& f, OpStore<std::array<int, 4>>& ops);
 // Doubles the resident P (or Q) outputs of a block with sectors `secs` occupy on `rank` of `np`:
 // every key channel's group: its output pairs (the rank's owned share above one rank) times the group's
 // allowed sector pairs, as the two formings lay them out. The block overload is this rank's.
@@ -228,6 +252,25 @@ struct FormEntry {
     int src_rows, src_cols;
     bool src_stub = false;
     OperandId src_id{}; // the source block
+    int src_ix = -1;    // the source block's index in its FormingEntries (src)
+    // A class entry (src null): the sum over the nm members of a stacked class slot on the device,
+    // member m at cls + m · stride with the weight w · scale · FormingEntries::wcls[woff + m].
+    const double* cls = nullptr;
+    long stride = 0;
+    long woff = 0;
+    int nm = 0;
+};
+
+// The forming reductions of a bond's formed blocks, keyed by the formed block's host buffer, and
+// their sources numbered: every entry's src_ix indexes src, which holds each stored block once.
+// The sources outlive the set (the device forms from them), so an operator's address names it.
+struct FormingEntries : std::unordered_map<const double*, std::vector<FormEntry>> {
+    std::vector<const double*> src;                         // the source blocks' host buffers
+    std::unordered_map<const BlockSparseOp*, int> src_base; // an operator's block 0 in src
+    std::vector<double> wcls;                               // the member weights of the class entries
+    // The index of O's block 0 (its other blocks follow), numbering O's blocks when it is new.
+    int base_of(const BlockSparseOp& O);
+    void clear();
 };
 
 // GPU forming of the complementary S factor list (env dot order) — formed on the
@@ -270,7 +313,8 @@ using SPlacer = std::function<
 // contributions into a device region with the same layout on all ranks, the region is completed
 // across ranks through the run's distribution, and the S of the (i, s) keys this rank owns come back
 // as host DotOps (the others stay empty, see Distribution::s_key_owner); with `place` the rows of the
-// rank's parts instead. Collective.
+// rank's parts instead. s_out (optional, without `place`): the owned keys stay in its device region,
+// their factors shells over it, when they fit. Collective.
 // Requires a CUDA device; multi-rank only (at 1 rank the reduce is a no-op, but the plain
 // build_comp_S_facs_*_gpu is used there). `ctx` as above (A/B stash source resolution).
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RunContext& run,
@@ -279,20 +323,22 @@ std::map<std::array<int, 2>, DotOp> build_comp_S_facs_env_gpu_reduced(const RunC
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
                                                                       const GpuBondCtx* ctx = nullptr,
-                                                                      const SPlacer& place = {});
+                                                                      const SPlacer& place = {},
+                                                                      GpuBondCtx* s_out = nullptr);
 std::map<std::array<int, 2>, DotOp> build_comp_S_facs_sys_gpu_reduced(const RunContext& run,
                                                                       const RenormBlock& X,
                                                                       int p,
                                                                       const Integrals& ints,
                                                                       const std::vector<int>& externals,
                                                                       const GpuBondCtx* ctx = nullptr,
-                                                                      const SPlacer& place = {});
+                                                                      const SPlacer& place = {},
+                                                                      GpuBondCtx* s_out = nullptr);
 
 // The SU(2) complementary S' of the block X grown by the site p (sysSide: p last) by the same
 // device-region forming and completion, keyed {i, 0}: the rank's S-key-owned keys with their
 // factors (one per dot and rank pattern, ranks set), every other key empty; with `place` the rows of
-// the rank's parts instead. Every rank forms its share from the sources it owns. Requires a CUDA
-// device; any rank count.
+// the rank's parts instead; s_out as above. Every rank forms its share from the sources it owns. Requires
+// a CUDA device; any rank count.
 std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext& run,
                                                                 const RenormBlock& X,
                                                                 int p,
@@ -300,7 +346,8 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs_su2_gpu_reduced(const RunContext
                                                                 const std::vector<int>& externals,
                                                                 bool sysSide,
                                                                 const GpuBondCtx* ctx = nullptr,
-                                                                const SPlacer& place = {});
+                                                                const SPlacer& place = {},
+                                                                GpuBondCtx* s_out = nullptr);
 
 // GPU forming of the folded block Hamiltonian H factor list (keep_h_fold=true) — the centre-site h, the
 // renormalized H^L/R, and the internal coupling (cre·comp_S, S_p·cre, A·comp_P, B·comp_Q + h.c.) as a
@@ -370,6 +417,9 @@ EnvDotOps build_env_dotblocks(const RunContext& run,
 // stash_cap: the doubles the A/B stash may take (the grown A/B stay on the device when they fit).
 // ab_sink: takes the A/B the stash does not hold, each operator once the projection has completed
 // it; the returned map keeps its stub.
+// ab_stack: the stacked layout the stash was placed by (set only when the A/B were stashed).
+// ab_stub_only: when the A/B are stashed, they stay on the device only and the returned map holds
+// their offloaded stubs (structure and diagonals), for a caller that spills the stash image.
 // Device-resident S/H completion of the grow (multi-rank): the projected S and H output blocks
 // are accumulated into rank-uniform device regions (slabs of whole keys, laid out from the
 // output basis by Δq), completed with a device allreduce, and only this rank's owned S keys
@@ -396,7 +446,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_sys_gpu(
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
-    const AbSink* ab_sink = nullptr);
+    const AbSink* ab_sink = nullptr,
+    std::shared_ptr<const StackLayout>* ab_stack = nullptr,
+    bool ab_stub_only = false);
 std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const RunContext& run,
     const RenormBlock& X,
@@ -409,7 +461,9 @@ std::map<std::array<int, 5>, BlockSparseOp> form_project_all_env_gpu(
     const GpuBondCtx* src_ctx = nullptr,
     std::size_t stash_cap = 0,
     ShDevice* shd = nullptr,
-    const AbSink* ab_sink = nullptr);
+    const AbSink* ab_sink = nullptr,
+    std::shared_ptr<const StackLayout>* ab_stack = nullptr,
+    bool ab_stub_only = false);
 
 // The projection GEMM flops of the device grows so far on this rank, by output family (cre, A, B,
 // S, H, P, Q), counted with profiling or debug output on.

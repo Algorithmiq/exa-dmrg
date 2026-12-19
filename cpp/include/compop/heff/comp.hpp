@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include <array>
 #include <deque>
 #include <memory>
 #include <unordered_map>
@@ -26,6 +27,7 @@
 #include "compop/core/quantum_number.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/heff/term_list.hpp"
+#include "compop/matvec/budget.hpp"
 #include "compop/matvec/executor.hpp"
 #include "compop/matvec/expander.hpp"
 #include "compop/matvec/matvec.hpp"
@@ -45,7 +47,6 @@
 
 namespace compop {
 
-struct PlanBudget;
 struct BSBlock; // the identity / parity operators of a block the recipes reference (dotblocks_internal.hpp)
 
 // Per-bond term-list container built by build_comp: owns the sys/env dot-extended
@@ -82,7 +83,7 @@ struct CompH {
     // those plan operands formed and emits plan.form so GpuExecutor builds them in d_op (no upload). Empty
     // ⇒ every operator uploaded. `keep` holds the identity/parity operands of the two blocks the
     // reductions read besides the stored ops. release_host_operands frees both.
-    std::map<const double*, std::vector<FormEntry>> comp_forms;
+    FormingEntries comp_forms;
     std::vector<std::shared_ptr<BSBlock>> keep;
 };
 
@@ -106,6 +107,8 @@ struct CompH {
 // read from its block (formed ahead) or expanded from its A/B.
 // one_leg: the one-leg regroup of the pair coupling, 0 off, 1 on wherever it applies, -1 the run's
 // matvec_one_leg (whose -1 puts it where it applies fewer products).
+// s_out (optional): the device contexts the comp-S of the sys and the env half stay in (see
+// build_comp_S_facs_sys_gpu_reduced); they must live through the bond's matvec.
 // Collective above one rank: the comp-S completion, the S split and the SU(2) term check run
 // collectives, so every rank calls it for the same bond.
 CompH build_comp(const RunContext& run,
@@ -120,7 +123,8 @@ CompH build_comp(const RunContext& run,
                  bool comp_shell = false,
                  const GpuBondCtx* ab_ctx = nullptr,
                  bool device = true,
-                 int one_leg = -1);
+                 int one_leg = -1,
+                 std::array<GpuBondCtx*, 2> s_out = {});
 
 // The bond matvec over a CompH, which is moved in and owned here (the term operator pointers stay
 // valid); the device executor lets it go (release_host_operands). The run's chain expander
@@ -155,7 +159,8 @@ public:
     // policy, Ψ/σ/U/V packed per (sector,sector) block. The budget is decided first and its
     // residency changes applied (prepare_matvec_residency); tight: the request after an executor
     // that did not fit (rolling forming, U/V from the VRAM free now).
-    MatvecPlan make_device_plan(bool tight = false) const;
+    // deferred: the budget goes there and its residency changes are left to the caller.
+    MatvecPlan make_device_plan(bool tight = false, PlanBudget* deferred = nullptr) const;
     // The plan the host executes: the same compile under the host budget (host_plan_budget), no
     // device memory read and no residency change.
     MatvecPlan make_host_plan() const;
@@ -181,6 +186,8 @@ public:
 
 protected:
     MatvecPlan compile_device(bool tight) override { return make_device_plan(tight); }
+    MatvecPlan compile_device_deferred() override { return make_device_plan(false, &deferred_budget_); }
+    void apply_deferred_residency() override;
     MatvecPlan compile_host() override { return make_host_plan(); }
     const GpuBondCtx* op_ctx() const override { return op_ctx_; }
     // The operator block data (h.sys/h.env DotOps, the term list, the units, the forming entries —
@@ -199,6 +206,7 @@ private:
     const GpuBondCtx* op_ctx_ = nullptr; // borrowed; owned by the sweep, valid for this bond's Davidson
     long chunk_budget_ = 0;              // U/V chunk budget override; <=0 → env (COMPOP_GPU_CHUNK_DOUBLES) / adaptive
     int plan_batch_ = 0;                 // units per compile pass;    <=0 → env (COMPOP_PLAN_BATCH) / 32768
+    PlanBudget deferred_budget_;         // the budget of a plan compiled on a thread of its own
 };
 
 } // namespace compop

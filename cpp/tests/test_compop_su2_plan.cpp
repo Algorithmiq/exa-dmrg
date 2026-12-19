@@ -39,7 +39,9 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/heff/comp.hpp"
 #include "compop/heff/matvec_su2.hpp"
+#include "compop/matvec/budget.hpp"
 #include "compop/matvec/executor.hpp"
+#include "compop/matvec/expander.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/solver/bond_solve.hpp"
 #include "compop/store/residency.hpp"
@@ -54,6 +56,114 @@ const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
 } // namespace
 
 namespace {
+
+// The key runs of the bonds checked and the units they form: fewer units once families form; the
+// sectors whose families run zero blocks when every run of one structure joins one family; the family
+// segments of the plans and the plans whose segments break their invariant.
+long g_runs = 0, g_units = 0, g_padded = 0, g_segments = 0, g_bad_segments = 0;
+// The families whose runs differ in their coefficient ratios or dot values (other weights on the same chains).
+long g_varied = 0;
+
+// The key runs of the terms on one rank: consecutive terms of one cost key.
+std::vector<std::vector<const HTerm*>> key_runs(const TermList& terms) {
+    std::vector<std::vector<const HTerm*>> runs;
+    for (const HTerm& t : terms) {
+        if (runs.empty() || t.cost_key < 0 || t.cost_key != runs.back().back()->cost_key)
+            runs.emplace_back();
+        runs.back().push_back(&t);
+    }
+    return runs;
+}
+
+// Whether two runs of one signature carry other weights: a coefficient ratio or a dot value differs.
+bool other_weights(const std::vector<const HTerm*>& a, const std::vector<const HTerm*>& b) {
+    const auto dots = [](const DenseMatrix* x, const DenseMatrix* y) { return x && y && x->data() != y->data(); };
+    for (std::size_t j = 0; j < a.size(); ++j) {
+        if (dots(a[j]->D1, b[j]->D1) || dots(a[j]->D2, b[j]->D2))
+            return true;
+        if (std::fabs(a[j]->coeff * b[0]->coeff - b[j]->coeff * a[0]->coeff)
+            > 1e-14 * std::fabs(a[0]->coeff * b[0]->coeff))
+            return true;
+    }
+    return false;
+}
+
+// Whether every family segment of p holds its members' entries at the segment's distances, inside its
+// chunk (MatvecPlan::FamSeg).
+bool segments_hold(const MatvecPlan& p) {
+    for (const MatvecPlan::FamSeg& f : p.fams) {
+        const MatvecPlan::Chunk& ck = p.chunks[static_cast<std::size_t>(f.chunk)];
+        if (f.nm < 2 || f.g1 < ck.g1_lo || f.g1 + f.nm * f.n1 > ck.g1_hi || f.g2 < ck.g2_lo
+            || f.g2 + f.nm * f.n2 > ck.g2_hi || f.red < ck.red_lo || f.red + f.nm * f.nr > ck.red_hi
+            || f.pre < ck.pre_lo || f.pre + f.nm * f.np > ck.pre_hi)
+            return false;
+        for (int m = 1; m < f.nm; ++m) {
+            const long du = m * f.du, dv = m * f.dv;
+            for (int i = 0; i < f.n1; ++i) {
+                const MatvecPlan::G1& a = p.g1[static_cast<std::size_t>(f.g1 + i)];
+                const MatvecPlan::G1& b = p.g1[static_cast<std::size_t>(f.g1 + m * f.n1 + i)];
+                if (b.rows != a.rows || b.cols != a.cols || b.k != a.k || b.a_off != a.a_off || b.sgn != a.sgn
+                    || b.op_left != a.op_left || b.transB != a.transB || b.u_off != a.u_off + du)
+                    return false;
+            }
+            for (int i = 0; i < f.n2; ++i) {
+                const MatvecPlan::G2& a = p.g2[static_cast<std::size_t>(f.g2 + i)];
+                const MatvecPlan::G2& b = p.g2[static_cast<std::size_t>(f.g2 + m * f.n2 + i)];
+                const long d = a.b_psi ? 0 : a.b_v ? dv : du;
+                if (b.rows != a.rows || b.cols != a.cols || b.k != a.k || b.b_psi != a.b_psi || b.b_v != a.b_v
+                    || b.op_right != a.op_right || b.transA != a.transA || b.sgn != a.sgn || b.b_off != a.b_off + d
+                    || b.v_off != a.v_off + dv)
+                    return false;
+            }
+            for (int i = 0; i < f.nr; ++i) {
+                const MatvecPlan::Red& a = p.red[static_cast<std::size_t>(f.red + i)];
+                const MatvecPlan::Red& b = p.red[static_cast<std::size_t>(f.red + m * f.nr + i)];
+                if (b.s_off != a.s_off || b.from_u != a.from_u || b.rows != a.rows || b.cols != a.cols
+                    || b.v_off != a.v_off + (a.from_u ? du : dv))
+                    return false;
+            }
+            for (int i = 0; i < f.np; ++i) {
+                const MatvecPlan::Red& a = p.pre[static_cast<std::size_t>(f.pre + i)];
+                const MatvecPlan::Red& b = p.pre[static_cast<std::size_t>(f.pre + m * f.np + i)];
+                if (b.from_psi != a.from_psi || b.rows != a.rows || b.cols != a.cols || b.s_off != a.s_off + dv
+                    || b.v_off != a.v_off + (a.from_psi ? 0 : du))
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Whether every pre-sum slot of p has its entries one after another (MatvecPlan::pre).
+bool pre_slots_contiguous(const MatvecPlan& p) {
+    // per chunk the slot of every run of entries; a slot offset recurs only in another chunk (the chunks
+    // reuse their V offsets)
+    std::vector<std::pair<int, long>> key;
+    for (std::size_t c = 0; c < p.chunks.size(); ++c)
+        for (int i = p.chunks[c].pre_lo; i < p.chunks[c].pre_hi; ++i)
+            if (i == p.chunks[c].pre_lo
+                || p.pre[static_cast<std::size_t>(i)].s_off != p.pre[static_cast<std::size_t>(i) - 1].s_off)
+                key.push_back({static_cast<int>(c), p.pre[static_cast<std::size_t>(i)].s_off});
+    std::sort(key.begin(), key.end());
+    return std::adjacent_find(key.begin(), key.end()) == key.end();
+}
+
+// Whether the compiler's counts for the device estimate are the plan's: the σ blocks per chunk and the pre-sum
+// slots (MatvecPlan::red_groups, pre_groups).
+bool groups_counted(const MatvecPlan& p) {
+    long red = 0, pre = 0;
+    for (const MatvecPlan::Chunk& c : p.chunks) {
+        std::vector<long> s;
+        for (int i = c.red_lo; i < c.red_hi; ++i)
+            s.push_back(p.red[static_cast<std::size_t>(i)].s_off);
+        std::sort(s.begin(), s.end());
+        red += static_cast<long>(std::unique(s.begin(), s.end()) - s.begin());
+        for (int i = c.pre_lo; i < c.pre_hi; ++i)
+            pre += i == c.pre_lo
+                   || p.pre[static_cast<std::size_t>(i)].s_off != p.pre[static_cast<std::size_t>(i) - 1].s_off;
+    }
+    return red == p.red_groups && pre == p.pre_groups;
+}
 
 // The bond's matvec over h with the U/V budget `uv` (doubles per buffer; 0: the default) and the
 // resident operators op_ctx; it owns the Hamiltonian its plans point into.
@@ -156,8 +266,9 @@ void check_bond(const char* name,
                 bool sys_normal) {
     unsigned long seed = 0x9e3779b97f4a7c15UL;
     int nsec = 0;
-    double worst = 0.0, worst_dev = 0.0, worst_diag = 0.0, worst_share = 0.0, worst_leg = 0.0;
+    double worst = 0.0, worst_dev = 0.0, worst_diag = 0.0, worst_share = 0.0, worst_leg = 0.0, worst_pad = 0.0;
     std::size_t chains = 0;
+    long runs = 0, units = 0; // key runs and the units they form
     for (int n = 1; n <= 2 * (L.e.orbs.size() + R.e.orbs.size() + 2) - 1; ++n)
         for (int two_s = n % 2; two_s <= n; two_s += 2)
             for (const int one_leg : {0, 1}) {
@@ -196,7 +307,43 @@ void check_bond(const char* name,
                                                     0);
                     worst_leg = std::fmax(worst_leg, maxdiff(ref, apply_su2(h0, psi, test_run(SymMode::SU2).dist)));
                 }
+                {
+                    SU2ChainExpander ex(su2, h);
+                    ex.units(h.terms, test_run(SymMode::SU2).dist, true, true);
+                    runs += ex.runs();
+                    units += ex.size();
+                    const std::vector<std::vector<const HTerm*>> rs = key_runs(h.terms);
+                    const SU2ChainExpander::Families fu = ex.families(rs);
+                    for (std::size_t u = 0; u + 1 < fu.lo.size(); ++u)
+                        for (long m = fu.lo[u] + 1; m < fu.lo[u + 1]; ++m)
+                            if (other_weights(rs[static_cast<std::size_t>(fu.mem[static_cast<std::size_t>(fu.lo[u])])],
+                                              rs[static_cast<std::size_t>(fu.mem[static_cast<std::size_t>(m)])])) {
+                                ++g_varied;
+                                break;
+                            }
+                    // every run of one structure in one family, zero blocks where the patterns differ
+                    SU2ChainExpander pex(su2, h);
+                    pex.units(h.terms, test_run(SymMode::SU2).dist, true, true, 1e300);
+                    pex.prepare();
+                    g_padded += pex.pads() ? 1 : 0;
+                    FormingSet forming;
+                    forming.entries = &h.comp_forms;
+                    const MatvecPlan pp = PlanCompiler(compile_policy(test_run(SymMode::SU2).cfg, su2), {}, forming)
+                                              .compile(pex, host_plan_budget(4096));
+                    g_segments += static_cast<long>(pp.fams.size());
+                    g_bad_segments += segments_hold(pp) && pre_slots_contiguous(pp) && groups_counted(pp) ? 0 : 1;
+                    std::vector<double> P = pp.psi.pack(psi);
+                    worst_pad = std::fmax(worst_pad, maxdiff(ref, pp.psi.unpack(replay_plan_host(pp, P))));
+                    if (gpu_available()) {
+                        GpuExecutor exec(pp, nullptr);
+                        std::vector<double> S(static_cast<std::size_t>(pp.total_sig), 0.0);
+                        exec.apply_host(P.data(), S.data());
+                        worst_dev = std::fmax(worst_dev, maxdiff(ref, pp.psi.unpack(S)));
+                    }
+                }
                 const MatvecPlan plan = mv->make_host_plan();
+                g_segments += static_cast<long>(plan.fams.size());
+                g_bad_segments += segments_hold(plan) && pre_slots_contiguous(plan) && groups_counted(plan) ? 0 : 1;
                 const DotBlockVec got = plan.psi.unpack(replay_plan_host(plan, plan.psi.pack(psi)));
                 const double diff = maxdiff(ref, got);
                 worst = std::fmax(worst, diff);
@@ -213,21 +360,28 @@ void check_bond(const char* name,
                 }
                 ++nsec;
             }
-    std::printf("  %s %s: %d sectors, %zu reductions, worst replay deviation %.3e, worst diagonal deviation %.3e "
-                "(term shares %.3e), one-leg regroup against the pair sums %.3e",
+    std::printf("  %s %s: %d sectors, %zu reductions, %ld key runs in %ld units, worst replay deviation %.3e (padded "
+                "families %.3e), worst diagonal deviation %.3e (term shares %.3e), one-leg regroup against the pair "
+                "sums %.3e",
                 name,
                 sys_normal ? "NC" : "CN",
                 nsec,
                 chains,
+                runs,
+                units,
                 worst,
+                worst_pad,
                 worst_diag,
                 worst_share,
                 worst_leg);
     if (gpu_available())
         std::printf(", worst device deviation %.3e", worst_dev);
     std::printf("\n");
+    g_runs += runs;
+    g_units += units;
     CHECK(nsec >= 5);
     CHECK(worst < 1e-12);
+    CHECK(worst_pad < 1e-12);
     CHECK(worst_diag < 1e-12);
     CHECK(worst_share < 1e-12);
     CHECK(worst_leg < 1e-12);
@@ -258,6 +412,14 @@ int main(int argc, char** argv) {
         const RenormBlock R = init_renorm_block(su2, 4, ints, {0, 1, 2, 3});
         for (const bool nc : {true, false})
             check_bond("Li {0,1}|2|3|{4}", L, 2, R, 3, ints, nc);
+        // the Li bond's keys of one structure form families (H4's are all distinct), some of them of runs
+        // with other coefficients or dot values, some with zero blocks when the block patterns may differ
+        // freely
+        CHECK(g_units < g_runs);
+        CHECK(g_varied > 0);
+        CHECK(g_padded > 0);
+        CHECK(g_segments > 0);
+        CHECK(g_bad_segments == 0);
         {
             // The block without stored P'/Q' (the production storage): the consumer expands them
             // from A^k/B^k, and the bond Hamiltonian is the same operator. So is the mirrored layout

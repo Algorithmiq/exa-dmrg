@@ -114,6 +114,28 @@ enum class ScheduleStrategy : signed char {
     HostColour,
 };
 
+// The DeviceBatched run of one stage-1 or stage-2 entry on its own (its colour, shape, transpose,
+// leading dimensions, sign and operand side; no entry range).
+GemmRun entry_run(const MatvecPlan::G1& e, const OperandStorage& storage);
+GemmRun entry_run(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage& storage);
+
+// The pre-sums as gather groups, host side only (offsets, no device addresses): per entry its source (a Ψ offset
+// >= 0, or ~ a U offset) and weight in plan order; per group (up to four slots of one chunk side by side with the
+// same sources in the same order, reading every source once) its first slot's offset and length, its first slot's
+// entries and its slots, in gi as the gather kernel reads it (s_off, len, entry lo, entry hi, the prefix of work
+// chunks of kPreChunk elements and their total, slots); per chunk its groups [lo, hi); the element pairs for the
+// profile. The compile makes them (also on the plan's own thread); the executor uploads them.
+constexpr int kPreChunk = 1024;
+struct PreGather {
+    EntryVec<int> voff;
+    EntryVec<double> zeta;
+    std::vector<ReduceRun> runs;
+    std::vector<int> gi;
+    std::vector<std::array<int, 2>> chunk;
+    double pairs = 0.0;
+};
+PreGather build_pre_gather(const MatvecPlan& plan);
+
 // The reduction entries and runs a schedule of the plan holds, the pre-sums included (the entries of
 // a σ block with windows counted once per rectangle that reads them).
 std::array<long, 2> reduce_run_sizes(const MatvecPlan& plan);
@@ -125,7 +147,9 @@ std::array<long, 2> reduce_run_sizes(const MatvecPlan& plan);
 class GemmScheduler {
 public:
     explicit GemmScheduler(ScheduleStrategy strategy, int lanes = 1) : strategy_(strategy), lanes_(lanes) {}
-    ExecSchedule schedule(const MatvecPlan& plan, const OperandStorage& storage = {}) const;
+    // stages = false: without the GEMM runs, the σ reduction runs and the pre-sum runs (an executor that
+    // binds the plan's entries itself); the forming and the chunks as always.
+    ExecSchedule schedule(const MatvecPlan& plan, const OperandStorage& storage = {}, bool stages = true) const;
 
 private:
     ScheduleStrategy strategy_;

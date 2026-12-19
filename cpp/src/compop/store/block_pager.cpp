@@ -16,7 +16,8 @@
 #include "compop/util/cprof.hpp"   // CProfScope -- the A/B read-back uploads
 #include "compop/util/rssmark.hpp" // RssPhase
 
-#include <fcntl.h>    // open
+#include <fcntl.h> // open
+#include <omp.h>
 #include <sys/stat.h> // fstat
 #include <unistd.h>   // getpid, gethostname, read, write, close, lseek
 
@@ -31,6 +32,7 @@
 #include <filesystem>
 #include <functional>
 #include <istream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <ostream>
@@ -43,6 +45,7 @@
 
 #include "compop/backend/transfer.hpp"
 #include "compop/comm/mpi.hpp" // share_root_entries: rank 0's directory, the visibility vote
+#include "compop/core/symmetry.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp"
 
@@ -417,7 +420,119 @@ void read_values(std::istream& in, double* dst, std::size_t n, bool f32) {
     for (std::size_t i = 0; i < n; ++i)
         dst[i] = f[i];
 }
+
+// An image spill starts with {kImageHead, flags (1: float values), values, keys}, then the values.
+constexpr std::int64_t kImageHead = std::numeric_limits<std::int64_t>::min();
+constexpr std::size_t kImageHeadBytes = 4 * sizeof(std::int64_t);
+// Values per read task of an image.
+constexpr std::size_t kImagePiece = (std::size_t{4} << 20) / sizeof(double);
+
+// A spill file read at offsets: from the read-ahead prefix where it holds the bytes (and still
+// matches the file), else from the file. Reads may run on several threads at once.
+class SpillReader {
+public:
+    SpillReader(const std::string& p, const AbPrefix* pre) : fd_(::open(p.c_str(), O_RDONLY | O_CLOEXEC)) {
+        if (fd_ >= 0 && pre && pre->n > 0 && same_file(fd_, *pre)) {
+            head_ = pre->bytes.get();
+            nhead_ = pre->n;
+        }
+    }
+    SpillReader(const SpillReader&) = delete;
+    SpillReader& operator=(const SpillReader&) = delete;
+    ~SpillReader() {
+        if (fd_ >= 0)
+            ::close(fd_);
+    }
+    bool is_open() const { return fd_ >= 0; }
+    // n bytes at offset `at` into dst; false on a short read.
+    bool read(char* dst, std::size_t n, std::size_t at) const {
+        if (at < nhead_) {
+            const std::size_t k = std::min(n, nhead_ - at);
+            std::memcpy(dst, head_ + at, k);
+            dst += k;
+            n -= k;
+            at += k;
+        }
+        while (n > 0) {
+            const ssize_t r = ::pread(fd_, dst, n, static_cast<off_t>(at));
+            if (r < 0 && errno == EINTR)
+                continue;
+            if (r <= 0)
+                return false;
+            dst += r;
+            n -= static_cast<std::size_t>(r);
+            at += static_cast<std::size_t>(r);
+        }
+        return true;
+    }
+    // n values of the image from value v0 on into dst as doubles, the threads sharing the range.
+    bool values(double* dst, std::size_t v0, std::size_t n, bool f32) const {
+        const std::size_t vb = f32 ? sizeof(float) : sizeof(double);
+        const long np = static_cast<long>((n + kImagePiece - 1) / kImagePiece);
+        int bad = 0;
+#pragma omp parallel for schedule(dynamic, 1) reduction(| : bad) if (np > 1)
+        for (long i = 0; i < np; ++i) {
+            const std::size_t a = static_cast<std::size_t>(i) * kImagePiece, m = std::min(kImagePiece, n - a);
+            const std::size_t at = kImageHeadBytes + (v0 + a) * vb;
+            if (!f32) {
+                bad |= read(reinterpret_cast<char*>(dst + a), m * vb, at) ? 0 : 1;
+                continue;
+            }
+            std::vector<float> t(m);
+            if (!read(reinterpret_cast<char*>(t.data()), m * vb, at)) {
+                bad = 1;
+                continue;
+            }
+            for (std::size_t k = 0; k < m; ++k)
+                dst[a + k] = t[k];
+        }
+        return bad == 0;
+    }
+
+private:
+    int fd_ = -1;
+    const char* head_ = nullptr;
+    std::size_t nhead_ = 0;
+};
+
+// The head of an image spill: whether the file is one, then its value type and length.
+struct ImageHead {
+    bool image = false;
+    bool f32 = false;
+    std::size_t total = 0, keys = 0;
+};
+ImageHead image_head(const SpillReader& f, const std::string& p) {
+    std::int64_t h[4] = {0, 0, 0, 0};
+    std::int64_t first = 0;
+    if (!f.read(reinterpret_cast<char*>(&first), sizeof first, 0))
+        throw std::runtime_error("BlockPager: short read " + p);
+    if (first != kImageHead)
+        return {};
+    if (!f.read(reinterpret_cast<char*>(h), sizeof h, 0))
+        throw std::runtime_error("BlockPager: short read " + p);
+    return {true, (h[1] & 1) != 0, static_cast<std::size_t>(h[2]), static_cast<std::size_t>(h[3])};
+}
+
+// The doubles and the members of the A/B classes that start `lay` (an image's layout ends there).
+std::pair<std::size_t, std::size_t> ab_prefix(const StackLayout& lay) {
+    std::size_t end = 0, keys = 0;
+    for (const StackClass& c : lay.classes) {
+        if (c.kind != OpKind::A && c.kind != OpKind::B)
+            break;
+        end = c.base + c.stride * c.members.size();
+        keys += c.members.size();
+    }
+    return {end, keys};
+}
 } // namespace
+
+AbImageKeys ab_image_keys(const StackLayout& lay) {
+    AbImageKeys keys;
+    for (const StackClass& c : lay.classes)
+        for (const std::array<int, 2>& m : c.members)
+            keys.push_back({c.kind, {m[0], m[1], c.s, c.t}});
+    return keys;
+}
 
 void BlockPager::save_ab(char side, int idx, const AbOps& ops, bool append) const {
     const std::string p = path(ab_tag(side), idx);
@@ -443,6 +558,60 @@ void BlockPager::save_ab(char side, int idx, const AbOps& ops, bool append) cons
         }
 }
 
+void BlockPager::save_ab_image(char side,
+                               int idx,
+                               const BlockId& blk,
+                               const SpillImage& image,
+                               std::size_t total) const {
+    const std::string p = path(ab_tag(side), idx);
+    PagerFile fb(p, /*out=*/true, /*append=*/false);
+    if (!fb.is_open())
+        throw std::runtime_error("BlockPager: cannot write " + p);
+    std::ostream os(&fb);
+    const bool f32 = ab_fp32_.load(std::memory_order_relaxed);
+    std::size_t nkeys = 0;
+    {
+        std::lock_guard<std::mutex> lk(ids_mu_);
+        const auto it = ab_img_.find({side, idx});
+        nkeys = it != ab_img_.end() && it->second ? it->second->size() : 0;
+    }
+    wr_raw<std::int64_t>(os, kImageHead);
+    wr_raw<std::int64_t>(os, f32 ? 1 : 0);
+    wr_raw<std::int64_t>(os, static_cast<std::int64_t>(total));
+    wr_raw<std::int64_t>(os, static_cast<std::int64_t>(nkeys));
+    std::vector<float> f;
+    for (std::size_t v = 0; v < total;) {
+        const std::size_t c = v / image.chunk, o = v % image.chunk;
+        const std::size_t n = std::min(image.chunk - o, total - v);
+        const double* src = image.chunks[c] + o;
+        if (f32) {
+            f.assign(src, src + n);
+            os.write(reinterpret_cast<const char*>(f.data()), static_cast<std::streamsize>(n * sizeof(float)));
+        }
+        else
+            os.write(reinterpret_cast<const char*>(src), static_cast<std::streamsize>(n * sizeof(double)));
+        v += n;
+    }
+    if (!os || !fb.finish())
+        throw std::runtime_error("BlockPager: short write " + p);
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    ab_ids_[{side, idx}] = blk;
+}
+
+void BlockPager::note_ab_image(char side, int idx, std::shared_ptr<const AbImageKeys> keys) const {
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    if (keys)
+        ab_img_[{side, idx}] = std::move(keys);
+    else
+        ab_img_.erase({side, idx});
+}
+
+std::shared_ptr<const AbImageKeys> BlockPager::ab_image_keys(char side, int idx) const {
+    std::lock_guard<std::mutex> lk(ids_mu_);
+    const auto it = ab_img_.find({side, idx});
+    return it == ab_img_.end() ? nullptr : it->second;
+}
+
 // A spill read into block b must be b's own: one written for an earlier instance of the slot would
 // put another block's operators under b's identities.
 void BlockPager::check_ab_owner(char side, int idx, const RenormBlock& b) const {
@@ -455,6 +624,64 @@ void BlockPager::check_ab_owner(char side, int idx, const RenormBlock& b) const 
 
 void BlockPager::load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre) const {
     const std::string p = path(ab_tag(side), idx);
+    {
+        // An image: each operator's blocks from its member slot in the image's layout.
+        const SpillReader f(p, pre);
+        if (!f.is_open())
+            throw std::runtime_error("BlockPager: missing A/B spill " + p);
+        const ImageHead h = image_head(f, p);
+        if (h.image) {
+            check_ab_owner(side, idx, b);
+            const std::shared_ptr<const AbImageKeys> keys = ab_image_keys(side, idx);
+            if (!keys)
+                throw std::runtime_error("BlockPager: no layout recorded for the A/B image " + p);
+            const StackLayout lay = stack_layout(symmetry_rules(sym_), b.secs, *keys);
+            if (lay.total != h.total || keys->size() != h.keys)
+                throw std::runtime_error("BlockPager: the A/B image " + p + " does not match its layout");
+            const std::size_t ns = static_cast<std::size_t>(lay.nsec);
+            const std::size_t vb = h.f32 ? sizeof(float) : sizeof(double);
+            std::vector<float> t;
+            for (const StackClass& c : lay.classes) {
+                auto& store = c.kind == OpKind::A ? b.A : b.B;
+                for (std::size_t m = 0; m < c.members.size(); ++m) {
+                    const auto it = store.m.find({c.members[m][0], c.members[m][1], c.s, c.t});
+                    if (it == store.m.end() || it->second.nblocks() == 0)
+                        continue;
+                    const BlockSparseOp& stub = it->second;
+                    BlockSparseOp op;
+                    op.bra = stub.bra;
+                    op.ket = stub.ket;
+                    op.blk.reserve(static_cast<std::size_t>(stub.nblocks()));
+                    for (int x = 0; x < stub.nblocks(); ++x) {
+                        const int bra = stub.bra[static_cast<std::size_t>(x)],
+                                  ket = stub.ket[static_cast<std::size_t>(x)];
+                        const long po = c.pair_off[static_cast<std::size_t>(bra) * ns + static_cast<std::size_t>(ket)];
+                        if (po < 0)
+                            throw std::runtime_error("BlockPager: A/B spill block outside the image layout");
+                        DenseMatrix d(stub.brows(x), stub.bcols(x));
+                        const std::size_t nel = d.data().size();
+                        const std::size_t at =
+                            kImageHeadBytes + (c.base + m * c.stride + static_cast<std::size_t>(po)) * vb;
+                        bool ok = true;
+                        if (h.f32) {
+                            t.resize(nel);
+                            ok = f.read(reinterpret_cast<char*>(t.data()), nel * vb, at);
+                            std::copy(t.begin(), t.end(), d.data().begin());
+                        }
+                        else
+                            ok = f.read(reinterpret_cast<char*>(d.data().data()), nel * vb, at);
+                        if (!ok)
+                            throw std::runtime_error("BlockPager: short read " + p);
+                        op.blk.push_back(std::move(d));
+                    }
+                    op.id.set(stub.id.get()); // the stub's operator
+                    it->second = std::move(op);
+                }
+            }
+            b.ab_stub = false;
+            return;
+        }
+    }
     PagerFile fb(p, pre);
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
@@ -483,27 +710,57 @@ void BlockPager::load_ab(char side, int idx, RenormBlock& b, const AbPrefix* pre
     b.ab_stub = false;
 }
 
-std::size_t BlockPager::load_ab_device(char side,
-                                       int idx,
-                                       RenormBlock& b,
-                                       GpuBondCtx& reg,
-                                       double* dev,
-                                       std::size_t cursor,
-                                       const AbPrefix* pre) const {
+void BlockPager::load_ab_device(char side,
+                                int idx,
+                                RenormBlock& b,
+                                GpuBondCtx& reg,
+                                double* dev,
+                                const StackLayout& lay,
+                                std::size_t base,
+                                const AbPrefix* pre) const {
     const std::string p = path(ab_tag(side), idx);
+    {
+        // An image: the whole of it to `base`, read in parallel into the two pinned buffers that take turns
+        // going to the device.
+        const SpillReader f(p, pre);
+        if (!f.is_open())
+            throw std::runtime_error("BlockPager: missing A/B spill " + p);
+        const ImageHead h = image_head(f, p);
+        if (h.image) {
+            check_ab_owner(side, idx, b);
+            const std::pair<std::size_t, std::size_t> ab = ab_prefix(lay);
+            if (ab.first != h.total || ab.second != h.keys)
+                throw std::runtime_error("BlockPager: the A/B image " + p + " does not start the hydration layout");
+            const std::size_t cap = gpu_upload_stage_doubles();
+            gpu_upload_stage_begin();
+            int sb = 0;
+            for (std::size_t v = 0; v < h.total; v += cap) {
+                const std::size_t n = std::min(cap, h.total - v);
+                double* stage = gpu_upload_stage(sb);
+                if (!f.values(stage, v, n, h.f32))
+                    throw std::runtime_error("BlockPager: short read " + p);
+                CProfScope _u("ooc/ab-upload");
+                gpu_upload_stage_issue(sb, dev + base + v, n);
+                sb ^= 1;
+            }
+            CProfScope _u("ooc/ab-upload");
+            gpu_upload_stage_drain();
+            return;
+        }
+    }
     PagerFile fb(p, pre);
     if (!fb.is_open())
         throw std::runtime_error("BlockPager: missing A/B spill " + p);
     std::istream is(&fb);
     // The values are read straight into two pinned buffers that take turns going to the device:
-    // no host operator is built, and the copies overlap the reads. A block larger than a buffer
-    // goes up on its own. Values already in memory (the read-ahead prefix) are copied into a
-    // buffer by all threads together once the buffer is full.
+    // no host operator is built, and the copies overlap the reads. A buffer holds a contiguous run
+    // of the layout; a block larger than a buffer goes up on its own. Values already in memory (the
+    // read-ahead prefix) are copied into a buffer by all threads together once the buffer is full.
     const std::size_t cap = gpu_upload_stage_doubles();
     gpu_upload_stage_begin();
     int sb = 0;
     double* stage = gpu_upload_stage(sb);
-    std::size_t sfill = 0, sdev = cursor; // doubles in the current buffer / their device offset
+    std::size_t sfill = 0, sdev = base; // doubles in the current buffer / their device offset
     // A copy from the prefix into the buffer, waiting for the flush.
     struct Pending {
         const char* src;
@@ -525,7 +782,6 @@ std::size_t BlockPager::load_ab_device(char side,
         sb ^= 1;
         stage = gpu_upload_stage(sb);
         sfill = 0;
-        sdev = cursor;
     };
     check_ab_owner(side, idx, b);
     while (is.peek() != std::istream::traits_type::eof()) { // one segment per save
@@ -538,7 +794,8 @@ std::size_t BlockPager::load_ab_device(char side,
             std::array<int, 4> k;
             for (int e = 0; e < 4; ++e)
                 k[static_cast<std::size_t>(e)] = static_cast<int>(rd_raw<std::int32_t>(is));
-            const auto& store = fam == recipe_code(Fam::A) ? b.A : b.B;
+            const bool is_a = fam == recipe_code(Fam::A);
+            const auto& store = is_a ? b.A : b.B;
             const auto it = store.m.find(k);
             if (it == store.m.end())
                 throw std::runtime_error("BlockPager: A/B spill key not in the block");
@@ -551,28 +808,30 @@ std::size_t BlockPager::load_ab_device(char side,
                 const std::size_t nel = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
                 if (nel == 0)
                     return; // an empty payload has no stable pointer to register
+                const int bra = stub.bra[static_cast<std::size_t>(x)], ket = stub.ket[static_cast<std::size_t>(x)];
+                const long off = lay.offset(is_a ? OpKind::A : OpKind::B, k, bra, ket);
+                if (off < 0)
+                    throw std::runtime_error("BlockPager: A/B spill block outside the stacked layout");
+                const std::size_t dst = base + static_cast<std::size_t>(off);
                 if (nel > cap) {
                     flush();
                     std::unique_ptr<double[]> tmp(new double[nel]);
                     read_values(in, tmp.get(), nel, f32);
                     CProfScope _u("ooc/ab-upload");
-                    gpu_region_upload(dev + cursor, tmp.get(), nel);
-                    sdev = cursor + nel;
+                    gpu_region_upload(dev + dst, tmp.get(), nel);
                 }
                 else {
-                    if (sfill + nel > cap)
+                    if (sfill + nel > cap || (sfill > 0 && sdev + sfill != dst))
                         flush();
+                    if (sfill == 0)
+                        sdev = dst;
                     if (const char* src = fb.span(nel * value_bytes))
                         pend.push_back({src, sfill, nel, f32});
                     else
                         read_values(in, stage + sfill, nel, f32);
                     sfill += nel;
                 }
-                reg.register_resident(make_operand_id(op_id,
-                                                      stub.bra[static_cast<std::size_t>(x)],
-                                                      stub.ket[static_cast<std::size_t>(x)]),
-                                      cursor);
-                cursor += nel;
+                reg.register_resident(make_operand_id(op_id, bra, ket), dst);
             });
             if (nb != stub.nblocks())
                 throw std::runtime_error("BlockPager: A/B spill block count differs from the stub");
@@ -583,7 +842,87 @@ std::size_t BlockPager::load_ab_device(char side,
     flush();
     CProfScope _u("ooc/ab-upload");
     gpu_upload_stage_drain();
-    return cursor;
+}
+
+void upload_ab_device(const RenormBlock& b,
+                      GpuBondCtx& reg,
+                      double* dev,
+                      const StackLayout& lay,
+                      std::size_t base,
+                      bool ab,
+                      bool cre) {
+    CProfScope _u("ooc/ab-upload");
+    struct Seg {
+        std::size_t dst;
+        const double* src;
+        std::size_t n;
+    };
+    std::vector<Seg> segs;
+    const auto take = [&](const BlockSparseOp& op, OpKind kind, const std::array<int, 4>& key) {
+        for (int x = 0; x < op.nblocks(); ++x) {
+            const std::size_t n = op.blk[static_cast<std::size_t>(x)].data().size();
+            const long off =
+                lay.offset(kind, key, op.bra[static_cast<std::size_t>(x)], op.ket[static_cast<std::size_t>(x)]);
+            if (n == 0 || off < 0)
+                continue; // empty, or an operator of another rank
+            const std::size_t dst = base + static_cast<std::size_t>(off);
+            segs.push_back({dst, op.blk[static_cast<std::size_t>(x)].data().data(), n});
+            if (kind == OpKind::Cre) // the A/B resolve through the layout (GpuBondCtx::set_stack)
+                reg.register_resident(operand_id(op, x), dst);
+        }
+    };
+    if (ab)
+        for (const auto* st : {&b.A, &b.B})
+            for (const auto& kv : st->m)
+                take(kv.second, st == &b.A ? OpKind::A : OpKind::B, kv.first);
+    if (cre)
+        for (std::size_t a = 0; a < b.cre.size() && a < b.e.orbs.size(); ++a)
+            for (std::size_t sp = 0; sp < b.cre[a].size(); ++sp)
+                take(b.cre[a][sp], OpKind::Cre, {b.e.orbs[a], 0, static_cast<int>(sp), 0});
+    std::sort(segs.begin(), segs.end(), [](const Seg& p, const Seg& q) { return p.dst < q.dst; });
+    // Runs of the layout fill a pinned buffer; a short gap between two blocks goes up as zeros.
+    const std::size_t cap = gpu_upload_stage_doubles();
+    const std::size_t gap_max = cap / 64;
+    gpu_upload_stage_begin();
+    int sb = 0;
+    double* stage = gpu_upload_stage(sb);
+    std::size_t sfill = 0, sdev = base;
+    std::vector<std::pair<const Seg*, std::size_t>> pend; // a block and its buffer offset
+    const auto flush = [&] {
+        const long np = static_cast<long>(pend.size());
+#pragma omp parallel for schedule(dynamic, 4) if (np > 8)
+        for (long i = 0; i < np; ++i) {
+            const auto& q = pend[static_cast<std::size_t>(i)];
+            std::memcpy(stage + q.second, q.first->src, q.first->n * sizeof(double));
+        }
+        pend.clear();
+        gpu_upload_stage_issue(sb, dev + sdev, sfill);
+        sb ^= 1;
+        stage = gpu_upload_stage(sb);
+        sfill = 0;
+    };
+    for (const Seg& s : segs) {
+        if (s.n > cap) {
+            if (sfill > 0)
+                flush();
+            gpu_region_upload(dev + s.dst, s.src, s.n);
+            continue;
+        }
+        std::size_t gap = sfill > 0 ? s.dst - (sdev + sfill) : 0;
+        if (sfill > 0 && (gap > gap_max || sfill + gap + s.n > cap)) {
+            flush();
+            gap = 0;
+        }
+        if (sfill == 0)
+            sdev = s.dst;
+        std::fill(stage + sfill, stage + sfill + gap, 0.0);
+        sfill += gap;
+        pend.push_back({&s, sfill});
+        sfill += s.n;
+    }
+    if (sfill > 0)
+        flush();
+    gpu_upload_stage_drain();
 }
 
 std::unique_ptr<AbPrefix> BlockPager::read_ab_prefix(char side,
@@ -635,6 +974,7 @@ void BlockPager::remove(char side, int idx) const {
     std::lock_guard<std::mutex> lk(ids_mu_);
     ids_.erase({side, idx});
     ab_ids_.erase({side, idx});
+    ab_img_.erase({side, idx});
 }
 
 // ---- AbWriter ---------------------------------------------------------------------------------
@@ -650,6 +990,12 @@ struct AbWriter::Impl {
     int idx = -1;
     bool append = false;
     AbOps job;
+    // an image job: its operators, block and the host image (pinned, else the pageable fallback)
+    bool image_job = false;
+    std::size_t img_total = 0;
+    BlockId img_blk;
+    SpillImage img;
+    std::vector<double> img_pageable;
     std::exception_ptr error; // the first failed write; rethrown to the next submit/wait/drain
 
     explicit Impl(const BlockPager& p) : pager(p) {
@@ -661,13 +1007,19 @@ struct AbWriter::Impl {
                 if (busy) {
                     auto ops = std::move(job);
                     job.clear();
+                    const bool as_image = image_job;
                     const char sd = side;
                     const int ix = idx;
                     const bool app = append;
                     lk.unlock();
                     std::exception_ptr failed;
                     try {
-                        pager.save_ab(sd, ix, ops, app); // the write; ops free on scope exit
+                        if (as_image) {
+                            gpu_image_wait(); // the image's download may still run
+                            pager.save_ab_image(sd, ix, img_blk, img, img_total);
+                        }
+                        else
+                            pager.save_ab(sd, ix, ops, app); // the write; ops free on scope exit
                     }
                     catch (...) {
                         failed = std::current_exception();
@@ -707,7 +1059,51 @@ void AbWriter::submit(char side, int idx, AbOps&& ops, bool append) {
     impl_->side = side;
     impl_->idx = idx;
     impl_->append = append;
+    impl_->image_job = false;
     impl_->job = std::move(ops);
+    if (!append) // the file no longer holds an image
+        impl_->pager.note_ab_image(side, idx, nullptr);
+    impl_->busy = true;
+    impl_->cv.notify_all();
+}
+
+const SpillImage& AbWriter::image(std::size_t n) {
+    std::unique_lock<std::mutex> lk(impl_->mu);
+    impl_->cv.wait(lk, [this] { return !impl_->busy; }); // the job in flight may read the image
+    if (impl_->error)
+        std::rethrow_exception(impl_->error);
+    SpillImage& im = impl_->img;
+    if (const std::vector<double*>* c = impl_->img_pageable.empty() ? gpu_spill_chunks(n) : nullptr) {
+        im.chunks = *c;
+        im.chunk = gpu_spill_chunk_doubles();
+        im.pinned = true;
+        return im;
+    }
+    // without pinned memory: one pageable buffer that only grows
+    if (impl_->img_pageable.size() < n)
+        impl_->img_pageable.resize(n);
+    im.chunks = {impl_->img_pageable.data()};
+    im.chunk = std::max<std::size_t>(impl_->img_pageable.size(), 1);
+    im.pinned = false;
+    return im;
+}
+
+void AbWriter::submit_image(char side,
+                            int idx,
+                            const BlockId& blk,
+                            std::shared_ptr<const AbImageKeys> keys,
+                            std::size_t total) {
+    std::unique_lock<std::mutex> lk(impl_->mu);
+    impl_->cv.wait(lk, [this] { return !impl_->busy; });
+    if (impl_->error)
+        std::rethrow_exception(impl_->error);
+    impl_->pager.note_ab_image(side, idx, std::move(keys));
+    impl_->side = side;
+    impl_->idx = idx;
+    impl_->append = false;
+    impl_->image_job = true;
+    impl_->img_total = total;
+    impl_->img_blk = blk;
     impl_->busy = true;
     impl_->cv.notify_all();
 }

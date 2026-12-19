@@ -192,9 +192,10 @@ void gpu_sync_for_profile() {
         check_gpu(cudaStreamSynchronize(0), "profile sync");
 }
 
-// Contract in device.hpp. One lazily created handle + grow-only device buffers (the
-// decimation calls this once per large sector, sequentially): upload rho, syevd in place,
-// download w and the eigenvector columns. devInfo != 0 falls back to the host eigh.
+// Contract in device.hpp. One lazily created handle and device buffers that only grow (the
+// decimation reserves them for its largest sector, then calls gpu_eigh once per large sector,
+// sequentially): upload rho, syevd in place, download w and the eigenvector columns. devInfo != 0
+// falls back to the host eigh.
 namespace {
 cusolverDnHandle_t g_eig_handle = nullptr;
 double* g_eig_a = nullptr;
@@ -202,21 +203,19 @@ double* g_eig_w = nullptr;
 int* g_eig_info = nullptr;
 double* g_eig_work = nullptr;
 std::size_t g_eig_cap = 0;  // doubles of g_eig_a
+std::size_t g_eig_n = 0;    // doubles of g_eig_w
 std::size_t g_eig_wcap = 0; // doubles of g_eig_work
+int g_eig_lwork = -1;       // the workspace syevd asks for at the dimension reserved last (-1: none)
 } // namespace
 
-bool gpu_eigh(int n, const double* a, double* w, double* v) {
-    if (n <= 0)
-        return false;
-    int ndev = 0;
-    if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) {
-        cudaGetLastError();
-        return false;
-    }
+std::size_t gpu_eigh_reserve(int n) {
+    if (n <= 0 || !gpu_available())
+        return 0;
     if (!g_eig_handle && cusolverDnCreate(&g_eig_handle) != CUSOLVER_STATUS_SUCCESS) {
         g_eig_handle = nullptr;
-        return false;
+        return 0;
     }
+    std::size_t grown = 0;
     const std::size_t nn = static_cast<std::size_t>(n) * n;
     if (nn > g_eig_cap) {
         if (g_eig_a)
@@ -226,14 +225,17 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
         if (g_eig_info)
             check_gpu(gpu_free(g_eig_info), "free eig info");
         g_eig_a = nullptr;
+        const std::size_t had = g_eig_cap ? (g_eig_cap + g_eig_n) * sizeof(double) + sizeof(int) : 0;
         g_eig_cap = 0;
         check_gpu(gpu_malloc(&g_eig_a, nn * sizeof(double), MemTag::Dense), "alloc eig a");
         check_gpu(gpu_malloc(&g_eig_w, static_cast<std::size_t>(n) * sizeof(double), MemTag::Dense), "alloc eig w");
         check_gpu(gpu_malloc(&g_eig_info, sizeof(int), MemTag::Dense), "alloc eig info");
         g_eig_cap = nn;
+        g_eig_n = static_cast<std::size_t>(n);
+        grown += (nn + g_eig_n) * sizeof(double) + sizeof(int) - had;
     }
-    check_gpu(cudaMemcpy(g_eig_a, a, nn * sizeof(double), cudaMemcpyHostToDevice), "eig upload");
     int lwork = 0;
+    g_eig_lwork = -1;
     if (cusolverDnDsyevd_bufferSize(g_eig_handle,
                                     CUSOLVER_EIG_MODE_VECTOR,
                                     CUBLAS_FILL_MODE_UPPER,
@@ -243,16 +245,29 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
                                     g_eig_w,
                                     &lwork)
         != CUSOLVER_STATUS_SUCCESS)
-        return false;
+        return grown;
     if (static_cast<std::size_t>(lwork) > g_eig_wcap) {
         if (g_eig_work)
             check_gpu(gpu_free(g_eig_work), "free eig work");
         g_eig_work = nullptr;
+        grown += (static_cast<std::size_t>(lwork) - g_eig_wcap) * sizeof(double);
         g_eig_wcap = 0;
         check_gpu(gpu_malloc(&g_eig_work, static_cast<std::size_t>(lwork) * sizeof(double), MemTag::Dense),
                   "alloc eig work");
         g_eig_wcap = static_cast<std::size_t>(lwork);
     }
+    g_eig_lwork = lwork;
+    return grown;
+}
+
+bool gpu_eigh(int n, const double* a, double* w, double* v) {
+    if (n <= 0)
+        return false;
+    gpu_eigh_reserve(n);
+    const std::size_t nn = static_cast<std::size_t>(n) * n;
+    if (g_eig_lwork < 0 || nn > g_eig_cap)
+        return false;
+    check_gpu(cudaMemcpy(g_eig_a, a, nn * sizeof(double), cudaMemcpyHostToDevice), "eig upload");
     if (cusolverDnDsyevd(g_eig_handle,
                          CUSOLVER_EIG_MODE_VECTOR,
                          CUBLAS_FILL_MODE_UPPER,
@@ -261,7 +276,7 @@ bool gpu_eigh(int n, const double* a, double* w, double* v) {
                          n,
                          g_eig_w,
                          g_eig_work,
-                         lwork,
+                         g_eig_lwork,
                          g_eig_info)
         != CUSOLVER_STATUS_SUCCESS)
         return false;

@@ -1161,6 +1161,22 @@ std::size_t rho_dense_doubles(const RunContext& run,
     return n;
 }
 
+std::size_t decimate_eigh_reserve(const RunContext& run, const std::vector<SecRange>& blockSecs, bool sys) {
+    if (!eigh_on_device(run.cfg))
+        return 0;
+    const CoupledBasis cb = couple(run.sym, blockSecs, block_dim(blockSecs), sys);
+    const QnGroups g = group_by_qn(coupled_labels(cb));
+    const std::vector<int> owner = decimate_owners(run.comm.size, g);
+    const int dev_dim = eigh_device_dim(run.cfg);
+    int dmax = 0;
+    for (int s = 0; s < static_cast<int>(g.sq.size()); ++s) {
+        const int d = static_cast<int>(g.idx[s].size());
+        if (owner[s] == run.comm.rank && d >= dev_dim)
+            dmax = std::max(dmax, d);
+    }
+    return gpu_eigh_reserve(dmax);
+}
+
 namespace {
 
 // The roots of a state block, after the check of its weights.

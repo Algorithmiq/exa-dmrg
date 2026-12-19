@@ -116,6 +116,10 @@ std::size_t plan_pq_need_bytes(std::size_t total,
     return need + need / 4 + (std::size_t{512} << 20);
 }
 
+std::size_t plan_comps_room(std::size_t baseline, std::size_t device_total) {
+    return std::min(baseline / 4, device_total / 16);
+}
+
 bool plan_pq_resident(std::size_t total,
                       std::size_t owned,
                       std::size_t max_slab,
@@ -149,13 +153,23 @@ BondBudget plan_bond(const BondInputs& in, const PlannerKnobs& k, PlannerPolicy)
     const std::size_t cf = in.clean_free;
     b.window_budget = plan_window_budget(k);
     // Regions the plan reads nothing from leave the ledger: the A/B region is released, and the grow
-    // source parks (keep ≻ park: it is kept only when parking is off, read or out of host room).
+    // source parks when its room is needed (keep ≻ park): beside it the formed set would not stay
+    // resident, or U/V would get less than the largest chunk, or the solve runs tight. It is kept
+    // also when parking is off, read or out of host room.
     b.ab_release = !in.ab_used && k.ab_release != 0 && in.ab_region;
     if (b.ab_release)
         ext = minus(ext, in.ab_region);
     if (k.stash_park != 0 && in.stash > 0 && in.stash <= in.park_room && !in.stash_used) {
-        ext = minus(ext, in.stash);
-        b.park_stash = true;
+        const std::size_t op = up + in.formed_doubles;
+        const std::size_t fixed = (op + in.dav_reserve + psi_sig + kUvFloorPair) * sizeof(double) + ext;
+        const bool resident = !in.forms || cf == 0 || fixed + cf / 8 <= cf;
+        const bool fixed_uv = in.chunk_budget > 0 || k.gpu_chunk_doubles > 0;
+        const std::size_t reserve = std::max(op, in.dop_slot) + in.dav_reserve + psi_sig + ext / sizeof(double);
+        const bool full_uv = fixed_uv || plan_adaptive_uv(reserve, cf) >= static_cast<std::size_t>(kUvMax);
+        if (in.tight || !resident || !full_uv) {
+            ext = minus(ext, in.stash);
+            b.park_stash = true;
+        }
     }
     // The cre/des region: released by the configuration or when it holds an eighth of the device;
     // streamed when forced or when it holds an eighth of the device. Its operands are d_op copies
@@ -247,7 +261,7 @@ BondBudget plan_bond(const BondInputs& in, const PlannerKnobs& k, PlannerPolicy)
 BondAgreement::BondAgreement() {
     for (double& x : v)
         x = 0.0;
-    v[PLack] = v[QLack] = v[AbLack] = -1e300;
+    v[PLack] = v[QLack] = v[AbLack] = v[CompsLack] = -1e300;
 }
 
 BondAgreement agree_bond(const BondAgreement& local) {
@@ -336,6 +350,7 @@ BondBudget plan_agreed(const BondAgreement& a, const PlannerKnobs& k, PlannerPol
     b.p_resident = a.v[BondAgreement::PLack] > -1e299 && fits(a.v[BondAgreement::PLack], k.formpq_resident);
     b.q_resident = a.v[BondAgreement::QLack] > -1e299 && fits(a.v[BondAgreement::QLack], k.formpq_resident);
     b.ab_window_device = a.v[BondAgreement::AbLack] > -1e299 && a.v[BondAgreement::AbLack] <= 0.0;
+    b.comps_resident = a.v[BondAgreement::CompsLack] > -1e299 && a.v[BondAgreement::CompsLack] <= 0.0;
     return b;
 }
 

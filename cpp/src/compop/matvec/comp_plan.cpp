@@ -19,8 +19,10 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -29,6 +31,7 @@
 #include "compop/comm/mpi.hpp" // the rank count of the plan request
 #include "compop/matvec/budget.hpp"
 #include "compop/matvec/compiler.hpp"
+#include "compop/matvec/schedule.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/solver/davidson.hpp"
 #include "compop/store/operand.hpp"
@@ -65,52 +68,90 @@ OperandCensus operand_census(const ChainExpander& ex,
     c.forms = !h.comp_forms.empty();
     {
         std::unordered_map<const BlockSparseOp*, char> seen;
-        std::unordered_set<const double*> cd_seen;
         auto formed_op = [&](const BlockSparseOp* O) {
             return O->nblocks() && h.comp_forms.count(O->blk[0].data().data()) != 0;
         };
         const OperandResolver resolver(op_ctx);
-        auto count = [&](const BlockSparseOp* O) {
-            if (formed_op(O)) {
-                c.formed_doubles += O->velems();
-                return;
-            }
-            for (int x = 0; x < O->nblocks(); ++x) {
-                const OperandHandle oh = operand_handle(*O, x);
-                const std::size_t n = static_cast<std::size_t>(oh.size);
-                const OperandLoc loc = resolver.probe(oh);
-                if (loc.site == OperandSite::CdRegion || loc.site == OperandSite::CdStream) {
-                    // a streamed slot's offset in the layout stands in for its device address
-                    const double* slot = loc.site == OperandSite::CdRegion
-                                             ? loc.dev
-                                             : reinterpret_cast<const double*>(loc.stream_off + 1);
-                    if (cd_seen.insert(slot).second)
-                        c.cd_doubles += n;
-                    continue;
-                }
-                c.ab_used = c.ab_used || operand_in_ab_region(oh);
-                (loc.site == OperandSite::Upload ? c.up_doubles : c.ref_doubles) += n;
-            }
-        };
-        std::vector<const BlockSparseOp*> os;
+        // the distinct operators of the units, then their blocks' sites in parallel (the sums are counts)
+        std::vector<const BlockSparseOp*> ops, os;
         for (long t = 0; t < ex.size(); ++t) {
             os.clear();
             ex.operands(t, os);
             for (const BlockSparseOp* O : os)
                 if (seen.emplace(O, 0).second)
-                    count(O);
+                    ops.push_back(O);
         }
-    }
-    if (!c.ab_used)
-        for (const auto& kv : h.comp_forms) {
-            for (const FormEntry& r : kv.second)
-                if (operand_in_ab_region(source_operand(r))) {
-                    c.ab_used = true;
-                    break;
+        std::size_t up = 0, formed = 0, ref = 0;
+        bool ab = false;
+        std::vector<std::pair<const double*, std::size_t>> cd; // a cre/des slot and its size, once per hit
+#pragma omp parallel
+        {
+            std::vector<std::pair<const double*, std::size_t>> mine;
+#pragma omp for schedule(dynamic, 16) reduction(+ : up, formed, ref) reduction(|| : ab)
+            for (long k = 0; k < static_cast<long>(ops.size()); ++k) {
+                const BlockSparseOp* O = ops[static_cast<std::size_t>(k)];
+                if (formed_op(O)) {
+                    formed += O->velems();
+                    continue;
                 }
-            if (c.ab_used)
-                break;
+                for (int x = 0; x < O->nblocks(); ++x) {
+                    const OperandHandle oh = operand_handle(*O, x);
+                    const std::size_t n = static_cast<std::size_t>(oh.size);
+                    const OperandLoc loc = resolver.probe(oh);
+                    if (loc.site == OperandSite::CdRegion || loc.site == OperandSite::CdStream) {
+                        // a streamed slot's offset in the layout stands in for its device address
+                        mine.push_back({loc.site == OperandSite::CdRegion
+                                            ? loc.dev
+                                            : reinterpret_cast<const double*>(loc.stream_off + 1),
+                                        n});
+                        continue;
+                    }
+                    ab = ab || operand_in_ab_region(oh);
+                    (loc.site == OperandSite::Upload ? up : ref) += n;
+                }
+            }
+#pragma omp critical
+            cd.insert(cd.end(), mine.begin(), mine.end());
         }
+        std::unordered_set<const double*> cd_seen;
+        for (const auto& [slot, n] : cd)
+            if (cd_seen.insert(slot).second)
+                c.cd_doubles += n;
+        c.up_doubles += up;
+        c.formed_doubles += formed;
+        c.ref_doubles += ref;
+        c.ab_used = c.ab_used || ab;
+    }
+    // the forming sources, each once (many entries share a source): an entry per source index
+    std::vector<const FormEntry*> src;
+    if (!c.ab_used || stash) {
+        std::vector<const std::vector<FormEntry>*> lists;
+        for (const auto& kv : h.comp_forms)
+            lists.push_back(&kv.second);
+        std::vector<const FormEntry*> by_ix(h.comp_forms.src.size(), nullptr);
+#pragma omp parallel for schedule(dynamic, 16)
+        for (long k = 0; k < static_cast<long>(lists.size()); ++k)
+            for (const FormEntry& r : *lists[static_cast<std::size_t>(k)])
+                if (r.src_ix >= 0)
+                    std::atomic_ref<const FormEntry*>(by_ix[static_cast<std::size_t>(r.src_ix)])
+                        .store(&r, std::memory_order_relaxed);
+        for (const FormEntry* r : by_ix)
+            if (r)
+                src.push_back(r);
+    }
+    // the class entries read their stacked classes in place (the A/B region or the grow source)
+    for (const auto& kv : h.comp_forms)
+        for (const FormEntry& r : kv.second)
+            if (r.src_ix < 0) {
+                c.ab_used = true;
+                c.stash_used = c.stash_used || (stash && stash->holds(r.cls));
+            }
+    if (!c.ab_used)
+        for (const FormEntry* r : src)
+            if (operand_in_ab_region(source_operand(*r))) {
+                c.ab_used = true;
+                break;
+            }
     if (stash) {
         bool used = false;
         std::vector<const BlockSparseOp*> os;
@@ -121,16 +162,12 @@ OperandCensus operand_census(const ChainExpander& ex,
                 for (int x = 0; x < O->nblocks() && !used; ++x)
                     used = stash->has_own(operand_handle(*O, x));
         }
-        for (const auto& kv : h.comp_forms) {
+        for (const FormEntry* r : src) {
             if (used)
                 break;
-            for (const FormEntry& r : kv.second)
-                if (stash->has_own(source_operand(r))) {
-                    used = true;
-                    break;
-                }
+            used = stash->has_own(source_operand(*r));
         }
-        c.stash_used = used;
+        c.stash_used = c.stash_used || used;
     }
     return c;
 }
@@ -173,17 +210,32 @@ PlanBudget CompMatvec::plan_budget_for(bool tight, long n) const {
     return b1;
 }
 
-MatvecPlan CompMatvec::make_device_plan(bool tight) const {
+MatvecPlan CompMatvec::make_device_plan(bool tight, PlanBudget* deferred) const {
     if (!ex_)
         throw std::logic_error("CompMatvec: the plan of a bond that was not built");
-    ex_->prepare();
-    PlanBudget pb = plan_budget_for(tight, ex_->layout().total);
+    {
+        CProfScope _p("mvplan/prepare");
+        ex_->prepare();
+    }
+    PlanBudget pb = [&] {
+        CProfScope _c("mvplan/census");
+        return plan_budget_for(tight, ex_->layout().total);
+    }();
     if (roots() > 1) // U and V are held once per column
         pb.uv_budget = std::max(1L, pb.uv_budget / roots());
-    prepare_matvec_residency(*run_, pb);
+    if (deferred)
+        *deferred = pb;
+    else
+        prepare_matvec_residency(*run_, pb);
     MatvecPlan p = compile_plan(pb);
     p.released_bytes = pb.released;
+    // the pre-sums' gather groups need no device address: made here, beside the P/Q forming when the plan is
+    p.pre_gather = std::make_shared<const PreGather>(build_pre_gather(p));
     return p;
+}
+
+void CompMatvec::apply_deferred_residency() {
+    prepare_matvec_residency(*run_, deferred_budget_);
 }
 
 MatvecPlan CompMatvec::make_host_plan() const {
@@ -202,29 +254,36 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
     if (plan_batch_ > 0)
         pol.batch = plan_batch_; // the caller's override (set_plan_batch)
     // A stub reaching the content hash would read past its diagonal-only host buffer: the resolver
-    // throws for a stub that misses every resident set. The forming sources resolve against the
-    // bond's context chain only under the A/B host offload, where stub sources must find their
-    // resident device copies.
+    // throws for a stub that misses every resident set. The forming sources match by host buffer
+    // only (a stub source that misses every resident set throws in the executor's resolution).
     const OperandResolver resolver(op_ctx_);
-    const OperandResolver source_resolver(run_->cfg.ab_offload != 0 ? op_ctx_ : nullptr);
     CompileOperands operands;
     operands.resolver = &resolver;
-    operands.source_resolver = &source_resolver;
     operands.family = &h.op_family;
     operands.tag = &h.op_tag;
     FormingSet forming;
     forming.entries = &h.comp_forms;
     CompileStats st;
     MatvecPlan p = PlanCompiler(pol, operands, forming).compile(*ex_, pb, &st);
+    cprof_add("mvplan/expand", st.expand);
+    cprof_add("mvplan/place", st.place);
+    cprof_add("mvplan/write", st.write);
+    cprof_add("mvplan/forming", st.forming);
+    cprof_add("mvplan/expand-unit-max", st.unit_max);
+    cprof_add("mvplan/expand-unit-sum", st.unit_sum);
 
     if (prof_level() >= 3) // plan phase timings — deep debug only
         std::fprintf(stderr,
                      "    [debug] plan phase1(par) %.1f · phase2a(dedup) %.1f · phase2b(write) %.1f · "
-                     "forming(recipe) %.1f s\n",
+                     "forming(recipe) %.1f s · longest unit %.3f s of %.3f (%s, %zu entries)\n",
                      st.expand,
                      st.place,
                      st.write,
-                     st.forming);
+                     st.forming,
+                     st.unit_max,
+                     st.unit_sum,
+                     st.unit_max_id >= 0 ? ex_->describe(st.unit_max_id).c_str() : "-",
+                     st.unit_max_entries);
 
     if (run_->cfg.debug) { // host-memory breakdown of the per-bond GPU plan
         auto mb = [](std::size_t n, std::size_t sz) { return n * sz / 1048576.0; };
@@ -272,8 +331,8 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
         const std::uint64_t setH = hsec(Ls, false) * 31 + hsec(Rs, false);
         const std::uint64_t dimH = hsec(Ls, true) * 31 + hsec(Rs, true);
         std::fprintf(stderr,
-                     "    [debug] plan ML=%d MR=%d nterm=%d nL=%d nR=%d g1=%zu g2=%zu red=%zu nop=%zu "
-                     "setH=%016llx dimH=%016llx\n",
+                     "    [debug] plan ML=%d MR=%d nterm=%d nL=%d nR=%d g1=%zu g2=%zu red=%zu pre=%zu form=%zu "
+                     "cform=%zu fams=%zu nop=%zu setH=%016llx dimH=%016llx\n",
                      ML,
                      MR,
                      nterm,
@@ -282,6 +341,10 @@ MatvecPlan CompMatvec::compile_plan(const PlanBudget& pb) const {
                      p.g1.size(),
                      p.g2.size(),
                      p.red.size(),
+                     p.pre.size(),
+                     p.form.size(),
+                     p.cform.size(),
+                     p.fams.size(),
                      p.ops.size(),
                      static_cast<unsigned long long>(setH),
                      static_cast<unsigned long long>(dimH));

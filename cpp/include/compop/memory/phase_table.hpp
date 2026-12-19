@@ -68,7 +68,14 @@ inline constexpr LiveSet kBondLiveSets[] = {
      "cd release"},
     {"A/B window", MemTag::AbRegion, MemSpace::Device, phase_span(MemPhase::Hydrate, MemPhase::Predict), "ab release"},
     {"formed P/Q", MemTag::FormedPQ, MemSpace::Device, phase_span(MemPhase::FormPQ, MemPhase::Davidson), ""},
-    {"P/Q sources", MemTag::BondCtx, MemSpace::Device, phase_span(MemPhase::FormPQ, MemPhase::Davidson), ""},
+    {"formed comp-S",
+     MemTag::FormedPQ,
+     MemSpace::Device,
+     phase_span(MemPhase::CompS, MemPhase::Davidson),
+     "comps resident"},
+    // uploaded where the P/Q values form: after the comp-S forming when the matvec plan compiles
+    // beside the forming, unless the spin-adapted comp-S forming reads them first
+    {"P/Q sources", MemTag::BondCtx, MemSpace::Device, phase_span(MemPhase::FormPQ, MemPhase::Davidson), "plan async"},
     // the A/B stash: the incoming one until the grow, the outgoing one from it
     {"incoming stash", MemTag::Stash, MemSpace::Device, phase_span(MemPhase::Hydrate, MemPhase::Grow), "park"},
     {"parked stash", MemTag::Stash, MemSpace::Pinned, phase_span(MemPhase::Matvec, MemPhase::Grow), "park"},

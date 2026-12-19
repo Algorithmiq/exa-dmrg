@@ -28,6 +28,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/matvec/executor.hpp" // gpu_comp_take_key_flops
+#include "compop/memory/query.hpp"
 #include "compop/memory/report.hpp"
 #include "compop/memory/run_memory.hpp"
 #include "compop/util/bsprof.hpp"
@@ -207,6 +208,7 @@ void BondStep::bond(const Mirror& m, int b) {
     const auto now = steady_now;
     const bool prof = ctx_.prof.on();
     bond_dw_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's decimation
+    auto _bb = std::make_unique<CProfScope>("bond/begin");
     trace_bond_mark(sweep_, fwd, b);
     run_.begin_bond(m, b);
     rss_set_bond(b);
@@ -217,6 +219,8 @@ void BondStep::bond(const Mirror& m, int b) {
     ctx_.mem.phase(MemPhase::Hydrate);
     bond_e_ = std::numeric_limits<double>::quiet_NaN(); // set by this bond's solve
     const Snap bsnap = snap();
+    _bb.reset();
+    auto _bw = std::make_unique<CProfScope>("bond/warm");
     // OOC: reload this bond's cross-sweep warm start from disk — skipped when the White prediction
     // overwrites it anyway. A frozen half seeds only its first bond from the store (the retained
     // Ψ); every later bond must receive the transported state (ops.shape_of refuses an empty one).
@@ -235,11 +239,13 @@ void BondStep::bond(const Mirror& m, int b) {
     }
     else if (!store_)
         psi = StateBlock();
-    if (store_ && store_->ab_off()) {
+    _bw.reset();
+    if (store_ && (store_->ab_off() || store_->ab_device())) {
         // Hydrate the bond's A/B unless the device stash covers them: the just-grown side keeps its
         // stubs — every consumer (the matvec plan, the P/Q forming, the next grow's projection)
         // reads the resident device copies, which is the offload's RAM saving. The opposite side
-        // has no live stash and is hydrated per bond (a bounded transient, freed after the solve).
+        // has no live stash and is hydrated per bond (a bounded transient, freed after the solve);
+        // without the offload its A/B go from memory to the device window.
         RssPhase _h("hydrate");
         const bool cov = ops_.stash_covers(m.source(b));
         store_->hydrate_ab_bond(b >= 1 ? &store_->ensure_l(b - 1) : nullptr,
@@ -275,13 +281,17 @@ void BondStep::bond(const Mirror& m, int b) {
         }
         if (ctx_.cfg.debug && ctx_.comm.root())
             std::fprintf(stderr, "  [E] %c s=%d b=%d eb=%.10f\n", m.tag(), sweep_, b, bond_e_);
+        CProfScope _be("bond/energy");
         run_.bond_energy(m, b, eb, psi);
     }
-    ops_.release();
-    // The opposite block was only needed by the solve. Measuring: it stays live for the visit,
-    // which frees it.
-    if (!measuring_ && m.has_other(b))
-        ops_.free_block(!fwd, m.other(b));
+    {
+        CProfScope _br("bond/release");
+        ops_.release();
+        // The opposite block was only needed by the solve. Measuring: it stays live for the visit,
+        // which frees it.
+        if (!measuring_ && m.has_other(b))
+            ops_.free_block(!fwd, m.other(b));
+    }
     if (m.grows(b)) {
         double t0 = prof ? now() : 0;
         rss_phase_push("decimate");
@@ -382,6 +392,7 @@ void BondStep::bond(const Mirror& m, int b) {
                          q,
                          bond_e_);
     }
+    auto _bs = std::make_unique<CProfScope>("bond/save");
     rss_peaks_line(b);
     if (b == m.last() && ckpt_ && ckpt_->on())
         centre_ = psi; // the state the next half starts from
@@ -405,9 +416,17 @@ void BondStep::bond(const Mirror& m, int b) {
     }
     // Per-bond trim: the bond's freed transients (OOC deserialization, downloads, plan build) would
     // otherwise be retained by the glibc arena and stack into a host peak that dwarfs the live set.
+    // Below half the rank's host share the arena keeps them: the next bond reuses them without
+    // page faults.
+    _bs.reset();
     arrival_mark(ctx_, kArrSave);
-    malloc_trim_if_supported();
+    {
+        CProfScope _bt("bond/trim");
+        if (mem_host_trim_due())
+            malloc_trim_if_supported();
+    }
     arrival_mark(ctx_, kArrTrim);
+    CProfScope _bx("bond/tail");
     cost_dump_bond(ctx_, sweep_, m.tag(), b);
     if (store_)
         store_->drop(m.other_side(), m.other(b));
@@ -439,7 +458,7 @@ void BondStep::root_gap_check(const Mirror& m) {
     ctx_.mem.end_bond();
     ops_.begin_bond();
     ctx_.mem.phase(MemPhase::Hydrate);
-    if (store_->ab_off())
+    if (store_->ab_off() || store_->ab_device())
         store_->hydrate_ab_bond(b >= 1 ? &store_->ensure_l(b - 1) : nullptr,
                                 b - 1,
                                 false,

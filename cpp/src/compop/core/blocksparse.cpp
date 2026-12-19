@@ -19,6 +19,7 @@
 #include <algorithm>
 
 #include <map>
+#include <type_traits>
 #include <utility>
 
 namespace compop {
@@ -223,6 +224,33 @@ BlockSparseOp bs_diag_mul_left(const BlockSparseOp& D, const BlockSparseOp& O) {
         R.blk.push_back(std::move(m));
     }
     return R;
+}
+
+void bs_sort_blocks(BlockSparseOp& op) {
+    const std::size_t n = static_cast<std::size_t>(op.nblocks());
+    std::vector<std::size_t> ord(n);
+    for (std::size_t x = 0; x < n; ++x)
+        ord[x] = x;
+    const auto less = [&](std::size_t a, std::size_t b) {
+        return std::pair(op.bra[a], op.ket[a]) < std::pair(op.bra[b], op.ket[b]);
+    };
+    if (std::is_sorted(ord.begin(), ord.end(), less))
+        return;
+    std::sort(ord.begin(), ord.end(), less);
+    const auto permute = [&](auto& v) {
+        if (v.empty())
+            return;
+        std::remove_reference_t<decltype(v)> t;
+        t.reserve(n);
+        for (const std::size_t x : ord)
+            t.push_back(std::move(v[x]));
+        v = std::move(t);
+    };
+    permute(op.bra);
+    permute(op.ket);
+    permute(op.blk);
+    permute(op.vrows);
+    permute(op.vcols);
 }
 
 BlockSparseOp bs_stub_of(const BlockSparseOp& op, StubWhy why) {

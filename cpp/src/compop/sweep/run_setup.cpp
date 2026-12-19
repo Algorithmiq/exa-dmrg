@@ -26,6 +26,7 @@
 #include <omp.h>
 
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
+#include "compop/backend/kernels.hpp"
 #include "compop/backend/memory.hpp"
 #include "compop/comm/gpu_layout.hpp" // the device a rank takes when the caller chose none
 #include "compop/memory/capacity.hpp"
@@ -258,6 +259,9 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     }
     if (root && env->dist2d)
         std::fprintf(stderr, "[compop] 2D distribution: %s\n", env->dist2d->describe().c_str());
+    // The integrals the P/Q forming reads on the device, there before the memory is measured.
+    if (use_gpu)
+        gpu_ints_upload(fd);
     // The memory the run may use, measured once before the warm-up (one collective above one rank).
     {
         CapacityProbe probe;

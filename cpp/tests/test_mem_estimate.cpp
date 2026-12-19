@@ -44,6 +44,7 @@
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
 #include "compop/store/serialize.hpp"
+#include "compop/store/stack_layout.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/retained.hpp"
 #include "test_run.hpp"
@@ -104,6 +105,44 @@ void memo_keys() {
     CHECK(allowed_diag_doubles(r, vac, OpSymSet{OpSym{0, 0}}) == 1);
     CHECK(allowed_doubles(r, low, OpSymSet{OpSym{-2, -2}}) == 0);
     CHECK(allowed_blocks(r, low, OpSymSet{OpSym{0, 0}}) == 1);
+}
+
+// The stacked layout of Y's A/B (every operator with blocks): each block lies inside it at its
+// sector dims, no two blocks overlap, the classes tile the total, and the key order does not matter.
+StackLayout checked_stack_layout(const SymmetryRules& r, const RenormBlock& Y) {
+    std::vector<std::pair<OpKind, std::array<int, 4>>> keys;
+    for (const auto* st : {&Y.A, &Y.B})
+        for (const auto& kv : st->m)
+            if (kv.second.nblocks() > 0)
+                keys.push_back({st == &Y.A ? OpKind::A : OpKind::B, kv.first});
+    const StackLayout lay = stack_layout(r, Y.secs, keys);
+    std::vector<std::pair<OpKind, std::array<int, 4>>> rev(keys.rbegin(), keys.rend());
+    rev.insert(rev.end(), keys.begin(), keys.end()); // duplicates count once
+    const StackLayout lay2 = stack_layout(r, Y.secs, rev);
+    CHECK(lay2.total == lay.total);
+    std::vector<std::pair<long, long>> spans;
+    for (const auto* st : {&Y.A, &Y.B})
+        for (const auto& [k, op] : st->m)
+            for (int x = 0; x < op.nblocks(); ++x) {
+                const OpKind kind = st == &Y.A ? OpKind::A : OpKind::B;
+                const long off = lay.offset(kind, k, op.bra[x], op.ket[x]);
+                CHECK(off >= 0);
+                CHECK(off == lay2.offset(kind, k, op.bra[x], op.ket[x]));
+                CHECK(op.brows(x) == Y.secs[op.bra[x]].len && op.bcols(x) == Y.secs[op.ket[x]].len);
+                if (off >= 0)
+                    spans.push_back({off, off + static_cast<long>(op.brows(x)) * op.bcols(x)});
+            }
+    std::sort(spans.begin(), spans.end());
+    for (std::size_t i = 0; i + 1 < spans.size(); ++i)
+        CHECK(spans[i].second <= spans[i + 1].first);
+    CHECK(spans.empty() || spans.back().second <= static_cast<long>(lay.total));
+    std::size_t tiled = 0;
+    for (const StackClass& c : lay.classes) {
+        CHECK(c.base == tiled);
+        tiled += c.stride * c.members.size();
+    }
+    CHECK(tiled == lay.total);
+    return lay;
 }
 
 std::vector<int> complement(int K, int lo, int hi) {
@@ -297,6 +336,10 @@ void grown_estimates(const FCIDUMP& fd, const RetainedState& st) {
         CHECK(estimate_sh_slabs(r, sY, extY, 1L << 40).size() == 2);
         CHECK(estimate_grow_res_doubles(r, sX, sY, 1000) >= 2000);
         CHECK(estimate_stash_doubles(run, sY, 0, 1) >= store_velems(Y.A) + store_velems(Y.B));
+        const StackLayout lay = checked_stack_layout(r, Y);
+        report("stacked A/B (bound)", estimate_stash_doubles(run, sY, 0, 1), lay.total);
+        CHECK(estimate_stash_doubles(run, sY, 0, 1) >= lay.total);
+        CHECK(lay.total >= store_velems(Y.A) + store_velems(Y.B));
     }
 }
 
@@ -332,7 +375,7 @@ void device_estimates(const FCIDUMP& fd, const RetainedState& st) {
         const std::size_t est = estimate_stash_doubles(run, block_shape(r, Y, 'L'), 0, 1) * 8;
         report("A/B stash (bytes, bound)", est, stash.resident_bytes());
         CHECK(est >= stash.resident_bytes());
-        CHECK(stash.resident_bytes() == (store_velems(Y.A) + store_velems(Y.B)) * 8);
+        CHECK(stash.resident_bytes() == checked_stack_layout(r, Y).total * 8);
     }
 }
 

@@ -184,6 +184,41 @@ products of a term, or of a group of terms, from the same expansion
 
 </Callout>
 
+## Families of keys [#sec-mv-family]
+
+Many cost keys of a bond carry the same terms up to their operators, coefficients and dot values:
+the coupling $a^\dagger_i \otimes S'_i$ of orbital $i$, for example, has for every $i$ the same
+kinds of dots and the same spin labels. Its chains differ from key to key only in the operator
+blocks, the block sectors the operators occupy and the weights. The keys of one such structure (the
+same zero patterns of the coefficients and dots, so the same chains) form a **family**. The
+expansion enumerates the chains once, on operators with the union of the keys' block sectors, and
+records every weight as a sum of parts $a \, c_t \, D_1(i, j) \, D_2(k, l)$: $a$ the recoupling
+factor of a chain, $c_t$ the coefficient and $D_1$, $D_2$ the dots of its term. It repeats the chains
+for every key with that key's blocks and its weights, the parts contracted with the key's own
+coefficients and dots. A key without a block of the union runs a zero block in its place, so a
+family takes a key only while its zero blocks stay within a tenth of the elements of its keys' own
+blocks (the GEMMs on zero blocks are work the family adds). This removes most of the host work of
+the plan.
+
+The Abelian expansion forms families too. There a group of units (the dot-state transitions of
+the terms of one cost key) carries its weights $w = c_t \, D_1(c_1', c_1) \, D_2(c_2', c_2)$ only on
+the reductions and pre-sums, so the groups with the same transitions, flags, row restriction,
+operator sharing and block sectors form a family: the chains of its first group are the template,
+and every other group runs them with its own operator blocks, each weight its unit's $w$ times the
+template's sign. The block sectors must match exactly, so no zero blocks occur.
+
+<Callout title="In the code">
+
+`SU2ChainExpander::families` groups the key runs by their signature (the operators' kinds, the
+dots' shapes and zero patterns, the spin payload, the flags, the zero coefficients, the shared
+operators) and by the padding bound into family units of at most 64 keys;
+`SU2ChainExpander::expand_family` expands the chains on the union patterns and records the weight
+parts (`UnitChains::wpart`), `SU2ChainExpander::expand` repeats them for every key with its blocks
+or zero blocks and its weights, and `SU2TermCost::load` costs each family once, zero blocks
+included (the tuning key `matvec_family`).
+
+</Callout>
+
 ## One-leg terms of the pair coupling [#sec-mv-one-leg]
 
 A complementary operator $P_{ij}$ or $Q_{ij}$ (in SU(2) $P'^k_{ij}$, $Q'^k_{ij}$) also holds the

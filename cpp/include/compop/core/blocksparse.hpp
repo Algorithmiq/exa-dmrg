@@ -204,6 +204,8 @@ void bs_to_stub(BlockSparseOp& op, StubWhy why);
 // the GPU registry is the caller's business here — the payload does not die at this point. The
 // stub is the same operator: it carries op's identity.
 BlockSparseOp bs_stub_of(const BlockSparseOp& op, StubWhy why);
+// Orders the blocks of op by (bra, ket), the order of the stacked layouts and of their stubs.
+void bs_sort_blocks(BlockSparseOp& op);
 
 // Diagonal operator diag(d) (d length = basis dim) as block-sparse over `secs`.
 BlockSparseOp bs_diag(const std::vector<double>& d, const std::vector<SecRange>& secs);

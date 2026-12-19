@@ -18,19 +18,24 @@
 #include "compop/backend/gpu/util.hpp"
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/store/residency.hpp"
+#include "compop/util/cprof.hpp"
 
 #include "compop/backend/gpu/port.hpp"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include <omp.h>
 
 namespace compop {
 
@@ -273,6 +278,240 @@ __global__ void resident_red_gather_kernel(const double* const* s_ptr,
 }
 } // namespace
 
+namespace {
+// Row slices into a buffer (gpu_pack_slices): slice s adds w · rows [r0, r1) of op(block) at d, the memory at p
+// holding op(block) itself (rows × cols, row-major) or its transpose (cols × rows). A prefix table maps a work unit
+// to its slice: kRedChunk elements of a plain slice, one 32 × 32 tile of a transposed one.
+struct DevSlice {
+    const double* p;
+    double* d;
+    double w;
+    long rows, cols;
+    int r0, r1;
+};
+
+__device__ int slice_of(const long* pre, int n, long u) {
+    int lo = 0, hi = n - 1; // the last slice with pre[s] <= u
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) / 2;
+        if (pre[mid] <= u)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    return lo;
+}
+
+__global__ void pack_plain_kernel(const DevSlice* sl, const long* pre, int n, long nunit) {
+    for (long u = blockIdx.x; u < nunit; u += gridDim.x) {
+        const int s = slice_of(pre, n, u);
+        const DevSlice x = sl[s];
+        const long len = static_cast<long>(x.r1 - x.r0) * x.cols;
+        const long e0 = (u - pre[s]) * kRedChunk;
+        const long e1 = e0 + kRedChunk < len ? e0 + kRedChunk : len;
+        const double* src = x.p + static_cast<long>(x.r0) * x.cols;
+        for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x)
+            x.d[e] += x.w * src[e];
+    }
+}
+
+__global__ void pack_transposed_kernel(const DevSlice* sl, const long* pre, int n, long ntile) {
+    __shared__ double tile[32][33];
+    for (long t = blockIdx.x; t < ntile; t += gridDim.x) {
+        const int s = slice_of(pre, n, t);
+        const DevSlice x = sl[s];
+        const int R = x.r1 - x.r0, C = static_cast<int>(x.cols);
+        const int tiles_c = (C + 31) / 32;
+        const long lt = t - pre[s];
+        const int tr_ = static_cast<int>(lt / tiles_c), tc = static_cast<int>(lt % tiles_c);
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) { // read coalesced along r: element (r, c) = p[c · rows + r]
+            const int c = tc * 32 + i, r = tr_ * 32 + threadIdx.x;
+            tile[i][threadIdx.x] = (c < C && r < R) ? x.p[static_cast<long>(c) * x.rows + x.r0 + r] : 0.0;
+        }
+        __syncthreads();
+        for (int i = threadIdx.y; i < 32; i += blockDim.y) { // write coalesced along c
+            const int r = tr_ * 32 + i, c = tc * 32 + threadIdx.x;
+            if (r < R && c < C)
+                x.d[static_cast<long>(r) * C + c] += x.w * tile[threadIdx.x][i];
+        }
+        __syncthreads();
+    }
+}
+} // namespace
+
+void gpu_pack_slices(const std::vector<OperandHandle>& srcs,
+                     const std::vector<PackSlice>& slices,
+                     double* dst,
+                     const GpuBondCtx* ctx) {
+    if (slices.empty())
+        return;
+    if (!gpu_available())
+        throw std::runtime_error("gpu_pack_slices: no CUDA device available");
+    if (ctx)
+        ctx->ensure_uploaded();
+    // the sources' device copies (the lookups only read the resident sets), the rest uploaded in one copy
+    const OperandResolver resolver(ctx, /*streamed=*/false);
+    const long ns = static_cast<long>(srcs.size());
+    std::vector<const double*> sp(static_cast<std::size_t>(ns), nullptr);
+    std::vector<char> stored_tr(static_cast<std::size_t>(ns), 0), upload(static_cast<std::size_t>(ns), 0);
+    {
+        CProfScope _l("pack/locate");
+        std::exception_ptr err;
+#pragma omp parallel for schedule(static) if (ns > 4096)
+        for (long i = 0; i < ns; ++i) {
+            try {
+                const OperandLoc loc = resolver.locate(srcs[static_cast<std::size_t>(i)]);
+                stored_tr[static_cast<std::size_t>(i)] = loc.transposed ? 1 : 0;
+                if (loc.site != OperandSite::Upload)
+                    sp[static_cast<std::size_t>(i)] = loc.dev;
+                else
+                    upload[static_cast<std::size_t>(i)] = 1;
+            }
+            catch (...) {
+#pragma omp critical(pack_locate_err)
+                if (!err)
+                    err = std::current_exception();
+            }
+        }
+        if (err)
+            std::rethrow_exception(err);
+    }
+    std::vector<std::size_t> upoff(static_cast<std::size_t>(ns), 0);
+    std::size_t uptot = 0;
+    for (long i = 0; i < ns; ++i)
+        if (upload[static_cast<std::size_t>(i)]) {
+            upoff[static_cast<std::size_t>(i)] = uptot;
+            uptot += static_cast<std::size_t>(srcs[static_cast<std::size_t>(i)].size);
+        }
+    if (uptot) {
+        double* d_up = static_cast<double*>(res_get(0, uptot * sizeof(double)));
+        static std::vector<double> hop; // reused across calls (serial use, like the executor's staging)
+        hop.resize(uptot);
+#pragma omp parallel for schedule(dynamic, 64) if (ns > 128)
+        for (long i = 0; i < ns; ++i)
+            if (upload[static_cast<std::size_t>(i)]) {
+                const OperandHandle& h = srcs[static_cast<std::size_t>(i)];
+                std::copy(h.host, h.host + h.size, hop.begin() + static_cast<long>(upoff[static_cast<std::size_t>(i)]));
+            }
+        check_gpu(cudaMemcpy(d_up, hop.data(), uptot * sizeof(double), cudaMemcpyHostToDevice), "H2D pack sources");
+        for (long i = 0; i < ns; ++i)
+            if (upload[static_cast<std::size_t>(i)])
+                sp[static_cast<std::size_t>(i)] = d_up + upoff[static_cast<std::size_t>(i)];
+    }
+    CProfScope _k("pack/launch");
+    // plain slices (the memory holds op(block): the slice's rows follow one another) in chunks, the others in tiles
+    std::vector<DevSlice> plain, trans;
+    std::vector<long> ppre{0}, tpre{0};
+    for (const PackSlice& x : slices) {
+        const DevSlice d{sp[static_cast<std::size_t>(x.src)], dst + x.at, x.w, x.rows, x.cols, x.r0, x.r1};
+        if (x.tr == (stored_tr[static_cast<std::size_t>(x.src)] != 0)) {
+            plain.push_back(d);
+            ppre.push_back(ppre.back() + (static_cast<long>(x.r1 - x.r0) * x.cols + kRedChunk - 1) / kRedChunk);
+        }
+        else {
+            trans.push_back(d);
+            tpre.push_back(tpre.back() + static_cast<long>((x.r1 - x.r0 + 31) / 32) * ((x.cols + 31) / 32));
+        }
+    }
+    const std::size_t np = plain.size(), nt = trans.size();
+    const std::size_t o_pre = (np + nt) * sizeof(DevSlice);
+    const std::size_t bytes = o_pre + (np + nt + 2) * sizeof(long);
+    static std::vector<char> stage; // serial use
+    stage.resize(bytes);
+    std::memcpy(stage.data(), plain.data(), np * sizeof(DevSlice));
+    std::memcpy(stage.data() + np * sizeof(DevSlice), trans.data(), nt * sizeof(DevSlice));
+    std::memcpy(stage.data() + o_pre, ppre.data(), (np + 1) * sizeof(long));
+    std::memcpy(stage.data() + o_pre + (np + 1) * sizeof(long), tpre.data(), (nt + 1) * sizeof(long));
+    char* d_stage = static_cast<char*>(res_get(6, bytes));
+    check_gpu(cudaMemcpy(d_stage, stage.data(), bytes, cudaMemcpyHostToDevice), "H2D pack slices");
+    const DevSlice* d_plain = reinterpret_cast<const DevSlice*>(d_stage);
+    const DevSlice* d_trans = d_plain + np;
+    const long* d_ppre = reinterpret_cast<const long*>(d_stage + o_pre);
+    const long* d_tpre = d_ppre + np + 1;
+    if (np && ppre.back() > 0) {
+        pack_plain_kernel<<<static_cast<unsigned>(std::min<long>(ppre.back(), 131072)), 256>>>(d_plain,
+                                                                                               d_ppre,
+                                                                                               static_cast<int>(np),
+                                                                                               ppre.back());
+        check_gpu(cudaGetLastError(), "pack_plain_kernel");
+    }
+    if (nt && tpre.back() > 0) {
+        pack_transposed_kernel<<<static_cast<unsigned>(std::min<long>(tpre.back(), 131072)), dim3(32, 8)>>>(
+            d_trans,
+            d_tpre,
+            static_cast<int>(nt),
+            tpre.back());
+        check_gpu(cudaGetLastError(), "pack_transposed_kernel");
+    }
+}
+
+namespace {
+// V[v + e] = Ws[rows[r + e % n] · nsel + e / n] over the entries; a work unit = kRedChunk elements of one entry
+// (cpre: per entry its first unit).
+__global__ void gather_weights_kernel(double* V,
+                                      const double* Ws,
+                                      long nsel,
+                                      const int* rows,
+                                      const long* ent, // per entry: v, n, r
+                                      const long* cpre,
+                                      int nent,
+                                      long nunit) {
+    for (long u = blockIdx.x; u < nunit; u += gridDim.x) {
+        int lo = 0, hi = nent - 1; // the last entry with cpre[e] <= u
+        while (lo < hi) {
+            const int mid = (lo + hi + 1) / 2;
+            if (cpre[mid] <= u)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        const long v = ent[3L * lo], n = ent[3L * lo + 1], r = ent[3L * lo + 2];
+        const long len = n * nsel;
+        const long e0 = (u - cpre[lo]) * kRedChunk;
+        const long e1 = e0 + kRedChunk < len ? e0 + kRedChunk : len;
+        for (long e = e0 + threadIdx.x; e < e1; e += blockDim.x)
+            V[v + e] = Ws[static_cast<long>(rows[r + e % n]) * nsel + e / n];
+    }
+}
+} // namespace
+
+void gpu_gather_weights(double* V,
+                        const double* Ws,
+                        long nsel,
+                        const std::vector<int>& rows,
+                        const std::vector<std::array<long, 3>>& ents) {
+    if (ents.empty() || nsel == 0)
+        return;
+    if (!gpu_available())
+        throw std::runtime_error("gpu_gather_weights: no CUDA device available");
+    const std::size_t ne = ents.size();
+    std::vector<long> cpre(ne + 1, 0);
+    for (std::size_t e = 0; e < ne; ++e)
+        cpre[e + 1] = cpre[e] + (ents[e][1] * nsel + kRedChunk - 1) / kRedChunk;
+    // one staging upload: the entries, their unit prefix, the rows
+    const std::size_t o_pre = ne * 3 * sizeof(long), o_rows = o_pre + (ne + 1) * sizeof(long);
+    const std::size_t bytes = o_rows + rows.size() * sizeof(int);
+    static std::vector<char> stage; // serial use
+    stage.resize(bytes);
+    std::memcpy(stage.data(), ents.data(), ne * 3 * sizeof(long));
+    std::memcpy(stage.data() + o_pre, cpre.data(), (ne + 1) * sizeof(long));
+    std::memcpy(stage.data() + o_rows, rows.data(), rows.size() * sizeof(int));
+    char* d = static_cast<char*>(res_get(7, bytes));
+    check_gpu(cudaMemcpy(d, stage.data(), bytes, cudaMemcpyHostToDevice), "H2D weight rows");
+    if (cpre[ne] > 0) {
+        gather_weights_kernel<<<static_cast<unsigned>(std::min<long>(cpre[ne], 131072)), 256>>>(
+            V,
+            Ws,
+            nsel,
+            reinterpret_cast<const int*>(d + o_rows),
+            reinterpret_cast<const long*>(d),
+            reinterpret_cast<const long*>(d + o_pre),
+            static_cast<int>(ne),
+            cpre[ne]);
+        check_gpu(cudaGetLastError(), "gather_weights_kernel");
+    }
+}
+
 void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
                                const std::vector<int>& res_size,
                                const std::vector<ResidentGemm>& gemms,
@@ -284,7 +523,8 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
                                double* keep_dev,
                                const std::vector<std::array<long, 5>>& keep,
                                bool keep_only,
-                               const std::vector<std::pair<int, double*>>* route) {
+                               const std::vector<std::pair<int, double*>>* route,
+                               bool keep_device_only) {
     if (!gpu_available())
         throw std::runtime_error("gpu_resident_batched_gemm: no CUDA device available");
     ++g_res_calls;
@@ -329,17 +569,36 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     std::vector<std::size_t> upoff(ops.size(), 0); // d_op offset of the uploaded (non-ctx) blocks
     std::size_t uptot = 0;
     const OperandResolver resolver(ctx, /*streamed=*/false);
-    for (std::size_t i = 0; i < ops.size(); ++i) {
-        const OperandLoc loc = resolver.locate(ops[i]);
-        if (loc.transposed)
-            op_tr[i] = 1; // slot holds the block's transpose (des on its cre slot)
-        if (loc.site != OperandSite::Upload)
-            op_dptr[i] = loc.dev;
-        else {
+    // the lookups only read the resident sets: in parallel, the upload offsets after them
+    std::vector<char> upload(ops.size(), 0);
+    {
+        const long nops = static_cast<long>(ops.size());
+        std::exception_ptr err;
+#pragma omp parallel for schedule(static) if (nops > 4096)
+        for (long i = 0; i < nops; ++i) {
+            try {
+                const OperandLoc loc = resolver.locate(ops[static_cast<std::size_t>(i)]);
+                if (loc.transposed)
+                    op_tr[static_cast<std::size_t>(i)] = 1; // slot holds the block's transpose (des on its cre slot)
+                if (loc.site != OperandSite::Upload)
+                    op_dptr[static_cast<std::size_t>(i)] = loc.dev;
+                else
+                    upload[static_cast<std::size_t>(i)] = 1;
+            }
+            catch (...) {
+#pragma omp critical(resident_locate_err)
+                if (!err)
+                    err = std::current_exception();
+            }
+        }
+        if (err)
+            std::rethrow_exception(err);
+    }
+    for (std::size_t i = 0; i < ops.size(); ++i)
+        if (upload[i]) {
             upoff[i] = uptot;
             uptot += static_cast<std::size_t>(ops[i].size);
         }
-    }
     std::vector<std::size_t> resoff(res_size.size());
     std::size_t restot = 0;
     for (std::size_t j = 0; j < res_size.size(); ++j) {
@@ -576,17 +835,79 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     run_reduction(d_res, resoff, pre_reds, /*hp_bucket=*/4, static_cast<int>(res_size.size()));
 
     // Order GEMMs by (color, shape) so equal (color, transA, transB, m, n, k, beta) runs are
-    // contiguous and colors ascend (cross-color beta=1 accumulation is then ordered/safe).
+    // contiguous and colors ascend (cross-color beta=1 accumulation is then ordered/safe). The key packs
+    // into two words (dims below 2^20, beta 0 or 1), sorted with the GEMM's index; else by the tuple.
     const int N = static_cast<int>(gemms.size());
+    struct SortKey {
+        std::uint64_t color, shape;
+        int i;
+        bool same(const SortKey& o) const { return color == o.color && shape == o.shape; }
+        bool operator<(const SortKey& o) const {
+            return color != o.color ? color < o.color : shape != o.shape ? shape < o.shape : i < o.i;
+        }
+    };
+    const auto packs = [](const ResidentGemm& g) {
+        return g.m < (1 << 20) && g.n < (1 << 20) && g.k < (1 << 20) && g.color >= 0
+               && (g.beta == 0.0 || g.beta == 1.0);
+    };
+    bool packed = true;
+    for (const ResidentGemm& g : gemms)
+        packed = packed && packs(g);
+    std::vector<SortKey> sk(static_cast<std::size_t>(N));
+#pragma omp parallel for schedule(static) if (N > 65536)
+    for (int i = 0; i < N; ++i) {
+        const ResidentGemm& g = gemms[static_cast<std::size_t>(i)];
+        sk[static_cast<std::size_t>(i)] = {static_cast<std::uint64_t>(g.color),
+                                           (g.transA ? 1ull : 0ull) << 62 | (g.transB ? 1ull : 0ull) << 61
+                                               | static_cast<std::uint64_t>(g.m) << 40
+                                               | static_cast<std::uint64_t>(g.n) << 20 | static_cast<std::uint64_t>(g.k)
+                                               | (g.beta != 0.0 ? 1ull : 0ull) << 60,
+                                           i};
+    }
     auto key = [&](int i) {
         const ResidentGemm& g = gemms[i];
         return std::make_tuple(g.color, g.transA, g.transB, g.m, g.n, g.k, g.beta);
     };
     std::vector<int> ord(N);
-    for (int i = 0; i < N; ++i)
-        ord[i] = i;
     const double _hp_so = g_res_prof ? gemm_now() : 0.0;
-    std::sort(ord.begin(), ord.end(), [&](int a, int b) { return key(a) < key(b); });
+    if (packed) {
+        // in parallel: parts sorted on their own, then merged pairwise (the keys are distinct: the same order)
+        int nt = 1;
+#pragma omp parallel
+#pragma omp single
+        nt = omp_get_num_threads();
+        const long parts = std::min<long>(nt, N / 32768);
+        if (parts < 2)
+            std::sort(sk.begin(), sk.end());
+        else {
+            std::vector<long> b(static_cast<std::size_t>(parts) + 1);
+            for (long i = 0; i <= parts; ++i)
+                b[static_cast<std::size_t>(i)] = static_cast<long>(N) * i / parts;
+#pragma omp parallel for schedule(static)
+            for (long i = 0; i < parts; ++i)
+                std::sort(sk.begin() + b[static_cast<std::size_t>(i)], sk.begin() + b[static_cast<std::size_t>(i) + 1]);
+            for (long w = 1; w < parts; w *= 2) {
+#pragma omp parallel for schedule(dynamic, 1)
+                for (long i = 0; i < parts; i += 2 * w)
+                    if (i + w < parts)
+                        std::inplace_merge(sk.begin() + b[static_cast<std::size_t>(i)],
+                                           sk.begin() + b[static_cast<std::size_t>(i + w)],
+                                           sk.begin() + b[static_cast<std::size_t>(std::min(i + 2 * w, parts))]);
+            }
+        }
+        for (int i = 0; i < N; ++i)
+            ord[static_cast<std::size_t>(i)] = sk[static_cast<std::size_t>(i)].i;
+    }
+    else {
+        for (int i = 0; i < N; ++i)
+            ord[i] = i;
+        std::sort(ord.begin(), ord.end(), [&](int a, int b) { return key(a) < key(b); });
+    }
+    // whether the GEMMs at sorted positions a and b share their run
+    const auto same_run = [&](int a, int b) {
+        return packed ? sk[static_cast<std::size_t>(a)].same(sk[static_cast<std::size_t>(b)])
+                      : key(ord[a]) == key(ord[b]);
+    };
     if (g_res_prof)
         g_hp[2] += gemm_now() - _hp_so;
 
@@ -601,6 +922,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     hBp.resize(N);
     hCp.resize(N);
     auto pool_ptr = [&](int pool, int idx) -> const double* { return pool == 0 ? op_dptr[idx] : d_res + resoff[idx]; };
+#pragma omp parallel for schedule(static) if (N > 65536)
     for (int pos = 0; pos < N; ++pos) {
         const ResidentGemm& g = gemms[ord[pos]];
         hAp[pos] = pool_ptr(g.a_pool, g.a_idx);
@@ -627,7 +949,7 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
     const double tg = g_res_prof ? gemm_now() : 0.0;
     for (int r0 = 0; r0 < N;) {
         int r1 = r0 + 1;
-        while (r1 < N && key(ord[r1]) == key(ord[r0]))
+        while (r1 < N && same_run(r1, r0))
             ++r1;
         const ResidentGemm& g = gemms[ord[r0]];
         const int Ac = g.transA ? g.m : g.k, Bc = g.transB ? g.k : g.n;
@@ -791,6 +1113,12 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
             check_blas(cublasDaxpy(blas_handle(), out_size[i], &one, d_out + outoff[i], 1, r.second, 1), "route axpy");
             skip[i] = 1;
         }
+    }
+    if (keep_device_only && keep_dev && !keep.empty()) {
+        if (skip.empty())
+            skip.assign(out_size.size(), 0);
+        for (const auto& k : keep)
+            skip[static_cast<std::size_t>(k[0])] = 1;
     }
     const double td = g_res_prof ? gemm_now() : 0.0;
     download_blocks(out, out_size, d_out, outoff, skip.empty() ? nullptr : &skip);

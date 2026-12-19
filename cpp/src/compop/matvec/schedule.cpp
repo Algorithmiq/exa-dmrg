@@ -16,14 +16,19 @@
 // compiled plan, chunk by chunk.
 #include "compop/matvec/schedule.hpp"
 
+#include <omp.h>
+
 #include <algorithm>
 #include <cstdio>
+#include <memory>
+#include <numeric>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
 
 #include "compop/comm/mpi.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/cprof.hpp"
 
 namespace compop {
 
@@ -99,6 +104,19 @@ Key key_g2(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage
                   e.op_right ? e.k : e.cols);
 }
 
+// A run's shape from a DeviceBatched key.
+void set_shape(GemmRun& run, const Key& key) {
+    run.color = key.color;
+    run.op_left = key.left != 0;
+    run.trans = key.trans != 0;
+    run.m = key.m;
+    run.n = key.n;
+    run.k = key.k;
+    run.op_ld = key.opld;
+    run.x_ld = key.xld;
+    run.alpha = key.sgnbit ? -1.0 : 1.0;
+}
+
 // One chunk's runs and entry order, local to the chunk until the concatenation rebases them.
 struct Frag {
     std::vector<GemmRun> runs;
@@ -136,16 +154,8 @@ void stage_runs(ScheduleStrategy strategy, int lanes, int lo, int hi, KeyOf key_
         run.hi = run.lo + static_cast<int>(r1 - r0);
         run.lane = batched ? idx % lanes : 0;
         run.join = idx > 0 && key.color != f.runs.back().color;
-        if (batched) {
-            run.op_left = key.left != 0;
-            run.trans = key.trans != 0;
-            run.m = key.m;
-            run.n = key.n;
-            run.k = key.k;
-            run.op_ld = key.opld;
-            run.x_ld = key.xld;
-            run.alpha = key.sgnbit ? -1.0 : 1.0;
-        }
+        if (batched)
+            set_shape(run, key);
         for (std::size_t r = r0; r < r1; ++r)
             f.order.push_back(ent[r].second);
         f.runs.push_back(run);
@@ -164,7 +174,7 @@ struct RedFrag {
 };
 
 // red: the plan's reductions or its pre-sums (no windows).
-void reduce_runs(const std::vector<MatvecPlan::Red>& red, int lo, int hi, RedFrag& f) {
+void reduce_runs(const EntryVec<MatvecPlan::Red>& red, int lo, int hi, RedFrag& f) {
     std::unordered_map<int, int> gidx; // σ offset → group (first occurrence)
     std::vector<std::vector<int>> ent; // per group: the plan entries in plan order
     for (int i = lo; i < hi; ++i) {
@@ -229,21 +239,51 @@ void reduce_runs(const std::vector<MatvecPlan::Red>& red, int lo, int hi, RedFra
     }
 }
 
+// The pre-sums of one chunk: one run per slot, the slots and their entries in plan order (a slot's
+// entries follow one another, MatvecPlan::pre).
+void pre_runs(const EntryVec<MatvecPlan::Red>& pre, int lo, int hi, RedFrag& f) {
+    f.order.resize(static_cast<std::size_t>(hi - lo));
+    std::iota(f.order.begin(), f.order.end(), lo);
+    for (int i = lo; i < hi; ++i) {
+        const MatvecPlan::Red& e = pre[static_cast<std::size_t>(i)];
+        if (i == lo || e.s_off != pre[static_cast<std::size_t>(i) - 1].s_off) {
+            ReduceRun run;
+            run.s_off = e.s_off;
+            run.len = e.block_len();
+            run.lo = i - lo;
+            f.runs.push_back(run);
+        }
+        f.runs.back().hi = i - lo + 1;
+    }
+}
+
 } // namespace
+
+GemmRun entry_run(const MatvecPlan::G1& e, const OperandStorage& storage) {
+    GemmRun run;
+    set_shape(run, key_g1(e, storage));
+    return run;
+}
+
+GemmRun entry_run(const MatvecPlan& plan, const MatvecPlan::G2& e, const OperandStorage& storage) {
+    GemmRun run;
+    set_shape(run, key_g2(plan, e, storage));
+    return run;
+}
 
 std::array<long, 2> reduce_run_sizes(const MatvecPlan& plan) {
     std::array<long, 2> n{0, 0};
     for (const MatvecPlan::Chunk& ck : plan.chunks) {
         RedFrag f;
         reduce_runs(plan.red, ck.red_lo, ck.red_hi, f);
-        reduce_runs(plan.pre, ck.pre_lo, ck.pre_hi, f);
+        pre_runs(plan.pre, ck.pre_lo, ck.pre_hi, f);
         n[0] += static_cast<long>(f.order.size());
         n[1] += static_cast<long>(f.runs.size());
     }
     return n;
 }
 
-ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorage& st) const {
+ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorage& st, bool stages) const {
     ExecSchedule s;
     const int lanes = strategy_ == ScheduleStrategy::DeviceBatched ? std::max(1, lanes_) : 1;
     s.lanes = lanes;
@@ -300,6 +340,8 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
     for (int t = 0; t < 4 * nck; ++t) {
         const int c = t / 4;
         const MatvecPlan::Chunk& ck = plan.chunks[static_cast<std::size_t>(c)];
+        if (!stages)
+            continue;
         switch (t % 4) {
             case 0:
                 stage_runs(
@@ -323,7 +365,7 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
                 reduce_runs(plan.red, ck.red_lo, ck.red_hi, fr[static_cast<std::size_t>(c)]);
                 break;
             default:
-                reduce_runs(plan.pre, ck.pre_lo, ck.pre_hi, fp[static_cast<std::size_t>(c)]);
+                pre_runs(plan.pre, ck.pre_lo, ck.pre_hi, fp[static_cast<std::size_t>(c)]);
         }
     }
     s.g1_order.reserve(plan.g1.size());
@@ -366,6 +408,161 @@ ExecSchedule GemmScheduler::schedule(const MatvecPlan& plan, const OperandStorag
         ec.win_doubles = plan.form_resident ? 0 : ck.win_doubles;
     }
     return s;
+}
+
+PreGather build_pre_gather(const MatvecPlan& plan) {
+    PreGather pg;
+    if (plan.pre.empty())
+        return pg;
+    {
+        auto pre_scope = std::make_unique<CProfScope>("mvctor/pre-fill");
+        const long ne = static_cast<long>(plan.pre.size());
+        EntryVec<int>& voff = pg.voff;
+        EntryVec<double>& zeta = pg.zeta;
+        voff.resize(static_cast<std::size_t>(ne)); // filled below, in parallel
+        zeta.resize(static_cast<std::size_t>(ne));
+        // with them the slots' first entries (a slot's entries follow one another; a chunk starts a slot): one pass
+        // over the entries
+        EntryVec<char> head(static_cast<std::size_t>(ne));
+#pragma omp parallel for schedule(static)
+        for (long q = 0; q < ne; ++q) {
+            const MatvecPlan::Red& e = plan.pre[static_cast<std::size_t>(q)];
+            voff[static_cast<std::size_t>(q)] = static_cast<int>(e.from_psi ? e.v_off : ~e.v_off);
+            zeta[static_cast<std::size_t>(q)] = e.zeta;
+            head[static_cast<std::size_t>(q)] = q == 0 || e.s_off != plan.pre[static_cast<std::size_t>(q) - 1].s_off;
+        }
+        pre_scope = std::make_unique<CProfScope>("mvctor/pre-group");
+        // Each slot marked whether it continues the previous slot's group: the same length and sources, side by side
+        // in V, in parallel; then the groups of at most four slots in one pass over the slots. A slot matching its
+        // predecessor matches the group's first slot, so the groups are those of a pass that compares with the first.
+        const long nck = static_cast<long>(plan.chunks.size());
+        for (const MatvecPlan::Chunk& pc : plan.chunks)
+            if (pc.pre_lo < pc.pre_hi)
+                head[static_cast<std::size_t>(pc.pre_lo)] = 1;
+        // the slots' first entries, compacted in parallel (each thread its share, then its offset)
+        std::vector<int> first;
+        {
+            const int nt = omp_get_max_threads();
+            std::vector<long> cnt(static_cast<std::size_t>(nt) + 1, 0);
+#pragma omp parallel num_threads(nt)
+            {
+                const int t = omp_get_thread_num(), n = omp_get_num_threads();
+                const long q0 = ne * t / n, q1 = ne * (t + 1) / n;
+                long c = 0;
+                for (long q = q0; q < q1; ++q)
+                    c += head[static_cast<std::size_t>(q)];
+                cnt[static_cast<std::size_t>(t) + 1] = c;
+#pragma omp barrier
+#pragma omp single
+                {
+                    for (int x = 0; x < n; ++x)
+                        cnt[static_cast<std::size_t>(x) + 1] += cnt[static_cast<std::size_t>(x)];
+                    first.resize(static_cast<std::size_t>(cnt[static_cast<std::size_t>(n)]));
+                }
+                long w = cnt[static_cast<std::size_t>(t)];
+                for (long q = q0; q < q1; ++q)
+                    if (head[static_cast<std::size_t>(q)])
+                        first[static_cast<std::size_t>(w++)] = static_cast<int>(q);
+            }
+        }
+        const long ns = static_cast<long>(first.size());
+        const auto slot_hi = [&](long x) {
+            return x + 1 < ns ? first[static_cast<std::size_t>(x) + 1] : static_cast<int>(ne);
+        };
+        std::vector<char> joins(static_cast<std::size_t>(ns), 0);
+#pragma omp parallel for schedule(static)
+        for (long x = 1; x < ns; ++x) {
+            const int lo = first[static_cast<std::size_t>(x)], hi = slot_hi(x),
+                      plo = first[static_cast<std::size_t>(x) - 1];
+            const MatvecPlan::Red& e = plan.pre[static_cast<std::size_t>(lo)];
+            const MatvecPlan::Red& f = plan.pre[static_cast<std::size_t>(plo)];
+            joins[static_cast<std::size_t>(x)] =
+                e.block_len() == f.block_len() && hi - lo == lo - plo && e.s_off == f.s_off + f.block_len()
+                && std::equal(voff.begin() + lo, voff.begin() + hi, voff.begin() + plo);
+        }
+        // a chunk's first slot starts a chain of joined slots; greedy groups of four from a chain's start: a slot
+        // heads a group where its distance to the chain's start is a multiple of four. The chain starts by a
+        // max-scan in blocks (each block's own, then the carry of the blocks before it).
+        for (const MatvecPlan::Chunk& pc : plan.chunks)
+            if (pc.pre_lo < pc.pre_hi) {
+                const auto it = std::lower_bound(first.begin(), first.end(), pc.pre_lo);
+                joins[static_cast<std::size_t>(it - first.begin())] = 0;
+            }
+        std::vector<long> chain(static_cast<std::size_t>(ns));
+        {
+            const int nb = omp_get_max_threads();
+            std::vector<long> last(static_cast<std::size_t>(nb), -1);
+#pragma omp parallel for schedule(static, 1) num_threads(nb)
+            for (int bb = 0; bb < nb; ++bb) {
+                long c = -1;
+                for (long y = ns * bb / nb; y < ns * (bb + 1) / nb; ++y) {
+                    if (!joins[static_cast<std::size_t>(y)])
+                        c = y;
+                    chain[static_cast<std::size_t>(y)] = c;
+                }
+                last[static_cast<std::size_t>(bb)] = c;
+            }
+            long carry = -1;
+            for (int bb = 0; bb < nb; ++bb) {
+                const long y0 = ns * bb / nb, y1 = ns * (bb + 1) / nb;
+                if (carry >= 0)
+                    for (long y = y0; y < y1 && chain[static_cast<std::size_t>(y)] < 0; ++y)
+                        chain[static_cast<std::size_t>(y)] = carry;
+                if (last[static_cast<std::size_t>(bb)] >= 0)
+                    carry = last[static_cast<std::size_t>(bb)];
+            }
+        }
+        std::vector<char> ghead(static_cast<std::size_t>(ns));
+#pragma omp parallel for schedule(static)
+        for (long y = 0; y < ns; ++y)
+            ghead[static_cast<std::size_t>(y)] = (y - chain[static_cast<std::size_t>(y)]) % 4 == 0;
+        std::vector<long> heads;
+        for (long y = 0; y < ns; ++y)
+            if (ghead[static_cast<std::size_t>(y)])
+                heads.push_back(y);
+        const std::size_t ngr = heads.size();
+        std::vector<ReduceRun> gs(ngr);
+        std::vector<int> nt(ngr);
+#pragma omp parallel for schedule(static)
+        for (long g = 0; g < static_cast<long>(ngr); ++g) {
+            const long y = heads[static_cast<std::size_t>(g)];
+            const int lo = first[static_cast<std::size_t>(y)];
+            ReduceRun& run = gs[static_cast<std::size_t>(g)];
+            run.s_off = plan.pre[static_cast<std::size_t>(lo)].s_off;
+            run.len = plan.pre[static_cast<std::size_t>(lo)].block_len();
+            run.lo = lo;
+            run.hi = slot_hi(y);
+            nt[static_cast<std::size_t>(g)] = static_cast<int>(
+                (static_cast<std::size_t>(g) + 1 < ngr ? heads[static_cast<std::size_t>(g) + 1] : ns) - y);
+        }
+        pg.chunk.assign(static_cast<std::size_t>(nck), {0, 0});
+        for (long c = 0; c < nck; ++c) {
+            const MatvecPlan::Chunk& pc = plan.chunks[static_cast<std::size_t>(c)];
+            const auto at = [&](int e) {
+                return static_cast<int>(
+                    std::lower_bound(gs.begin(), gs.end(), e, [](const ReduceRun& r, int v) { return r.lo < v; })
+                    - gs.begin());
+            };
+            pg.chunk[static_cast<std::size_t>(c)] = {at(pc.pre_lo), at(pc.pre_hi)};
+        }
+        const std::size_t ng = gs.size();
+        std::vector<int>& gi = pg.gi;
+        gi.assign(6 * ng + 1, 0);
+        long acc_ch = 0;
+        for (std::size_t g = 0; g < ng; ++g) {
+            gi[g] = static_cast<int>(gs[g].s_off);
+            gi[ng + g] = gs[g].len;
+            gi[2 * ng + g] = gs[g].lo;
+            gi[3 * ng + g] = gs[g].hi;
+            gi[4 * ng + g] = static_cast<int>(acc_ch);
+            acc_ch += (gs[g].len + kPreChunk - 1) / kPreChunk;
+            pg.pairs += static_cast<double>(gs[g].len) * (gs[g].hi - gs[g].lo) * nt[g];
+        }
+        gi[5 * ng] = static_cast<int>(acc_ch);
+        std::copy(nt.begin(), nt.end(), gi.begin() + 5 * static_cast<long>(ng) + 1);
+        pg.runs = std::move(gs);
+    }
+    return pg;
 }
 
 } // namespace compop

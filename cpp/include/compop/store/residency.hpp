@@ -17,6 +17,7 @@
 #include "compop/backend/memory.hpp"
 #include "compop/store/operand.hpp"
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -26,6 +27,10 @@
 // and the park policy of the grow source.
 
 namespace compop {
+
+enum class OpKind;
+struct StackClass;
+struct StackLayout;
 
 // Per-bond device-resident operator context: the bond's stored operator blocks
 // uploaded once to a resident device buffer, then shared by the matvec and the grow (one upload/bond
@@ -46,6 +51,9 @@ public:
     // Register blocks for upload under their ids (a block without an id throws).
     void add(const std::vector<OperandHandle>& blocks);
     void ensure_uploaded() const; // force the lazy bulk H2D now (so it is timed as transfer, not host-prep)
+    // The same for this context and its parent chain (parked ones apart): device() then only reads, so
+    // several threads may look blocks up at once.
+    void ensure_chain_uploaded() const;
     // The device address of a block resident here, in the parent chain or a region (else nullptr),
     // and whether that slot holds it transposed (the adjoint view, register_resident).
     const double* device(const OperandHandle& h, bool* transposed = nullptr) const;
@@ -89,6 +97,19 @@ public:
     void unpark();
     bool parked() const;
     bool has_own(const OperandHandle& h) const; // resident in this context (no parent chain)
+    bool holds(const double* d) const;          // d lies in this context's own device buffer
+    // The stacked layout (stack_layout) of block blk's A/B, placed at `base` (doubles) in the resident
+    // buffer; dropped with the registry (alloc_resident, reset, release_buffer).
+    void set_stack(const BlockId& blk, std::shared_ptr<const StackLayout> layout, std::size_t base);
+    // The device address of operator (kind, key)'s member slot in a stacked layout of block blk held here,
+    // in the parent chain or the A/B region, and its class; nullptr when none holds it.
+    const double* stacked(const BlockId& blk,
+                          OpKind kind,
+                          const std::array<int, 4>& key,
+                          const StackClass** cls = nullptr) const;
+    // The device address of class (kind, s, t)'s member 0 in a stacked layout of block blk held as
+    // stacked(), and the class; nullptr when none holds it.
+    const double* stacked_class(const BlockId& blk, OpKind kind, int s, int t, const StackClass** cls) const;
     // The memory-ledger tag of the device buffer (BondCtx unless set); set before it is allocated.
     void set_mem_tag(MemTag tag);
 

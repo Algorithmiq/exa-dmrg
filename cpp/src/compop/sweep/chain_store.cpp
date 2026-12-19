@@ -59,7 +59,8 @@ ChainStore::ChainStore(const RunContext& ctx,
       weights_(std::move(weights)),
       use_ooc_(opts.ooc),
       ab_off_(opts.ooc && opts.gpu && opts.cfg.ab_offload != 0),
-      ab_device_(ab_off_ && cd_device_mode(ctx.cfg, ctx.comm.size)),
+      ab_device_(opts.gpu && cd_device_mode(ctx.cfg, ctx.comm.size)),
+      cre_classes_(ab_device_ && !cd_distributed(ctx.sym, ctx.comm.size)),
       prof_(ctx.prof.on()),
       tim_(ctx.prof.tim),
       shape_l_(K),
@@ -85,7 +86,8 @@ ChainStore::ChainStore(const RunContext& ctx,
             std::fprintf(stderr, "[compop] A/B host-offload: ON (stubs + pager spill)\n");
     }
     // Frozen-side A/B device window: the solve bond's non-stash side is hydrated disk->device
-    // instead of disk->host, so the host store keeps its stubs, and every consumer (P/Q forming,
+    // instead of disk->host (or uploaded from memory without the offload), so the host store keeps
+    // its stubs, and every consumer (P/Q forming,
     // comp-S forming, the matvec plan) references one resident copy through the run's region
     // fallback instead of re-staging the share per call.
     ab_ctx_.set_mem_tag(MemTag::AbRegion);
@@ -399,21 +401,36 @@ void ChainStore::hydrate_ab(RenormBlock& X, char side, int idx, bool stash_cover
         tim_.ooc_load += steady_now() - t0;
 }
 
-std::size_t ChainStore::ab_owned_doubles(const RenormBlock& X) const {
+StackLayout ChainStore::ab_stack_layout(const RenormBlock& X, bool ab, bool cre, const AbImageKeys* image) const {
     const Distribution& dist = ctx_.dist;
-    std::size_t d = 0;
-    for (const auto* st : {&X.A, &X.B})
-        for (const auto& kv : st->m) {
-            if (dist.distributed() && dist.owner(kv.second.id.get()) != dist.rank())
-                continue;
-            d += kv.second.velems();
-        }
-    return d;
+    std::vector<std::pair<OpKind, std::array<int, 4>>> keys;
+    if (ab && image)
+        keys = *image;
+    else if (ab)
+        for (const auto* st : {&X.A, &X.B})
+            for (const auto& kv : st->m) {
+                if (kv.second.nblocks() == 0 || (dist.distributed() && dist.owner(kv.second.id.get()) != dist.rank()))
+                    continue;
+                keys.push_back({st == &X.A ? OpKind::A : OpKind::B, kv.first});
+            }
+    if (cre)
+        for (std::size_t a = 0; a < X.cre.size() && a < X.e.orbs.size(); ++a)
+            for (int sp = 0; sp < n_one_channels(ctx_.sym); ++sp)
+                if (X.cre[a][static_cast<std::size_t>(sp)].nblocks() > 0)
+                    keys.push_back({OpKind::Cre, {X.e.orbs[a], 0, sp, 0}});
+    return stack_layout(ctx_.sym, X.secs, keys);
 }
 
 void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock* R, int ri, bool covR) {
     CProfScope _ab("ooc/ab-load");
-    RenormBlock* w[2] = {(L && L->ab_stub && !covL) ? L : nullptr, (R && R->ab_stub && !covR) ? R : nullptr};
+    // A stubbed block is read from its spill; a block in memory goes to the device window only.
+    const auto want = [&](RenormBlock* X, bool cov) {
+        return X && !cov && (X->ab_stub || (ab_device_ && (!X->A.m.empty() || !X->B.m.empty())));
+    };
+    RenormBlock* w[2] = {want(L, covL) ? L : nullptr, want(R, covR) ? R : nullptr};
+    // the blocks whose cre classes the window holds (a block the stash covers too)
+    const auto with_cre = [&](RenormBlock* X) { return cre_classes_ && X && X->dim() > 0 && !X->e.orbs.empty(); };
+    RenormBlock* c[2] = {with_cre(L) ? L : nullptr, with_cre(R) ? R : nullptr};
     const char ws[2] = {'L', 'R'};
     const int wi[2] = {li, ri};
     std::unique_ptr<AbPrefix> pre;
@@ -429,14 +446,20 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
     };
     ab_ctx_.release_buffer();
     ab_win_r_ = -100;
-    if (!w[0] && !w[1])
+    if (!w[0] && !w[1] && !c[0] && !c[1])
         return;
     bool dev = ab_device_;
+    StackLayout lay[2];
     std::size_t total = 0;
     if (dev) {
         for (int s = 0; s < 2; ++s)
-            if (w[s])
-                total += ab_owned_doubles(*w[s]);
+            if (w[s] || c[s]) {
+                // an image spill goes up whole: the window starts with the image's layout
+                const std::shared_ptr<const AbImageKeys> img =
+                    w[s] && w[s]->ab_stub ? pager->ab_image_keys(ws[s], wi[s]) : nullptr;
+                lay[s] = ab_stack_layout(w[s] ? *w[s] : *c[s], w[s] != nullptr, c[s] != nullptr, img.get());
+                total += lay[s].total;
+            }
         // The bond's plan decides (the window next to the retained d_op slot and a U/V floor on
         // every rank); without one the same rule on this rank's baseline. The host path is correct
         // either way.
@@ -459,14 +482,24 @@ void ChainStore::hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock*
     const double t0 = prof_ ? steady_now() : 0;
     ab_ctx_.alloc_resident(total);
     std::size_t cur = 0;
-    for (int s = 0; s < 2; ++s)
-        if (w[s]) {
+    for (int s = 0; s < 2; ++s) {
+        RenormBlock* X = w[s] ? w[s] : c[s];
+        if (!X)
+            continue;
+        if (w[s] && w[s]->ab_stub) {
             abw->wait(ws[s], wi[s]);       // the spill write must land first
             ooc->wait_saved(ws[s], wi[s]); // no mutation under the async block save
-            cur = pager->load_ab_device(ws[s], wi[s], *w[s], ab_ctx_, ab_ctx_.stash_buffer(), cur, pre_of(s));
+            pager->load_ab_device(ws[s], wi[s], *X, ab_ctx_, ab_ctx_.stash_buffer(), lay[s], cur, pre_of(s));
+            if (c[s])
+                upload_ab_device(*X, ab_ctx_, ab_ctx_.stash_buffer(), lay[s], cur, /*ab=*/false, /*cre=*/true);
         }
-    if (cur != total)
-        throw std::runtime_error("hydrate_ab_bond: the A/B spill stream does not match the owned share");
+        else {
+            upload_ab_device(*X, ab_ctx_, ab_ctx_.stash_buffer(), lay[s], cur, w[s] != nullptr, c[s] != nullptr);
+        }
+        const std::size_t n = lay[s].total;
+        ab_ctx_.set_stack(X->id, std::make_shared<const StackLayout>(std::move(lay[s])), cur);
+        cur += n;
+    }
     if (w[1])
         ab_win_r_ = ri;
     if (prof_)

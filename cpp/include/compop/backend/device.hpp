@@ -73,6 +73,9 @@ bool compop_park_fits(std::size_t bytes);
 // read as column-major, which equals the row-major bytes for a symmetric matrix. Returns false
 // without a device -- the caller falls back to the host eigh. Deterministic per device model.
 bool gpu_eigh(int n, const double* a, double* w, double* v);
+// Grows the buffers gpu_eigh keeps for the run to dimension n and returns the bytes they grew by (0
+// without a device or when they hold n already).
+std::size_t gpu_eigh_reserve(int n);
 
 // Block until the work queued on the default stream is done. Device launches are asynchronous, so
 // a wall-clock scope around them measures only the launch unless the scope also waits — call this

@@ -15,6 +15,7 @@
 #include "compop/backend/device.hpp"
 #include "compop/backend/transfer.hpp" // gpu_lane_download, gpu_upload_stage_* — the park and context copies
 #include "compop/store/residency.hpp"
+#include "compop/store/stack_layout.hpp"
 
 #include "compop/backend/gpu/internal.cuh"
 #include "compop/backend/gpu/util.hpp"
@@ -74,6 +75,13 @@ struct GpuBondCtx::Impl {
     // grow(b+1)'s projection references grow(b)'s device-resident A,B instead of re-staging and
     // re-uploading them (renormalized operators stay on the GPU across bonds).
     Impl* parent = nullptr;
+    // The stacked layouts of the A/B in the buffer (set_stack).
+    struct Stack {
+        BlockId blk;
+        std::size_t base;
+        std::shared_ptr<const StackLayout> layout;
+    };
+    std::vector<Stack> stacks;
     // The run's last-resort contexts (the per-bond distributed cre/des region and the frozen side's
     // A/B window, compop_residency()): every chain ends there, so the regions need no per-call-site
     // wiring. Guarded against self-lookup.
@@ -81,6 +89,7 @@ struct GpuBondCtx::Impl {
     ~Impl() { gpu_free(d); }
     void reset() {
         slots.clear();
+        stacks.clear();
         pending.clear();
         total = 0;
         uploaded = false;
@@ -134,6 +143,8 @@ struct GpuBondCtx::Impl {
             x.tr = false;
             return true;
         }
+        if (stacked_slot(c, h, x))
+            return true;
         if (!(h.id.op.view & kViewAdj) || h.off != 0)
             return false;
         OperandId plain = h.id;
@@ -146,6 +157,27 @@ struct GpuBondCtx::Impl {
         x.off = it->second.off;
         x.tr = true;
         return true;
+    }
+    // The slot of an A/B block of a block whose A/B sit here in a stacked layout (set_stack): its offset in
+    // the layout, no registry entry.
+    static bool stacked_slot(const Impl* c, const OperandHandle& h, Hit& x) {
+        const OpId& op = h.id.op;
+        if (c->stacks.empty() || op.view != kViewPlain || (op.fam != Fam::A && op.fam != Fam::B))
+            return false;
+        for (const Stack& st : c->stacks) {
+            if (!(st.blk == op.blk))
+                continue;
+            const long o = st.layout->offset(op.fam == Fam::A ? OpKind::A : OpKind::B,
+                                             {op.key[0], op.key[1], op.key[2], op.key[3]},
+                                             h.id.bra,
+                                             h.id.ket);
+            if (o < 0)
+                return false;
+            x.off = st.base + static_cast<std::size_t>(o) + static_cast<std::size_t>(h.off);
+            x.tr = false;
+            return true;
+        }
+        return false;
     }
     // The handle's slot along the walk. bind: the contexts are read (a parked one throws, pending
     // uploads go up first).
@@ -277,6 +309,7 @@ struct GpuBondCtx::Impl {
             check_gpu(cudaMemset(d, 0, doubles * sizeof(double)), "ctx zero stash");
         total = doubles;
         slots.clear();
+        stacks.clear();
         pending.clear();
         up_total = doubles;
         uploaded = true; // filled externally via D2D + register_resident — no host concat / H2D
@@ -318,6 +351,11 @@ void GpuBondCtx::add(const std::vector<OperandHandle>& b) {
 }
 void GpuBondCtx::ensure_uploaded() const {
     impl_->finalize();
+}
+void GpuBondCtx::ensure_chain_uploaded() const {
+    for (Impl* c = impl_; c; c = c->parent)
+        if (!c->parked)
+            c->finalize();
 }
 void GpuBondCtx::alloc_resident(std::size_t doubles) {
     impl_->alloc_resident(doubles);
@@ -385,7 +423,52 @@ const double* compop_ab_lookup(const OperandHandle& h, bool* transposed) {
     return GpuBondCtx::ab_lookup(h, transposed);
 }
 bool GpuBondCtx::empty() const {
-    return impl_->slots.empty();
+    return impl_->slots.empty() && impl_->stacks.empty();
+}
+void GpuBondCtx::set_stack(const BlockId& blk, std::shared_ptr<const StackLayout> layout, std::size_t base) {
+    impl_->stacks.push_back(Impl::Stack{blk, base, std::move(layout)});
+}
+const double* GpuBondCtx::stacked(const BlockId& blk,
+                                  OpKind kind,
+                                  const std::array<int, 4>& key,
+                                  const StackClass** cls) const {
+    const Impl::Hit h = impl_->walk([&](const Impl* c, bool region, Impl::Hit& x) {
+        for (const Impl::Stack& st : c->stacks) {
+            if (!(st.blk == blk))
+                continue;
+            const long m = st.layout->member_offset(kind, key, cls);
+            if (m < 0)
+                return false;
+            if (!region && c->parked)
+                throw std::runtime_error("GpuBondCtx: a parked context was read before unpark()");
+            x.off = st.base + static_cast<std::size_t>(m);
+            return true;
+        }
+        return false;
+    });
+    return h ? h.at->d + h.off : nullptr;
+}
+const double* GpuBondCtx::stacked_class(const BlockId& blk, OpKind kind, int s, int t, const StackClass** cls) const {
+    const Impl::Hit h = impl_->walk([&](const Impl* c, bool region, Impl::Hit& x) {
+        for (const Impl::Stack& st : c->stacks) {
+            if (!(st.blk == blk))
+                continue;
+            const StackClass* k = st.layout->find_class(kind, s, t);
+            if (!k)
+                return false;
+            if (!region && c->parked)
+                throw std::runtime_error("GpuBondCtx: a parked context was read before unpark()");
+            if (cls)
+                *cls = k;
+            x.off = st.base + k->base;
+            return true;
+        }
+        return false;
+    });
+    return h ? h.at->d + h.off : nullptr;
+}
+bool GpuBondCtx::holds(const double* d) const {
+    return impl_->d && d >= impl_->d && d < impl_->d + impl_->cap;
 }
 void GpuBondCtx::release_buffer() {
     impl_->release_buffer();

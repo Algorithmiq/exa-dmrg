@@ -152,6 +152,10 @@ public:
     // The doubles of the pinned host cache the executor of a rolling `plan` keeps its chunks' windows
     // in (the windows that fit the cache budget, in chunk order), without allocating it.
     static std::size_t form_cache_doubles(const MatvecPlan& plan);
+    // Whether the executor of `plan` runs its stages as fused tile programs, and the device bytes those
+    // programs take at most (the cut may merge blocks into fewer tiles), without building them.
+    static bool fused_issue(const MatvecPlan& plan);
+    static std::size_t tile_program_bytes(const MatvecPlan& plan);
     // The packed Ψ length (plan.total_psi == plan.total_sig for a bond matvec).
     int size() const override;
     // psi = packed input (plan.total_psi doubles, canonical order); sig = packed output

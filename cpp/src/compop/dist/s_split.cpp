@@ -205,10 +205,10 @@ SSplit place_s_parts(const SCost& cost,
 }
 
 bool s_split_at(int np, int n_keys, int s_split, const SymmetryRules& rules) {
-    if (s_split < 0)
-        s_split = rules.spin_adapted() ? 2 : 1;
     if (np <= 1 || s_split == 0)
         return false;
+    if (s_split < 0) // SU(2): its S couplings carry a large share of the matvec, whole keys balance from four a rank
+        return rules.spin_adapted() ? 4L * np > n_keys : np > n_keys;
     return s_split >= 2 || np > n_keys;
 }
 

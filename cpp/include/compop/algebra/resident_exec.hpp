@@ -15,6 +15,8 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -102,6 +104,91 @@ void gpu_resident_batched_gemm(const std::vector<OperandHandle>& ops,
                                // spans chunks sums up across calls) and excluded from the host
                                // download, so a distributed completion can run on the device
                                // (the grow's S/H) instead of the K·M² round-trip per bond.
-                               const std::vector<std::pair<int, double*>>* route = nullptr);
+                               const std::vector<std::pair<int, double*>>* route = nullptr,
+                               // true ⇒ the kept output blocks are left out of the download
+                               bool keep_device_only = false);
+
+// One row slice of gpu_pack_slices: dst[at + (r − r0) · cols + c] += w · op(srcs[src])(r, c) for r in [r0, r1) and
+// c < cols, op the block or (tr) its transpose, rows × cols.
+struct PackSlice {
+    int src = 0;
+    bool tr = false;
+    int r0 = 0, r1 = 0;
+    long rows = 0, cols = 0;
+    double w = 1.0;
+    long at = 0;
+};
+
+// Adds the slices into the device buffer dst, each into its own range. The sources are resolved on the device
+// (ctx, the run's regions; a slot that holds its block transposed is read so) and uploaded otherwise; a stub found
+// nowhere throws. One launch for the plain slices, one for the transposed ones. Throws without CUDA.
+void gpu_pack_slices(const std::vector<OperandHandle>& srcs,
+                     const std::vector<PackSlice>& slices,
+                     double* dst,
+                     const GpuBondCtx* ctx);
+
+// The forming's weight matrices from a compact table (form_group_columns): entry e = {v, n, r} fills
+// V[v + k · n + i] = Ws[rows[r + i] · nsel + k] for k < nsel, i < n — the weights of its n sources over the slab's
+// nsel outputs, read from the rows of the slab's distinct sources. One launch. Throws without CUDA.
+void gpu_gather_weights(double* V,
+                        const double* Ws,
+                        long nsel,
+                        const std::vector<int>& rows,
+                        const std::vector<std::array<long, 3>>& ents);
+
+// A family program: the projection of one member of an operator family, run for every member. Each operand
+// lives in a pool: shared by the members (an absolute device address) or per member, at an offset (doubles)
+// from the member's source slot, scratch or output slot.
+enum class FamPool : std::uint8_t { Shared, Src, Scratch, Out };
+// One product of a family program, row-major: alpha · op(A) · op(B) added to the block at (pc, oc) of
+// rows m, columns n (ldc = n). A shared operand's offset indexes FamProgram::shared.
+struct FamGemm {
+    FamPool pa = FamPool::Shared, pb = FamPool::Shared, pc = FamPool::Out;
+    bool ta = false, tb = false;
+    long oa = 0, ob = 0, oc = 0;
+    int m = 0, n = 0, k = 0;
+    double alpha = 1.0;
+};
+// A factor product before the member stages, one GEMM over a chunk of members: rows m of the chunk get
+// alpha · Σ_k W(k, col0 + m) · T(k, ·) (n columns) at offset oc of member m's scratch. W is K × ldw
+// row-major at offset ow of FamProgram::w; T is K rows of leading dimension ldt, at t, or (t null) at
+// offset ot of the packed sources.
+struct FamFac {
+    const double* t = nullptr;
+    long ot = 0, ldt = 0, ow = 0, oc = 0;
+    int ldw = 0, k = 0, n = 0;
+    double alpha = 1.0;
+};
+// One block of the packed sources: rows × cols doubles copied from src (null: zeros) to offset dst.
+struct FamPack {
+    const double* src;
+    long dst;
+    int rows, cols;
+};
+// Stage 1 writes the scratch, stage 2 reads it; a block of a stage is the sum of its products in their
+// order and is overwritten (stage 2 adds to its output blocks when accumulate is set). The factor products
+// (fac) run before stage 1, on the weights w and the sources, packed from `pack` when they are not in place.
+struct FamProgram {
+    std::vector<FamGemm> stage1, stage2;
+    std::vector<const double*> shared;
+    long scratch = 0; // doubles per member
+    std::vector<FamFac> fac;
+    std::vector<double> w;
+    std::vector<FamPack> pack;
+    long pack_doubles = 0;
+    bool accumulate = false;
+};
+// One program of a batch: the source and output slots of its members and its first weight column.
+struct FamCall {
+    const FamProgram* p = nullptr;
+    std::vector<const double*> src;
+    std::vector<double*> out;
+    int col0 = 0;
+};
+// Runs the calls in their order on the default stream: per call the program for members m with source
+// slot src[m] and output slot out[m], member m being column col0 + m of the factor weights, in member
+// chunks whose scratch fits `scratch_cap` doubles. One upload of all their tables, no wait for the
+// device. Throws without CUDA.
+void gpu_family_run_batch(const std::vector<FamCall>& calls, std::size_t scratch_cap);
 
 } // namespace compop

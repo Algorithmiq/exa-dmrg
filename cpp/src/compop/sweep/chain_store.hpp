@@ -79,6 +79,9 @@ public:
     bool ab_off() const { return ab_off_; }
     // The A/B window may be a device region.
     bool ab_device() const { return ab_device_; }
+    // The device A/B window also holds the cre of both blocks of the bond, stacked by class: the cre
+    // are complete on every rank (SU(2)) and the window is a device region.
+    bool cre_classes() const { return cre_classes_; }
     // From here on the isometry I/O counts toward the sweep's OOC timers.
     void set_sweep_phase() { sweep_phase_ = true; }
 
@@ -130,9 +133,9 @@ public:
     // when the device stash covers the block). `pre`: the spill's first bytes, read ahead.
     void hydrate_ab(RenormBlock& X, char side, int idx, bool stash_covered, const AbPrefix* pre = nullptr);
     // One bond's A/B window, both sides at once: device mode streams the spill files straight into
-    // the window (the host stays stubs); otherwise, or when the window would crowd the matvec pool,
-    // the stubs are hydrated in place. The previous bond's window is released either way. A spill
-    // read ahead for one of the two blocks is taken from memory; any other read ahead is dropped.
+    // the window (the host stays stubs) and uploads the A/B held in memory; otherwise, or when the
+    // window would crowd the matvec pool, the stubs are hydrated in place. The previous bond's window is released
+    // either way. A spill read ahead for one of the two blocks is taken from memory; any other read ahead is dropped.
     void hydrate_ab_bond(RenormBlock* L, int li, bool covL, RenormBlock* R, int ri, bool covR);
     // Read the A/B spill of (side, idx) into host memory in the background, for the hydration of a
     // later bond: at most one block's spill, and at most half the host room the rank has left (or
@@ -169,9 +172,10 @@ public:
     std::unique_ptr<AbPrefetch> abp;
 
 private:
-    // This rank's owned A/B share of block X (virtual doubles): what the spill of X holds, which
-    // sizes the device window the spill is read into.
-    std::size_t ab_owned_doubles(const RenormBlock& X) const;
+    // The stacked device layout of this rank's owned A/B of block X (what the spill of X holds), and
+    // with cre its cre classes: it sizes the device window the spill is read into and places its blocks.
+    // image: the keys of X's image spill, whose layout then holds the A/B.
+    StackLayout ab_stack_layout(const RenormBlock& X, bool ab, bool cre, const AbImageKeys* image = nullptr) const;
 
     // One entry of a warm start: rank 0 reads it and hands it to the others. Collective.
     bool load_entry(const std::string& tag, int b, DotBlockVec& out);
@@ -179,7 +183,7 @@ private:
     const RunContext& ctx_;
     int K_;
     std::vector<double> weights_;
-    bool use_ooc_, ab_off_, ab_device_, prof_;
+    bool use_ooc_, ab_off_, ab_device_, cre_classes_, prof_;
     SweepTimers& tim_;
     bool sweep_phase_ = false;
     std::vector<BlockShape> shape_l_, shape_r_;

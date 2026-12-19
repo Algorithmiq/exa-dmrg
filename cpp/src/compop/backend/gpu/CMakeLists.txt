@@ -16,6 +16,8 @@ target_sources(
     davidson.cu
     overlap.cu
     tile_check.cu
+    family_exec.cu
+    pq_weights.cu
 )
 target_sources(
   compop

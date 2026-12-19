@@ -68,12 +68,12 @@ private:
 class SU2TermCost {
 public:
     // h: the bond's coupled bases, sectors and target (its terms are not read); it must outlive the
-    // cost.
-    SU2TermCost(const SymmetryRules& rules, const CompH& h);
+    // cost. family: the plan forms families of runs (SU2ChainExpander::units).
+    SU2TermCost(const SymmetryRules& rules, const CompH& h, bool family = false);
     ~SU2TermCost();
     double flops(const HTerm& t) const;
     // Several terms as one unit (a run of one cost key), and a term list in the plan's units (by_key:
-    // runs of one cost key, else term by term).
+    // runs of one cost key, with family their families, else term by term).
     double flops(const std::vector<const HTerm*>& group) const;
     double load(const std::vector<const HTerm*>& terms, bool by_key) const;
     void s_rows(const HTerm& t, bool s_left, std::vector<double>& rows) const;
@@ -81,6 +81,7 @@ public:
 
 private:
     std::unique_ptr<SU2ChainExpander> ex_;
+    bool family_ = false;
 };
 
 } // namespace compop

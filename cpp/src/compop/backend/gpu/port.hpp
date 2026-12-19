@@ -87,22 +87,23 @@
 #define cudaGraphExecDestroy             hipGraphExecDestroy
 
 // BLAS.
-#define cublasHandle_t        hipblasHandle_t
-#define cublasStatus_t        hipblasStatus_t
-#define cublasOperation_t     hipblasOperation_t
-#define CUBLAS_STATUS_SUCCESS HIPBLAS_STATUS_SUCCESS
-#define CUBLAS_OP_N           HIPBLAS_OP_N
-#define CUBLAS_OP_T           HIPBLAS_OP_T
-#define cublasCreate          hipblasCreate
-#define cublasSetStream       hipblasSetStream
-#define cublasGetStream       hipblasGetStream
-#define cublasDgemm           hipblasDgemm
-#define cublasDgemmBatched    hipblasDgemmBatched
-#define cublasDgemv           hipblasDgemv
-#define cublasDaxpy           hipblasDaxpy
-#define cublasDcopy           hipblasDcopy
-#define cublasDscal           hipblasDscal
-#define cublasDnrm2           hipblasDnrm2
+#define cublasHandle_t            hipblasHandle_t
+#define cublasStatus_t            hipblasStatus_t
+#define cublasOperation_t         hipblasOperation_t
+#define CUBLAS_STATUS_SUCCESS     HIPBLAS_STATUS_SUCCESS
+#define CUBLAS_OP_N               HIPBLAS_OP_N
+#define CUBLAS_OP_T               HIPBLAS_OP_T
+#define cublasCreate              hipblasCreate
+#define cublasSetStream           hipblasSetStream
+#define cublasGetStream           hipblasGetStream
+#define cublasDgemm               hipblasDgemm
+#define cublasDgemmBatched        hipblasDgemmBatched
+#define cublasDgemmStridedBatched hipblasDgemmStridedBatched
+#define cublasDgemv               hipblasDgemv
+#define cublasDaxpy               hipblasDaxpy
+#define cublasDcopy               hipblasDcopy
+#define cublasDscal               hipblasDscal
+#define cublasDnrm2               hipblasDnrm2
 
 // Dense solver. The fill mode is used by the eigensolver only, so it maps to hipSOLVER's.
 #define cusolverDnHandle_t          hipsolverDnHandle_t

@@ -112,7 +112,8 @@ DenseMatrix comp_Q(const ExplicitBlock& X, const Integrals& ints, int i, int j, 
 // tolerance). a† adds (ΔN,Δ2Sz) = (+1, σ), with σ(↑)=+1, σ(↓)=−1.
 //   A=a†a† : (+2, σs+σt)   B=a†a : (0, σs−σt)   P=aa : (−2, −σs−σt)   S : (−1, −σs)
 //   Q = Σ_λ a†_λ a_λ − a†_t a_s : {(0,0), (0, σt−σs)}  (two shifts unless s=t)   H : (0,0)
-enum class OpKind { A, B, P, Q, S, H };
+//   Cre = a† : (+1, σs)
+enum class OpKind { A, B, P, Q, S, H, Cre };
 
 // 2Sz of a spin label: +1 for alpha (0), −1 for beta (1).
 inline int two_sz_of_spin(int s) {
@@ -138,6 +139,8 @@ inline OpSymSet op_sym(const SymmetryRules& rules, OpKind kind, int s, int t) {
                 return {OpSym{-1, 1}};
             case OpKind::H:
                 return {OpSym{0, 0}};
+            case OpKind::Cre:
+                return {OpSym{+1, 1}};
         }
         return {};
     }
@@ -160,6 +163,8 @@ inline OpSymSet op_sym(const SymmetryRules& rules, OpKind kind, int s, int t) {
         }
         case OpKind::H:
             return {OpSym{0, 0}};
+        case OpKind::Cre:
+            return {OpSym{+1, ss}};
     }
     return {};
 }
@@ -487,10 +492,15 @@ using AbOps = std::vector<std::pair<std::array<int, 5>, BlockSparseOp>>;
 using AbSink = std::function<void(AbOps&&)>;
 // The stash cap that stands for the budget (plan_stash_budget).
 constexpr std::size_t kStashByBudget = static_cast<std::size_t>(-1);
+struct StackLayout;
+// Takes the stash of a grow's A/B as one image instead of a spill: the device buffer, the stacked layout it
+// is placed by, and the grown block, whose A/B are offloaded stubs.
+using AbImage = std::function<void(const double* stash, const StackLayout& lay, const RenormBlock& Y)>;
 // Where the grown A/B of a device grow go.
 struct GrowAb {
     std::size_t stash_cap = kStashByBudget; // doubles the device stash may take
     const AbSink* sink = nullptr;           // the A/B the stash does not hold, streamed
+    const AbImage* image = nullptr;         // with the offload: the stashed A/B, spilled as an image
 };
 
 // The growth of X by site p on the device (grow_renorm_bs_gpu: X ⊗ p, grow_renorm_left_bs_gpu: p ⊗ X),

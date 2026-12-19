@@ -434,6 +434,7 @@ fits. The fast variant is always tried first:
 | incoming stash | stays on the device | parked in host memory during the solve | `stash_park` |
 | A/B window | on the device | in host memory | |
 | outputs of the $P$/$Q$ forming | on the device | in host memory | `formpq_resident` |
+| complementary $S$ formed before the matrix–vector product | on the device, up to a quarter of the free and a sixteenth of the whole device memory | in host memory, uploaded with the operands | |
 | grown pair operators | stay on the device as the outgoing stash | returned to host memory, or streamed to the spill file | `ab_stash_doubles` |
 | operands of the matrix–vector product | ordinary device memory | memory that the system pages between device and host | `gpu_managed` |
 | Davidson solver | on the device with the largest subspace that fits | on the device after the `cre`/`des` region was released, then on the host | `dav_reserve_dim` |
@@ -475,7 +476,7 @@ collected in
 [`cpp/src/compop/memory/planner.cpp`](https://github.com/Algorithmiq/exa-dmrg/blob/main/cpp/src/compop/memory/planner.cpp):
 `plan_bond` states all decisions of a bond in one place and is the reference the tests check
 the components against, `plan_pq_resident` and `plan_pq_need_bytes` decide the forming
-outputs, `plan_stash_budget` the stash, `plan_managed_op` the kind of memory, and
+outputs, `plan_comps_room` bounds the comp-S outputs, `plan_stash_budget` the stash, `plan_managed_op` the kind of memory, and
 `plan_window_budget`, `plan_pq_slab_budget`, `plan_comps_slab_budget`, `plan_grow_res_budget`
 and `plan_adaptive_uv` the budgets of [chapter 9](/theory/09-gpu). The result types are
 `BondBudget` and `SolvePlan`
@@ -501,8 +502,8 @@ bytes a variant lacks is positive on the rank where the variant does not fit, so
 value selects the economical variant for everyone as soon as one rank needs it.
 
 The first agreement takes place at the start of the bond and uses the forecast. It fixes
-whether the outputs of the $P$ and $Q$ forming stay on the device, whether the A/B window is a
-device region, and the sizes of the buffers through which the ranks exchange partial sums.
+whether the outputs of the $P$, $Q$ and $S$ forming stay on the device, whether the A/B window
+is a device region, and the sizes of the buffers through which the ranks exchange partial sums.
 
 The second agreement takes place before the solve, when every rank has compiled the plan of
 its matrix–vector product and knows what remains free. It fixes whether the Davidson solver

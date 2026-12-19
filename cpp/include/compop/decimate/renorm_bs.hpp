@@ -81,6 +81,9 @@ std::size_t rho_dense_doubles(const RunContext& run,
                               const DotBlockVec& psi,
                               const std::vector<SecRange>& blockSecs,
                               bool sys);
+// Grows the device eigensolver's buffers to this rank's largest sector of that decimation that it
+// solves, ahead of the density build; returns the bytes they grew by, which stay for the run.
+std::size_t decimate_eigh_reserve(const RunContext& run, const std::vector<SecRange>& blockSecs, bool sys);
 
 // Block-sparse decimation of the system (sys) or environment (env) side of the two-site state psi:
 // the reduced density matrix ρ = ΨΨᵀ (sys) / ΨᵀΨ (env) is built and diagonalized per sector of the

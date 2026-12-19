@@ -60,6 +60,8 @@ namespace compop {
 // maps (cre and S' keyed {i, 0}, the pairs {i, j, 2k, 0}); a device-formed factor is a compact
 // shell with its forming entries in comp_forms.
 
+class GpuBondCtx;
+
 // The complementary operators formed ahead of the build: the S' of both halves
 // (comp_S_facs_su2_gpu_reduced: the keys {i, 0} this rank owns with their factors, every other key
 // empty) and the block-level P'^k/Q'^k of the complementary half's block (form_comp_P/Q_gpu), which
@@ -70,6 +72,8 @@ struct SU2Formed {
     std::map<std::array<int, 2>, DotOp> s_sys, s_env;
     const OpStore<std::array<int, 4>>* P = nullptr;
     const OpStore<std::array<int, 4>>* Q = nullptr;
+    // the context of the stacked A/B classes: the pair sums of H are formed from them in place
+    const GpuBondCtx* ab_ctx = nullptr;
 };
 
 // Does the pair (sys entry, env entry) belong to the target sector?
@@ -112,6 +116,25 @@ double chain_weight_su2(const SymmetryRules& rules,
                         int lk,
                         int rb,
                         int rk);
+
+// The parts of chain_weight_su2: the dot elements the chain reads, D_1(d1a, d1b) and D_2(d2a, d2b) (−1: no dot),
+// and s = f1_sys · f1_env · f2 · JW; zero (s = 0) when the chain does not contribute for any coefficient and dot
+// values of the same pattern.
+struct ChainParts {
+    double s = 0.0;
+    int d1a = -1, d1b = -1, d2a = -1, d2b = -1;
+};
+ChainParts chain_parts_su2(const SymmetryRules& rules,
+                           const CompH& h,
+                           const HTerm& t,
+                           const CoupledEntry& e1,
+                           const CoupledEntry& e2,
+                           const CoupledEntry& o1,
+                           const CoupledEntry& o2,
+                           int lb,
+                           int lk,
+                           int rb,
+                           int rk);
 
 // The cross term of a sys factor s and an env factor e coupled to a scalar: coefficient sign times
 // both factor coefficients, the ranks and swap flags of the factors; env_odd: the sys|env coupling

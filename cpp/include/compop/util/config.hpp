@@ -110,10 +110,17 @@ struct Config {
     // of the complementary block, against pair sums formed on the normal half. -1 = where it applies fewer products
     // (and never with the matvec by cells), 0 = off, 1 = on wherever it applies.
     int matvec_one_leg = -1;
+    // COMPOP_MATVEC_FAMILY: the matvec expands the cost keys whose terms differ only in their operators, coefficients
+    // and dot values once and applies the chains to every key of the family with its own weights; 0 = every key on
+    // its own. -1/1 = on.
+    int matvec_family = -1;
     // COMPOP_MATVEC_FUSED: the device matvec runs each GEMM stage of a chunk as one tile kernel and stage 2 straight
     // into σ, the reduction included (applies of one column, plans without reduction windows); -1/1 = on, 0 = the
     // batched GEMMs, V and the reduction.
     int matvec_fused = -1;
+    // COMPOP_MATVEC_PLAN_ASYNC: the comp side's P/Q values form after the bond's terms, while the device matvec plan
+    // compiles on a thread of its own (it reads only their shells); -1/1 = on, 0 = the P/Q first, then the plan.
+    int matvec_plan_async = -1;
     // COMPOP_MATVEC_GRAPH: the device matvec launches each GEMM stage of a chunk as a CUDA graph captured once per bond
     // (the same kernels, one launch instead of one host call per batched GEMM). -1/1 = on, 0 = direct calls.
     int matvec_graph = -1;
@@ -127,7 +134,7 @@ struct Config {
     double owner_s_weight = 1.5;
     // COMPOP_S_SPLIT: split the matvec comp-S keys of a bond into parts by row sectors and place the
     // parts by cost: 0 = never, 1 = when the ranks outnumber the S keys of the bond, 2 = at every rank
-    // count above one, -1 = 2 in SU(2) and 1 in U(1).
+    // count above one, -1 = in SU(2) when a rank would hold fewer than four keys, as 1 in U(1).
     int s_split = -1;
     // COMPOP_S_SPLIT_PARTS: with the split on, cut every comp-S key into at least this many parts
     // where its rows and the ranks allow (0 = by cost alone).

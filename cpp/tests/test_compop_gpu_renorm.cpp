@@ -163,6 +163,37 @@ double cmp_facs(const DotOp& a, const DotOp& b) {
     }
     return d;
 }
+
+// The operator the factors stand for, Σ_f coeff_f · ref_f ⊗ dot_f (an oddL factor with the ket parity of the
+// block), dense; how it is split into factors does not matter.
+DenseMatrix fac_sum(const DotOp& o) {
+    DenseMatrix S;
+    for (const Fac& f : o.facs) {
+        if (f.ref().nblocks() == 0)
+            continue;
+        DenseMatrix B = f.ref().to_dense(o.secs, o.M, o.secs, o.M);
+        if (f.oddL)
+            for (const SecRange& r : o.secs)
+                if (r.q.n & 1)
+                    for (int i = 0; i < o.M; ++i)
+                        for (int c = r.start; c < r.start + r.len; ++c)
+                            B(i, c) = -B(i, c);
+        DenseMatrix K = kron(B, f.dot);
+        if (S.rows() == 0)
+            S = DenseMatrix(K.rows(), K.cols(), 0.0);
+        for (std::size_t e = 0; e < K.data().size(); ++e)
+            S.data()[e] += f.coeff * K.data()[e];
+    }
+    return S;
+}
+
+// The largest difference of the operators of a and b (fac_sum).
+double cmp_sum(const DotOp& a, const DotOp& b) {
+    const DenseMatrix x = fac_sum(a), y = fac_sum(b);
+    if (x.rows() != y.rows() || x.cols() != y.cols())
+        return -1.0;
+    return maxdiff(x, y);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -304,8 +335,9 @@ int main(int argc, char** argv) {
                 check_forming(kv.second, (nc ? ref.env.Q : ref.sys.Q).at(kv.first), hs);
         }
 
-        // The FOLDED block Hamiltonian H formed on the GPU == the CPU folded H (keep_h_fold=true),
-        // fac-for-fac.
+        // The FOLDED block Hamiltonian H formed on the GPU == the CPU folded H (keep_h_fold=true) as an operator:
+        // the GPU recipe shares its dots between pairs and carries the integrals as weights, so its factors split
+        // the same sum differently.
         const EnvDotOps Efh = build_env_dotblocks(test_run(),
                                                   Rb,
                                                   b + 1,
@@ -314,7 +346,7 @@ int main(int argc, char** argv) {
                                                   /*with_pairs=*/true,
                                                   /*only_h=*/false,
                                                   /*keep_h_fold=*/true);
-        const double dHe = cmp_facs(Efh.H, build_comp_H_facs_env_gpu(test_run(), Rb, b + 1, ints));
+        const double dHe = cmp_sum(Efh.H, build_comp_H_facs_env_gpu(test_run(), Rb, b + 1, ints));
         const SysDotOps Sfh = build_sys_dotblocks(test_run(),
                                                   L,
                                                   b,
@@ -322,7 +354,7 @@ int main(int argc, char** argv) {
                                                   /*with_factors=*/true,
                                                   /*with_pairs=*/true,
                                                   /*keep_h_fold=*/true);
-        const double dHs = cmp_facs(Sfh.H, build_comp_H_facs_sys_gpu(test_run(), L, b, ints));
+        const double dHs = cmp_sum(Sfh.H, build_comp_H_facs_sys_gpu(test_run(), L, b, ints));
 
         std::printf("bond %d: grow_sys=%.1e | grow_env=%.1e | formS(env=%.0e sys=%.0e) formH(env=%.0e sys=%.0e) "
                     "forms=%.0e\n",

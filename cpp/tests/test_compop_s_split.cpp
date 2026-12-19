@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <vector>
 
+#include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 
 using namespace compop;
@@ -60,6 +61,18 @@ std::vector<double> verify(const SCost& c, const SSplit& sp, int np) {
 } // namespace
 
 int main() {
+    // The default: SU(2) below four keys a rank, U(1) when the ranks outnumber the keys.
+    {
+        const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+        const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+        check(!s_split_at(1, 4, -1, su2) && !s_split_at(1, 4, 2, su2), "one rank never splits");
+        check(!s_split_at(4, 76, -1, su2), "SU(2) 19 keys a rank stay whole");
+        check(!s_split_at(19, 76, -1, su2), "SU(2) four keys a rank stay whole");
+        check(s_split_at(20, 76, -1, su2), "SU(2) below four keys a rank splits");
+        check(!s_split_at(76, 152, -1, u1) && s_split_at(153, 152, -1, u1), "U(1) splits above one key a rank");
+        check(s_split_at(2, 76, 2, su2) && !s_split_at(2, 76, 0, su2) && !s_split_at(2, 76, 1, su2),
+              "explicit settings");
+    }
     // 8 keys of 6 rows each, uneven rows.
     SCost c;
     for (int i = 0; i < 4; ++i)

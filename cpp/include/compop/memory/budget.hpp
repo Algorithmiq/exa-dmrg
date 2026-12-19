@@ -44,6 +44,7 @@ struct BondBudget {
     // The P/Q forming and the grow.
     bool p_resident = true;       // the formed P stay on the device
     bool q_resident = true;       // the formed Q stay on the device
+    bool comps_resident = false;  // the comp-S outputs formed before the matvec stay on the device
     long pq_slab_budget = 0;      // P/Q forming slab (doubles)
     long comps_slab_budget = 0;   // comp-S and grow S/H completion slab (doubles)
     long grow_res_budget = 0;     // grow executor result pool per chunk (doubles)

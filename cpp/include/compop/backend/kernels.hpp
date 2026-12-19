@@ -16,6 +16,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -24,6 +25,30 @@
 // and the dense GEMM batch of the decimation.
 
 namespace compop {
+
+struct FCIDUMP;
+
+// One weight column of the P/Q forming: sign · Σ_t c[t] · (pq|rs), the integral of term t taken in the
+// index order order[t] of the output (i, j) and the column's (k, l): 0 (ik|jl), 1 (il|kj), 2 (ij|kl), with
+// the electron spins s1[t], s2[t] (UHF). Each product and sum is rounded on its own.
+struct PQWCol {
+    int k = 0, l = 0;
+    double sign = 1.0;
+    double c[2] = {0.0, 0.0};
+    std::uint8_t order[2] = {0, 0};
+    std::uint8_t s1[2] = {0, 0}, s2[2] = {0, 0};
+    std::uint8_t nt = 1;
+};
+// The run's two-electron integrals on the device, for gpu_pq_weights; again only when they changed.
+void gpu_ints_upload(const FCIDUMP& fd);
+// W[m + nm·o] = Σ of member m's columns cols[first[m] .. first[m + 1]) at output o = outs[o] (orbitals
+// i, j), in their order, on the default stream.
+void gpu_pq_weights(double* W,
+                    int nm,
+                    const std::vector<int>& first,
+                    const std::vector<PQWCol>& cols,
+                    const std::vector<std::array<int, 2>>& outs,
+                    const FCIDUMP& fd);
 
 // Stack-GEMM support (the comp-S former in heff/comp_s): a grow-only scratch for the gathered stack and
 // the weight matrices, a batched block gather into it (segs = {dst_off, rows, cols, transpose};
@@ -54,6 +79,8 @@ double gpu_span_seconds();
 // Scatter-add of a piece product T[sum × nkeys] (column-major, ld = sum) into the slab region:
 // block b's rows [rowoff_b, rowoff_b + elems_b) of every key column k go to
 // out + dstoff_b + k·col_stride, scaled by alpha_b. One writer per element (deterministic).
+// tcols (optional): per block 0, or the columns c of a row-major block whose transpose goes out
+// (element r·c + j lands at j·(elems_b / c) + r).
 void gpu_stack_scatter(const std::vector<long>& rowoff,
                        const std::vector<int>& elems,
                        const std::vector<long>& dstoff,
@@ -62,7 +89,15 @@ void gpu_stack_scatter(const std::vector<long>& rowoff,
                        long ld_t,
                        int nkeys,
                        double* out,
-                       long col_stride);
+                       long col_stride,
+                       const std::vector<int>* tcols = nullptr);
+
+// Adds segment s's values (vals, the segments one after the other) onto the diagonal of the n_s × n_s
+// block at out + dstoff_s. The blocks must be distinct.
+void gpu_diag_add(double* out,
+                  const std::vector<long>& dstoff,
+                  const std::vector<int>& n,
+                  const std::vector<double>& vals);
 
 // A batch of dense row-major GEMMs with host operands, run on the device in one pass: register
 // the host blocks (uploaded once each), declare zero-initialized device outputs, queue

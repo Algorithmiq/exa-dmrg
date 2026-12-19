@@ -17,14 +17,19 @@
 #include "compop/matvec/compiler.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
+
+#include <omp.h>
 
 #include "compop/algebra/dotblocks.hpp" // FormEntry
 #include "compop/comm/mpi.hpp"
@@ -33,20 +38,21 @@
 #include "compop/matvec/expander.hpp"
 #include "compop/util/bsprof.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/cprof.hpp"
 
 namespace compop {
 
 namespace {
 
-// Content hash for the operator-block dedup: FNV-1a over ~64 evenly-spaced doubles + the size —
-// not the whole block (a full-block scan would be O(block) per operator and dominate the
-// sequential plan merge). A hash collision is still fully verified by a memcmp at the caller
-// (bit-identical dedup preserved); the sampling only risks a few extra memcmps (rare — distinct
-// operator blocks almost always differ in the 64-point sample). Small blocks (n<64) hash in full.
+// Content hash for the operator-block dedup: FNV-1a over 16 evenly-spaced doubles + the size —
+// not the whole block (each sample of a large block is a cache miss, and a full-block scan would
+// be O(block) per operator). A hash collision is still fully verified by a memcmp at the caller
+// (bit-identical dedup preserved); the sampling only risks a few extra memcmps, which stop at the
+// first difference. Small blocks (n<16) hash in full.
 std::uint64_t content_hash(const double* d, int n) {
     std::uint64_t h = 1469598103934665603ull ^ static_cast<std::uint64_t>(n);
     const auto* u = reinterpret_cast<const std::uint64_t*>(d);
-    const int S = n < 64 ? n : 64;
+    const int S = n < 16 ? n : 16;
     for (int i = 0; i < S; ++i) {
         const int idx = static_cast<int>(static_cast<long>(i) * n / S);
         h = (h ^ u[idx]) * 1099511628211ull;
@@ -62,8 +68,7 @@ public:
           content_(dedup == CompilePolicy::Dedup::Content),
           o_(o),
           forming_(forming),
-          resolver_(o.resolver ? *o.resolver : fallback_),
-          source_resolver_(o.source_resolver ? *o.source_resolver : fallback_) {}
+          resolver_(o.resolver ? *o.resolver : fallback_) {}
 
     // The slot of a unit's operand. Content dedup: a block that is formed or read in place from a
     // resident set gets its own slot and never joins a dedup bucket — its device copy is referenced
@@ -75,13 +80,14 @@ public:
         const auto it = idx_.find(ptr);
         if (it != idx_.end())
             return it->second;
-        if (!content_ || resolver_.site(oh, forming_.formed(ptr)) != OperandSite::Upload) {
+        const auto [up, hash] = probe(oh);
+        if (!up) {
             const int id = append(oh, true);
             idx_.emplace(ptr, id);
             return id;
         }
         const int size = static_cast<int>(oh.size);
-        std::vector<int>& bucket = buckets_[content_hash(ptr, size)];
+        std::vector<int>& bucket = buckets_[hash];
         for (int cand : bucket)
             if (!forming_.formed(p_.ops[cand].host) && p_.ops[cand].size == size
                 && std::memcmp(p_.ops[cand].host, ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
@@ -94,44 +100,86 @@ public:
         return id;
     }
 
-    // The slot of a forming source: like add, but never a formed block — the forming must read
-    // uploaded data, not a block written in the same pass. A source aliases a formed block either
-    // by content or by its host buffer (a unit operand that merged onto a formed block's content);
-    // both are skipped. A source read in place from a resident set gets its own slot; one that is
-    // only a source has no unit operand to merge with.
-    int add_source(const OperandHandle& oh) {
-        const double* ptr = oh.host;
-        const auto sit = src_.find(ptr);
-        if (sit != src_.end())
-            return sit->second;
-        const auto pit = idx_.find(ptr);
-        if (pit != idx_.end() && !p_.op_formed[pit->second]) {
-            src_.emplace(ptr, pit->second);
-            return pit->second;
-        }
-        if (!content_ || source_resolver_.site(oh) != OperandSite::Upload) {
-            const int id = append(oh, false);
-            p_.op_formed.push_back(0);
-            src_.emplace(ptr, id);
-            idx_.emplace(ptr, id);
-            return id;
-        }
-        const int size = static_cast<int>(oh.size);
-        std::vector<int>& bucket = buckets_[content_hash(ptr, size)];
-        for (int cand : bucket)
-            if (!p_.op_formed[cand] && p_.ops[cand].size == size
-                && std::memcmp(p_.ops[cand].host, ptr, static_cast<std::size_t>(size) * sizeof(double)) == 0) {
-                src_.emplace(ptr, cand);
-                return cand;
+    // The slots of distinct forming sources, in this order: never a formed block (the forming must read uploaded
+    // data, not a block written in the same pass). A source that is a unit operand already reads that slot, every
+    // other one gets a new slot. Matched by host buffer only: the sources are stored operator blocks, each in its
+    // own buffer. The lookups run in parallel; the table takes no further operands afterwards.
+    std::vector<int> add_sources(const std::vector<OperandHandle>& hs) {
+        const long n = static_cast<long>(hs.size());
+        std::vector<int> out(static_cast<std::size_t>(n), -1), fam(static_cast<std::size_t>(n), -1);
+#pragma omp parallel for schedule(static)
+        for (long i = 0; i < n; ++i) {
+            const OperandHandle& h = hs[static_cast<std::size_t>(i)];
+            const auto it = idx_.find(h.host);
+            if (it != idx_.end() && !p_.op_formed[static_cast<std::size_t>(it->second)]) {
+                out[static_cast<std::size_t>(i)] = it->second;
+                continue;
             }
-        const int id = append(oh, false);
-        p_.op_formed.push_back(0); // an uploaded forming source
-        bucket.push_back(id);
-        src_.emplace(ptr, id);
-        return id;
+            if (o_.family) {
+                const auto ff = o_.family->find(h.host);
+                if (ff != o_.family->end())
+                    fam[static_cast<std::size_t>(i)] = ff->second;
+            }
+        }
+        for (long i = 0; i < n; ++i) {
+            if (out[static_cast<std::size_t>(i)] >= 0)
+                continue;
+            const OperandHandle& h = hs[static_cast<std::size_t>(i)];
+            out[static_cast<std::size_t>(i)] = static_cast<int>(p_.ops.size());
+            p_.ops.push_back(h);
+            p_.op_formed.push_back(0); // an uploaded forming source
+            if (fam[static_cast<std::size_t>(i)] >= 0)
+                p_.op_fam[fam[static_cast<std::size_t>(i)]] += static_cast<int>(h.size);
+        }
+        return out;
+    }
+
+    // The sites and content hashes of the operands not in the table yet, worked out in parallel ahead of add,
+    // which then reads them (the slots come out the same). An operand whose site cannot be found is left to add,
+    // which reports it.
+    void prime(const std::vector<OperandHandle>& hs) {
+        std::vector<const OperandHandle*> todo;
+        for (const OperandHandle& h : hs)
+            if (!idx_.count(h.host) && primed_.emplace(h.host, Primed{}).second)
+                todo.push_back(&h);
+        std::vector<Primed> out(todo.size());
+#pragma omp parallel for schedule(dynamic, 64)
+        for (long i = 0; i < static_cast<long>(todo.size()); ++i) {
+            Primed& x = out[static_cast<std::size_t>(i)];
+            try {
+                x.up = up(*todo[static_cast<std::size_t>(i)]);
+                x.hash = x.up ? content_hash(todo[static_cast<std::size_t>(i)]->host,
+                                             static_cast<int>(todo[static_cast<std::size_t>(i)]->size))
+                              : 0;
+                x.ok = true;
+            }
+            catch (const std::exception&) {
+                x.ok = false;
+            }
+        }
+        for (std::size_t i = 0; i < todo.size(); ++i)
+            primed_[todo[i]->host] = out[i];
     }
 
 private:
+    // A primed operand: whether it uploads (and joins a content bucket), its content hash.
+    struct Primed {
+        bool ok = false, up = false;
+        std::uint64_t hash = 0;
+    };
+    // Whether an operand is uploaded with content dedup: by its site (formed blocks and resident sets apart).
+    bool up(const OperandHandle& oh) const {
+        return content_ && resolver_.site(oh, forming_.formed(oh.host)) == OperandSite::Upload;
+    }
+    // up and the content hash of an operand, primed or worked out here.
+    std::pair<bool, std::uint64_t> probe(const OperandHandle& oh) const {
+        const auto it = primed_.find(oh.host);
+        if (it != primed_.end() && it->second.ok)
+            return {it->second.up, it->second.hash};
+        const bool u = up(oh);
+        return {u, u ? content_hash(oh.host, static_cast<int>(oh.size)) : 0};
+    }
+
     // A new slot; its family counts toward op_fam (and, for a unit operand under an audit, op_fam_dbg).
     int append(const OperandHandle& oh, bool unit_operand) {
         const int id = static_cast<int>(p_.ops.size());
@@ -153,10 +201,9 @@ private:
     const FormingSet& forming_;
     const OperandResolver fallback_{nullptr};
     const OperandResolver& resolver_;
-    const OperandResolver& source_resolver_;
     std::unordered_map<const double*, int> idx_;                  // host buffer → slot
     std::unordered_map<std::uint64_t, std::vector<int>> buckets_; // content hash → candidate slots
-    std::unordered_map<const double*, int> src_;                  // forming source → its uploaded slot
+    std::unordered_map<const double*, Primed> primed_;            // unit operands, primed
 };
 
 // The forming entries: operands that are formed outputs (in `entries`) are marked formed (the
@@ -165,10 +212,7 @@ private:
 // only the forming-specific sources are appended, and the output upload becomes a device
 // reduction. A rolling plan then slices the per-chunk entries (cform) out of p.form, resolved to
 // window offsets.
-void wire_entries(MatvecPlan& p,
-                  const std::map<const double*, std::vector<FormEntry>>& entries,
-                  OperandTable& table,
-                  long persist_budget_doubles) {
+void wire_entries(MatvecPlan& p, const FormingEntries& entries, OperandTable& table, long persist_budget_doubles) {
     const int n0 = static_cast<int>(p.ops.size());
     p.op_formed.assign(n0, 0);
     // Pass A: mark every formed output first, so a forming source can never land on a formed
@@ -177,17 +221,89 @@ void wire_entries(MatvecPlan& p,
         if (entries.count(p.ops[i].host))
             p.op_formed[i] = 1;
     // Pass B: each formed block's reductions, contiguous per block; frange records its [lo, hi)
-    // range in p.form for the per-chunk slicing below.
-    std::unordered_map<int, std::pair<int, int>> frange;
-    for (int i = 0; i < n0; ++i) {
-        if (!p.op_formed[i])
-            continue;
-        const int lo = static_cast<int>(p.form.size());
-        for (const FormEntry& r : entries.at(p.ops[i].host))
-            p.form.push_back(
-                {i, table.add_source(source_operand(r)), r.w * r.scale, r.transpose ? 1 : 0, r.rows, r.cols});
-        frange.emplace(i, std::make_pair(lo, static_cast<int>(p.form.size())));
+    // range in p.form for the per-chunk slicing below. The sources enter the operand table in the
+    // order of their first use (as entry by entry would); the entries are then written in parallel.
+    std::vector<std::pair<int, const std::vector<FormEntry>*>> fo; // formed op → its entries
+    for (int i = 0; i < n0; ++i)
+        if (p.op_formed[i])
+            fo.push_back({i, &entries.at(p.ops[i].host)});
+    const long nfo = static_cast<long>(fo.size());
+    std::vector<long> eo(fo.size() + 1, 0);
+    for (std::size_t k = 0; k < fo.size(); ++k)
+        eo[k + 1] = eo[k] + static_cast<long>(fo[k].second->size());
+    // the first use of every source (its index in entries.src): the least entry position, by an atomic minimum
+    // per source (the threads take ranges of formed ops in order, so after its first touch a source is mostly
+    // read only); then the sources by that position
+    auto first_scope = std::make_unique<CProfScope>("mvplan/forming/first");
+    const std::size_t nsrc = entries.src.size();
+    constexpr long kUnused = std::numeric_limits<long>::max();
+    std::vector<long> first(nsrc, kUnused);
+#pragma omp parallel for schedule(static)
+    for (long k = 0; k < nfo; ++k) {
+        const std::vector<FormEntry>& v = *fo[static_cast<std::size_t>(k)].second;
+        for (std::size_t j = 0; j < v.size(); ++j) {
+            if (v[j].src_ix < 0)
+                continue; // a class entry reads its stacked class in place
+            const long pos = eo[static_cast<std::size_t>(k)] + static_cast<long>(j);
+            std::atomic_ref<long> f(first[static_cast<std::size_t>(v[j].src_ix)]);
+            long cur = f.load(std::memory_order_relaxed);
+            while (pos < cur && !f.compare_exchange_weak(cur, pos, std::memory_order_relaxed)) {
+            }
+        }
     }
+    // the entry at each used source's first position, in position order
+    std::vector<std::pair<long, int>> uses; // (first position, source index)
+    for (std::size_t i = 0; i < nsrc; ++i)
+        if (first[i] != kUnused)
+            uses.push_back({first[i], static_cast<int>(i)});
+    std::sort(uses.begin(), uses.end());
+    const auto entry_at = [&](long pos) {
+        const std::size_t k = static_cast<std::size_t>(std::upper_bound(eo.begin(), eo.end(), pos) - eo.begin() - 1);
+        return &(*fo[k].second)[static_cast<std::size_t>(pos - eo[k])];
+    };
+    first_scope.reset();
+    std::vector<int> slot(nsrc, -1); // source index → operand slot
+    {
+        CProfScope _t("mvplan/forming/table");
+        std::vector<OperandHandle> hs(uses.size());
+#pragma omp parallel for schedule(static)
+        for (std::size_t i = 0; i < uses.size(); ++i)
+            hs[i] = source_operand(*entry_at(uses[i].first));
+        const std::vector<int> ids = table.add_sources(hs);
+        for (std::size_t i = 0; i < uses.size(); ++i)
+            slot[static_cast<std::size_t>(uses[i].second)] = ids[i];
+    }
+    CProfScope _w("mvplan/forming/write");
+    const std::size_t base = p.form.size();
+    p.form.resize(base + static_cast<std::size_t>(eo.back()));
+#pragma omp parallel for schedule(dynamic, 16)
+    for (long k = 0; k < nfo; ++k) {
+        const auto& [i, v] = fo[static_cast<std::size_t>(k)];
+        MatvecPlan::Form* out = p.form.data() + base + eo[static_cast<std::size_t>(k)];
+        for (const FormEntry& r : *v)
+            *out++ = r.src_ix < 0 ? MatvecPlan::Form{i,
+                                                     -1,
+                                                     r.w * r.scale,
+                                                     r.transpose ? 1 : 0,
+                                                     r.rows,
+                                                     r.cols,
+                                                     r.cls,
+                                                     r.stride,
+                                                     r.woff,
+                                                     r.nm}
+                                  : MatvecPlan::Form{i,
+                                                     slot[static_cast<std::size_t>(r.src_ix)],
+                                                     r.w * r.scale,
+                                                     r.transpose ? 1 : 0,
+                                                     r.rows,
+                                                     r.cols};
+    }
+    p.form_w = entries.wcls;
+    std::unordered_map<int, std::pair<int, int>> frange;
+    for (std::size_t k = 0; k < fo.size(); ++k)
+        frange.emplace(fo[k].first,
+                       std::make_pair(static_cast<int>(base + static_cast<std::size_t>(eo[k])),
+                                      static_cast<int>(base + static_cast<std::size_t>(eo[k + 1]))));
     // Partial residency (rolling plan): the formed blocks with the largest window footprint (block
     // size × the chunk windows it appears in, the bytes every apply would form again) become formed
     // once by the executor ctor into their d_op slot (op_formed = 2) while the budget lasts; the
@@ -264,7 +380,8 @@ void wire_entries(MatvecPlan& p,
                     continue; // no contributions: the zeroed window slot is the value
                 for (int j = it->second.first; j < it->second.second; ++j) {
                     const MatvecPlan::Form& f = p.form[j];
-                    p.cform[o++] = {p.cwin_off[w], f.src_op, f.w, f.transpose, f.rows, f.cols};
+                    p.cform[o++] =
+                        {p.cwin_off[w], f.src_op, f.w, f.transpose, f.rows, f.cols, f.cls, f.stride, f.woff, f.nm};
                 }
             }
         }
@@ -301,6 +418,10 @@ void audit_operand(const ChainExpander& ex,
 
 } // namespace
 
+bool FormingSet::formed(const double* host) const {
+    return entries && entries->count(host) != 0;
+}
+
 OperandHandle source_operand(const FormEntry& e) {
     return {e.src, static_cast<long>(e.rows) * e.cols, e.src_stub, e.src_id};
 }
@@ -311,7 +432,7 @@ CompilePolicy compile_policy(const Config& cfg, const SymmetryRules& rules) {
     pol.batch = cfg.plan_batch > 0 ? cfg.plan_batch : 32768;
     pol.reserve = 1.2;
     pol.window = true;
-    pol.grain = 16;
+    pol.grain = 1; // the units come largest first: one at a time keeps the threads busy to the end
     pol.name = rules.spin_adapted() ? "su2" : "u1";
     pol.spin_adapted = rules.spin_adapted();
     return pol;
@@ -354,6 +475,8 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
     std::unordered_set<const double*> cseen;
     std::vector<int> cw_op;
     std::vector<long> cw_off;
+    std::unordered_set<long> csig; // the σ blocks the open chunk reduces into
+    p.red_groups = p.pre_groups = 0;
     auto close_chunk = [&] {
         MatvecPlan::Chunk ck{g1lo,
                              static_cast<int>(g1cnt),
@@ -380,6 +503,8 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         p.total_V = std::max(p.total_V, voff);
         uoff = voff = 0;
         cw = 0;
+        p.red_groups += static_cast<long>(csig.size());
+        csig.clear();
         cseen.clear();
         cw_op.clear();
         cw_off.clear();
@@ -396,14 +521,47 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         std::vector<UnitChains> tps(static_cast<std::size_t>(nb));
         const int grain = policy_.grain > 0 ? policy_.grain : 1;
         const double t_expand = timed ? bsprof_now() : 0.0;
-#pragma omp parallel for schedule(dynamic, grain)
-        for (long u = u0; u < u1; ++u) {
-            src.expand(u, tps[static_cast<std::size_t>(u - u0)]);
-            prune_chains(tps[static_cast<std::size_t>(u - u0)]);
-            order_chains(tps[static_cast<std::size_t>(u - u0)]);
+        // the units expand the largest first, so that a large one does not start last; they merge in their order
+        std::vector<long> by_work(static_cast<std::size_t>(nb));
+        std::vector<double> work(static_cast<std::size_t>(nb));
+        for (long i = 0; i < nb; ++i) {
+            by_work[static_cast<std::size_t>(i)] = i;
+            work[static_cast<std::size_t>(i)] = src.work(u0 + i);
         }
-        if (timed)
+        std::stable_sort(by_work.begin(), by_work.end(), [&](long x, long y) {
+            return work[static_cast<std::size_t>(x)] > work[static_cast<std::size_t>(y)];
+        });
+        std::vector<double> unit_s(timed ? static_cast<std::size_t>(nb) : 0, 0.0); // each unit's seconds
+        const auto run_unit = [&](long i) {
+            const double t_unit = timed ? bsprof_now() : 0.0;
+            const long u = u0 + by_work[static_cast<std::size_t>(i)];
+            UnitChains& tp = tps[static_cast<std::size_t>(u - u0)];
+            src.expand(u, tp);
+            if (!tp.ordered) {
+                prune_chains(tp);
+                order_chains(tp);
+            }
+            if (timed)
+                unit_s[static_cast<std::size_t>(i)] = bsprof_now() - t_unit;
+        };
+#pragma omp parallel for schedule(dynamic, grain)
+        for (long i = 0; i < nb; ++i)
+            run_unit(i);
+        if (timed) {
             st.expand += bsprof_now() - t_expand;
+            for (long i = 0; i < nb; ++i) {
+                const double t = unit_s[static_cast<std::size_t>(i)];
+                st.unit_sum += t;
+                if (t > st.unit_max) {
+                    st.unit_max = t;
+                    const long u = u0 + by_work[static_cast<std::size_t>(i)];
+                    const UnitChains& tp = tps[static_cast<std::size_t>(u - u0)];
+                    st.unit_max_id = u;
+                    st.unit_max_entries = (tp.g1.size() + tp.g2.size() + tp.red.size() + tp.pre.size())
+                                          * static_cast<std::size_t>(tp.members());
+                }
+            }
+        }
         // Reserve the entries once, extrapolated from the first pass: a reallocation near the
         // final size would itself be the peak.
         if (u0 == 0 && policy_.reserve > 0.0 && nb > 0) {
@@ -425,6 +583,12 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
         // operand i of unit k.
         std::vector<long> gmoff(static_cast<std::size_t>(nb));
         std::vector<int> gflat;
+        {
+            std::vector<OperandHandle> hs;
+            for (long k = 0; k < nb; ++k)
+                hs.insert(hs.end(), tps[k].ops.begin(), tps[k].ops.end());
+            table.prime(hs);
+        }
         for (long k = 0; k < nb; ++k) {
             gmoff[k] = static_cast<long>(gflat.size());
             for (const OperandHandle& oh : tps[k].ops) {
@@ -433,83 +597,147 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                 gflat.push_back(table.add(oh));
             }
         }
-        // Placement (sequential): each unit's chunk, its U/V bases and its entry offsets. A chunk
-        // is open once it holds any entry or extent: a unit with the identity on the R block writes
-        // no U, and a run of them must still close the chunk on its V extent and window; a unit
-        // whose stage-1 entries were all pruned keeps its U extent.
-        std::vector<long> baseU(static_cast<std::size_t>(nb)), baseV(static_cast<std::size_t>(nb));
-        std::vector<long> o1(static_cast<std::size_t>(nb)), o2(static_cast<std::size_t>(nb)),
-            orr(static_cast<std::size_t>(nb)), opre(static_cast<std::size_t>(nb));
+        // Placement (sequential): each unit's chunk, its U/V bases and its entry offsets; a family unit
+        // member by member, so a chunk may close between its members. A chunk is open once it holds any
+        // entry or extent: a unit with the identity on the R block writes no U, and a run of them must
+        // still close the chunk on its V extent and window; a unit whose stage-1 entries were all pruned
+        // keeps its U extent. Member mb[k] + m is member m of unit k (baseU, baseV and the entry offsets
+        // o1, o2, orr, opre).
+        std::vector<long> mb(static_cast<std::size_t>(nb) + 1, 0);
+        for (long k = 0; k < nb; ++k)
+            mb[static_cast<std::size_t>(k) + 1] = mb[static_cast<std::size_t>(k)] + tps[k].members();
+        const std::size_t nmem = static_cast<std::size_t>(mb[static_cast<std::size_t>(nb)]);
+        std::vector<long> baseU(nmem), baseV(nmem), o1(nmem), o2(nmem), orr(nmem), opre(nmem);
         for (long k = 0; k < nb; ++k) {
             const UnitChains& tp = tps[k];
             if (policy_.skip_empty && tp.empty())
                 continue;
             const int* gm = gflat.data() + gmoff[k];
-            long newf = 0; // the unit's formed blocks not yet in the chunk window
-            if (track_window)
-                for (const OperandHandle& oh : tp.ops)
-                    if (!cseen.count(oh.host) && forming_.formed(oh.host))
-                        newf += oh.size;
-            const bool open = g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || precnt > prelo || uoff > 0 || voff > 0;
-            if (open && (uoff + tp.uloc > budget || voff + tp.vloc > budget || cw + newf > form_budget))
-                close_chunk();
-            baseU[k] = uoff;
-            baseV[k] = voff;
-            uoff += tp.uloc;
-            voff += tp.vloc;
-            if (track_window)
-                for (std::size_t i = 0; i < tp.ops.size(); ++i)
-                    if (forming_.formed(tp.ops[i].host) && cseen.insert(tp.ops[i].host).second) {
-                        cw_op.push_back(gm[i]); // the first use in this chunk assigns the window offset
-                        cw_off.push_back(cw);
-                        cw += tp.ops[i].size;
+            const int nm = tp.members();
+            // a member's operands (a family's members hold the same number, one after the other)
+            const std::size_t nops = tp.ops.size() / static_cast<std::size_t>(nm);
+            const long n1 = static_cast<long>(tp.g1.size()), n2 = static_cast<long>(tp.g2.size()),
+                       nr = static_cast<long>(tp.red.size()), np = static_cast<long>(tp.pre.size());
+            // a member's σ blocks and pre-sum slots (a slot's entries follow one another)
+            std::vector<long> sblk;
+            for (const MatvecPlan::Red& e : tp.red)
+                sblk.push_back(e.s_off);
+            std::sort(sblk.begin(), sblk.end());
+            sblk.erase(std::unique(sblk.begin(), sblk.end()), sblk.end());
+            long slots = 0;
+            for (std::size_t x = 0; x < tp.pre.size(); ++x)
+                slots += x == 0 || tp.pre[x].s_off != tp.pre[x - 1].s_off ? 1 : 0;
+            long seg = -1; // the family segment of the open chunk
+            for (int m = 0; m < nm; ++m) {
+                const long ue = tp.uloc, ve = tp.vloc;
+                const std::size_t i0 = static_cast<std::size_t>(m) * nops, i1 = i0 + nops;
+                long newf = 0; // the member's formed blocks not yet in the chunk window
+                if (track_window)
+                    for (std::size_t i = i0; i < i1; ++i)
+                        if (!cseen.count(tp.ops[i].host) && forming_.formed(tp.ops[i].host))
+                            newf += tp.ops[i].size;
+                const bool open =
+                    g1cnt > g1lo || g2cnt > g2lo || redcnt > redlo || precnt > prelo || uoff > 0 || voff > 0;
+                if (open && (uoff + ue > budget || voff + ve > budget || cw + newf > form_budget)) {
+                    close_chunk();
+                    if (seg >= 0 && p.fams.back().nm < 2)
+                        p.fams.pop_back(); // one member in the closed chunk: plain entries
+                    seg = -1;
+                }
+                if (nm > 1) {
+                    if (seg < 0) {
+                        seg = static_cast<long>(p.fams.size());
+                        p.fams.push_back({static_cast<int>(p.chunks.size()),
+                                          0,
+                                          static_cast<int>(g1cnt),
+                                          static_cast<int>(n1),
+                                          static_cast<int>(g2cnt),
+                                          static_cast<int>(n2),
+                                          static_cast<int>(redcnt),
+                                          static_cast<int>(nr),
+                                          static_cast<int>(precnt),
+                                          static_cast<int>(np),
+                                          ue,
+                                          ve});
                     }
+                    ++p.fams[static_cast<std::size_t>(seg)].nm;
+                }
+                const std::size_t mi = static_cast<std::size_t>(mb[static_cast<std::size_t>(k)] + m);
+                baseU[mi] = uoff;
+                baseV[mi] = voff;
+                o1[mi] = g1cnt;
+                o2[mi] = g2cnt;
+                orr[mi] = redcnt;
+                opre[mi] = precnt;
+                uoff += ue;
+                voff += ve;
+                if (track_window)
+                    for (std::size_t i = i0; i < i1; ++i)
+                        if (forming_.formed(tp.ops[i].host) && cseen.insert(tp.ops[i].host).second) {
+                            cw_op.push_back(gm[i]); // the first use in this chunk assigns the window offset
+                            cw_off.push_back(cw);
+                            cw += tp.ops[i].size;
+                        }
+                g1cnt += n1;
+                g2cnt += n2;
+                redcnt += nr;
+                precnt += np;
+                csig.insert(sblk.begin(), sblk.end());
+                p.pre_groups += slots;
+            }
+            if (seg >= 0 && p.fams.back().nm < 2)
+                p.fams.pop_back();
             if (cost) {
                 double f = 0.0;
                 for (const auto& g : tp.g1)
                     f += 2.0 * g.rows * g.cols * g.k;
                 for (const auto& g : tp.g2)
                     f += 2.0 * g.rows * g.cols * g.k;
+                f *= nm;
                 const int key = src.cost_key(u0 + k);
                 if (p.key_flops.empty() || p.key_flops.back().first != key)
                     p.key_flops.push_back({key, 0.0});
                 p.key_flops.back().second += f;
             }
             p.sub_blocks = p.sub_blocks || tp.sub_blocks;
-            o1[k] = g1cnt;
-            o2[k] = g2cnt;
-            orr[k] = redcnt;
-            opre[k] = precnt;
-            if (units)
-                p.units.push_back({g1cnt, g2cnt, redcnt});
-            g1cnt += static_cast<long>(tp.g1.size());
-            g2cnt += static_cast<long>(tp.g2.size());
-            redcnt += static_cast<long>(tp.red.size());
-            precnt += static_cast<long>(tp.pre.size());
+            if (units) {
+                const std::size_t mi = static_cast<std::size_t>(mb[static_cast<std::size_t>(k)]);
+                p.units.push_back({o1[mi], o2[mi], orr[mi]});
+            }
         }
         if (timed)
             st.place += bsprof_now() - t_place;
-        // Write (parallel): every unit's entries, remapped to the chunk's U/V and the table's slots,
-        // into its disjoint range. resize default-constructs the slots, each overwritten here.
+        // Write (parallel over the members): every member's entries, remapped to the chunk's U/V and the
+        // table's slots, into its disjoint range; a family member's from the template with its operands
+        // and weights. resize default-constructs the slots, each overwritten here.
         p.g1.resize(static_cast<std::size_t>(g1cnt));
         p.g2.resize(static_cast<std::size_t>(g2cnt));
         p.red.resize(static_cast<std::size_t>(redcnt));
         p.pre.resize(static_cast<std::size_t>(precnt));
+        std::vector<long> unit_of(nmem);
+        for (long k = 0; k < nb; ++k)
+            std::fill(unit_of.begin() + mb[static_cast<std::size_t>(k)],
+                      unit_of.begin() + mb[static_cast<std::size_t>(k) + 1],
+                      k);
         const double t_write = timed ? bsprof_now() : 0.0;
-#pragma omp parallel for schedule(dynamic, 16)
-        for (long k = 0; k < nb; ++k) {
+#pragma omp parallel for schedule(dynamic, grain)
+        for (long mi = 0; mi < static_cast<long>(nmem); ++mi) {
+            const long k = unit_of[static_cast<std::size_t>(mi)];
             const UnitChains& tp = tps[k];
             if (tp.empty())
                 continue;
-            const long bU = baseU[k], bV = baseV[k];
-            const int* gm = gflat.data() + gmoff[k];
-            long w = o1[k];
+            const int nm = tp.members();
+            const long m = mi - mb[static_cast<std::size_t>(k)];
+            const std::size_t nops = tp.ops.size() / static_cast<std::size_t>(nm);
+            const int* gm = gflat.data() + gmoff[k] + static_cast<long>(nops) * m;
+            const std::size_t i = static_cast<std::size_t>(mi);
+            const long bU = baseU[i], bV = baseV[i];
+            long w1 = o1[i], w2 = o2[i], wr = orr[i], wp = opre[i];
             for (MatvecPlan::G1 e : tp.g1) {
                 e.u_off += bU;
                 e.b_op = gm[e.b_op];
-                p.g1[w++] = e;
+                p.g1[static_cast<std::size_t>(w1++)] = e;
             }
-            w = o2[k];
             for (MatvecPlan::G2 e : tp.g2) {
                 if (e.b_v)
                     e.b_off += bV; // a pre-sum slot of the chunk's V
@@ -517,21 +745,27 @@ MatvecPlan PlanCompiler::compile(const ChainExpander& src, const PlanBudget& pb,
                     e.b_off += bU; // chunk-local U (Ψ offsets are global)
                 e.v_off += bV;
                 e.a_op = gm[e.a_op];
-                p.g2[w++] = e;
+                p.g2[static_cast<std::size_t>(w2++)] = e;
             }
-            w = orr[k];
-            for (MatvecPlan::Red e : tp.red) {
+            const double* zr = nm > 1 ? tp.mzred.data() + static_cast<std::size_t>(m) * tp.red.size() : nullptr;
+            for (std::size_t x = 0; x < tp.red.size(); ++x) {
+                MatvecPlan::Red e = tp.red[x];
                 // the source is V, or U for an identity on the L block; σ offsets stay global
                 e.v_off += e.from_u ? bU : bV;
-                p.red[w++] = e;
+                if (zr)
+                    e.zeta = zr[x];
+                p.red[static_cast<std::size_t>(wr++)] = e;
             }
-            w = opre[k];
-            for (MatvecPlan::Red e : tp.pre) {
+            const double* zp = nm > 1 ? tp.mzpre.data() + static_cast<std::size_t>(m) * tp.pre.size() : nullptr;
+            for (std::size_t x = 0; x < tp.pre.size(); ++x) {
+                MatvecPlan::Red e = tp.pre[x];
                 // the source is U or the packed Ψ (global), the slot lies in the chunk's V
                 if (!e.from_psi)
                     e.v_off += bU;
                 e.s_off += bV;
-                p.pre[w++] = e;
+                if (zp)
+                    e.zeta = zp[x];
+                p.pre[static_cast<std::size_t>(wp++)] = e;
             }
         }
         if (timed)

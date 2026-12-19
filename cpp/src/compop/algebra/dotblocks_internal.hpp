@@ -17,6 +17,8 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <stdexcept>
@@ -30,6 +32,7 @@
 #include "compop/core/site.hpp"    // SiteOperators (recipe signatures)
 #include "compop/dist/distribution.hpp"
 #include "compop/store/operand.hpp"
+#include "compop/store/stack_layout.hpp"
 
 namespace compop {
 
@@ -62,6 +65,38 @@ int loc(const RenormBlock& X, int g);
 // produced by identical matmul()/site-op calls, so factors that share a dot are bit-identical
 // — exact equality is the correct, robust merge key (no tolerance needed).
 bool dot_eq(const DenseMatrix& a, const DenseMatrix& b);
+
+// Hash index over a shared `dots` pool: id(D) is the index of the dot equal to D by value (dot_eq),
+// appended when new, as a linear scan would give it. The hash takes the content with -0.0 as +0.0;
+// a builder makes a local index over the pool, re-indexing what earlier builders appended.
+struct DotIndex {
+    std::vector<DenseMatrix>& dots;
+    std::unordered_map<std::uint64_t, std::vector<int>> h;
+    explicit DotIndex(std::vector<DenseMatrix>& d) : dots(d) {
+        for (int k = 0; k < static_cast<int>(d.size()); ++k)
+            h[hash(d[static_cast<std::size_t>(k)])].push_back(k);
+    }
+    static std::uint64_t hash(const DenseMatrix& D) {
+        std::uint64_t x = 1469598103934665603ull
+                          ^ (static_cast<std::uint64_t>(D.rows()) << 32 ^ static_cast<std::uint64_t>(D.cols()));
+        for (const double v : D.data()) {
+            const double z = v + 0.0;
+            std::uint64_t b;
+            std::memcpy(&b, &z, sizeof b);
+            x = (x ^ b) * 1099511628211ull;
+        }
+        return x;
+    }
+    int id(const DenseMatrix& D) {
+        std::vector<int>& bucket = h[hash(D)];
+        for (const int k : bucket)
+            if (dot_eq(dots[static_cast<std::size_t>(k)], D))
+                return k;
+        dots.push_back(D);
+        bucket.push_back(static_cast<int>(dots.size()) - 1);
+        return static_cast<int>(dots.size()) - 1;
+    }
+};
 
 // Fill the 16 dot-transfer blocks from the factor list, blk[a,b] += coeff · dot(a,b) · block per
 // factor, and drop the factors (the dense grow's form of an operator).
@@ -252,10 +287,9 @@ struct RowSlice {
     double w;
     long at;
 };
-// Add the row slices into the device buffer dst (comp_pq_forming.cpp): the sources resolved on
-// the device through ctx and the run's regions, uploaded otherwise; a transposed slice cut from a
-// block forms the block's transpose first, at most `budget` doubles of them per batch.
-void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx, long budget);
+// Add the row slices into the device buffer dst (comp_pq_forming.cpp), each into its own range: the
+// sources resolved on the device through ctx and the run's regions, uploaded otherwise (gpu_pack_slices).
+void pack_row_slices(const std::vector<RowSlice>& todo, double* dst, const GpuBondCtx* ctx);
 
 // --- forming recipes (defined in recipes_u1.cpp; consumed by the GPU and host grows, the matvec's
 // complementary factor lists and the comp-S/H device forming) ---
@@ -333,6 +367,52 @@ void comp_S_recipe_su2(const RenormBlock& X,
                        std::vector<SContrib>& recipe,
                        std::vector<DenseMatrix>& dots);
 
+// The contributions of one stored class of X (kind A, B or Cre; s, t) under one dot, orientation and
+// parity in class form: output key c gains Σ_m W[m + members·c] · op(member m) ⊗ dot. members are
+// the store keys of the class's operators (a cre: (orbital, 0, spin, 0)), keys the output keys; both
+// rank-uniform. owner_key: slot 3 of an output key is the owner of the members summed into it.
+// cre_owner: the rank that forms a cre group's factors (-1: every rank, the class being complete on
+// every rank).
+struct SGroup {
+    OpKind kind = OpKind::A;
+    int s = 0, t = 0;
+    int did = 0;
+    bool tr = false, parBra = false, parKet = false, hc_pair = false;
+    bool owner_key = false;
+    int cre_owner = -1;
+    int family = 0;
+    int two_k_src = 0, two_k_dot = 0, two_k_out = 0;
+    std::vector<std::array<int, 4>> members;
+    std::vector<std::array<int, 4>> keys;
+    std::vector<double> W; // members × keys, column-major
+};
+
+// comp_S_recipe_su2 with the A/B cross terms in class form: those go to groups, the rest to recipe.
+void comp_S_groups_su2(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const std::vector<int>& externals,
+                       const BSBlock& bx,
+                       bool sysSide,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots,
+                       std::vector<SGroup>& groups);
+
+// comp_H_recipe_su2 with the pair sums Σ_ij [A^k_ij ⊗ P'^k_ij(p)]⁰ and [B^k_ij ⊗ Q'^k_ij(p)]⁰ in class
+// form: one group per class, transpose and partner (key (0,0,0,0)), the rest to recipe.
+void comp_H_groups_su2(const RenormBlock& X,
+                       int p,
+                       const Integrals& ints,
+                       const BSBlock& bx,
+                       bool sysSide,
+                       std::vector<SContrib>& recipe,
+                       std::vector<DenseMatrix>& dots,
+                       std::vector<SGroup>& groups);
+
+// The contributions of groups, appended to recipe in group order (members of X's stores that are
+// absent and zero weights left out).
+void expand_groups(const RenormBlock& X, const std::vector<SGroup>& groups, std::vector<SContrib>& recipe);
+
 // The complementary P'^k / Q'^k of the grown block for external i, j (the recursion over X's stored P'/Q'):
 // X's own operator extended by the identity, the site's own on the identity of X, and the cross
 // pairs with one index on p in their rank channels — weights fitted per side and rank
@@ -340,7 +420,8 @@ void comp_S_recipe_su2(const RenormBlock& X,
 // X's own P'^k/Q'^k are read from P and Q (default: X's stores) when they hold any, else expanded
 // from X's A^k/B^k. one_leg: the cross pairs with one index on p are left out of P'/Q' and given
 // instead as the one-leg factors of the matvec, family kLegCode, keys (l, type, 2k, 0) with weight
-// 1: type 0 ~a_l(X) ⊗ ~a_p, 1 ~a_l(X) ⊗ a†_p, 2 a†_l(X) ⊗ ~a_p, for every l of X.
+// 1: type 0 ~a_l(X) ⊗ ~a_p, 1 ~a_l(X) ⊗ a†_p, 2 a†_l(X) ⊗ ~a_p, for every l of X. groups (without
+// one_leg): the cross pairs in class form over X's cre class instead, one group per type and rank.
 void comp_PQ_recipe_su2(const RenormBlock& X,
                         int p,
                         const Integrals& ints,
@@ -351,7 +432,8 @@ void comp_PQ_recipe_su2(const RenormBlock& X,
                         std::vector<DenseMatrix>& dots,
                         const OpStore<std::array<int, 4>>* P = nullptr,
                         const OpStore<std::array<int, 4>>* Q = nullptr,
-                        bool one_leg = false);
+                        bool one_leg = false,
+                        std::vector<SGroup>* groups = nullptr);
 
 // The recipe code of the one-leg factors of the SU(2) pair coupling (outside the grow's families).
 inline constexpr int kLegCode = 7;
@@ -381,6 +463,18 @@ void comp_S_recipe_sys(const RenormBlock& X,
                        const SiteOperators& so,
                        std::vector<SContrib>& recipe,
                        std::vector<DenseMatrix>& dots);
+// comp_S_recipe_sys (sysSide) or comp_S_recipe_env with the A/B cross terms in class form: those go
+// to groups (one per class, dot, orientation, parities and key spin), the rest to recipe.
+void comp_S_groups_u1(const RenormBlock& X,
+                      int p,
+                      const Integrals& ints,
+                      const std::vector<int>& externals,
+                      const BSBlock& bx,
+                      const SiteOperators& so,
+                      bool sysSide,
+                      std::vector<SContrib>& recipe,
+                      std::vector<DenseMatrix>& dots,
+                      std::vector<SGroup>& groups);
 
 // A cross term of a complementary P/Q with one summed index on the site p and the other, g, in X:
 // pair key {i, j, s, t}, term class (0, 1: P; 3, 4: Q), g, the spins u (on X) and v (on p), weight.
@@ -481,11 +575,14 @@ void filter_pair_outputs(const Distribution& dist, const SymmetryRules& rules, s
 // The rank that forms an S/H contribution under filter_sh_recipe: the owner of its source when the
 // source is a stored operator of X, else the owner of the replicated sources.
 int sh_contrib_owner(const Distribution& dist, const SContrib& c, const RenormBlock& X);
+// The same for a contribution with source src.
+int sh_source_owner(const Distribution& dist, const BlockSparseOp& src, const RenormBlock& X);
 
 // The growth recipe of the block X grown by the site p (sysSide: p last, else p first) in the run's
 // symmetry: the normal cre/A/B, the complementary S for every external orbital and the folded H, the
 // S/H contributions owner-filtered across ranks (filter_sh_recipe, dropping). h_only: the H
-// contributions alone. `bx` must outlive the recipe.
+// contributions alone. groups: the S cross terms over X's A/B classes there (comp_S_groups_su2,
+// comp_S_groups_u1), unfiltered: a rank reads the members it holds. `bx` must outlive the recipe.
 void comp_grow_recipe(const RunContext& run,
                       const RenormBlock& X,
                       int p,
@@ -495,7 +592,8 @@ void comp_grow_recipe(const RunContext& run,
                       bool sysSide,
                       std::vector<SContrib>& recipe,
                       std::vector<DenseMatrix>& dots,
-                      bool h_only = false);
+                      bool h_only = false,
+                      std::vector<SGroup>* groups = nullptr);
 
 // The output operator of a recipe contribution: (family, key).
 using RecipeKey = std::pair<int, std::array<int, 4>>;
@@ -519,7 +617,7 @@ std::map<RecipeKey, DotOp> reduce_recipe(const SymmetryRules& rules,
                                          const std::vector<SecRange>& secs,
                                          int M,
                                          bool shells = false,
-                                         std::map<const double*, std::vector<FormEntry>>* forms = nullptr,
+                                         FormingEntries* forms = nullptr,
                                          const std::vector<char>* live = nullptr);
 
 // The materialized reduce_recipe, every output operator handed to `take` as soon as it is formed,
@@ -530,6 +628,29 @@ void reduce_recipe_each(const SymmetryRules& rules,
                         const std::vector<SecRange>& secs,
                         int M,
                         const std::function<void(const RecipeKey&, DotOp&, const std::vector<int>&)>& take);
+
+// A stacked class on the device: the address of its member 0 and its layout.
+struct ClassView {
+    const double* base = nullptr;
+    const StackClass* cls = nullptr;
+};
+
+// The factors of class groups (the shells of reduce_recipe, formed from the stacked classes): per
+// group and key column one factor per owner of the members with a nonzero weight, owners
+// ascending. The factor of this rank (me) holds the blocks of its members (between live sectors),
+// each formed by one class entry over the class from class_of with the members' weights in
+// forms.wcls; another owner's factor holds no blocks (that owner applies it). Factors in group,
+// key and owner order, each with its output operator (family, key).
+std::vector<std::pair<RecipeKey, Fac>> reduce_groups(const SymmetryRules& rules,
+                                                     const std::vector<SGroup>& groups,
+                                                     const std::vector<DenseMatrix>& dots,
+                                                     const RenormBlock& X,
+                                                     const std::vector<SecRange>& secs,
+                                                     const std::vector<char>* live,
+                                                     const std::function<ClassView(const SGroup&)>& class_of,
+                                                     const std::function<int(const BlockSparseOp&)>& owner_of,
+                                                     int me,
+                                                     FormingEntries& forms);
 
 // The host forming of one block: out = Σ_e w_e · (scale_e · op(src_e)) over the entries in order,
 // the first written and the others added. out keeps its shape and is zero without entries.
@@ -547,7 +668,7 @@ std::map<std::array<int, 2>, DotOp> comp_S_facs(const RunContext& run,
                                                 const BSBlock& bx,
                                                 bool sysSide,
                                                 bool shells,
-                                                std::map<const double*, std::vector<FormEntry>>* forms);
+                                                FormingEntries* forms);
 
 // The complementary P/Q of the block X grown by the site p as factor lists: comp_PQ_recipe_* reduced
 // by reduce_recipe. Every canonical external pair has an entry; above one rank another rank's
@@ -563,7 +684,7 @@ CompPQFacs comp_PQ_facs(const RunContext& run,
                         const BSBlock& bx,
                         bool sysSide,
                         bool shells,
-                        std::map<const double*, std::vector<FormEntry>>* forms,
+                        FormingEntries* forms,
                         PQLegs* legs = nullptr);
 
 // The fused device forming + projection of a recipe (grow_gpu.cpp) for a caller that builds its own

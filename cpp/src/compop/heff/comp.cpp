@@ -21,6 +21,9 @@
 #include <array>
 #include <cstdio>
 #include <map>
+#include <memory>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "compop/comm/mpi.hpp"
@@ -65,12 +68,12 @@ void CompMatvec::build(const RunContext& run, CompH&& src) {
     MR = h.MR;
     if (rules.spin_adapted()) {
         auto ex = std::make_unique<SU2ChainExpander>(rules, h);
-        ex->units(h.terms, dist, run.cfg.matvec_group != 0);
+        ex->units(h.terms, dist, run.cfg.matvec_group != 0, run.cfg.matvec_family != 0);
         ex_ = std::move(ex);
     }
     else {
         auto ex = std::make_unique<U1ChainExpander>(rules, h.target, h.sysSecs, h.envSecs, h.ML, h.MR);
-        ex->units(h.terms, dist, run.cfg.matvec_group != 0);
+        ex->units(h.terms, dist, run.cfg.matvec_group != 0, run.cfg.matvec_family != 0);
         ex_ = std::move(ex);
     }
     nterm = static_cast<int>(ex_->total());
@@ -190,12 +193,21 @@ bool CompMatvec::host_capable() const {
 }
 
 void CompMatvec::release_host_operands() {
-    h.sys = SysDotOps{};
-    h.env = EnvDotOps{};
-    h.terms = {};
+    // the operators' many blocks are freed on a thread of their own: nothing waits for them
     ex_->release_units();
-    h.comp_forms = {};
-    h.keep = {};
+    struct Held {
+        SysDotOps sys;
+        EnvDotOps env;
+        TermList terms;
+        FormingEntries forms;
+        std::vector<std::shared_ptr<BSBlock>> keep;
+    };
+    auto held = std::make_unique<Held>(Held{std::exchange(h.sys, SysDotOps{}),
+                                            std::exchange(h.env, EnvDotOps{}),
+                                            std::exchange(h.terms, {}),
+                                            std::exchange(h.comp_forms, {}),
+                                            std::exchange(h.keep, {})});
+    std::thread([o = std::move(held)]() mutable { o.reset(); }).detach();
 }
 
 } // namespace compop

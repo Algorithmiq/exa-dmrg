@@ -14,8 +14,11 @@
 
 #pragma once
 
+#include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "compop/core/blocksparse.hpp"
@@ -35,6 +38,9 @@
 namespace compop {
 
 struct CompH;
+
+// Members per family unit: a family's runs or groups in slices of this many, which bounds a unit's U/V extent.
+inline constexpr long kFamilySlice = 64;
 
 // The interface of a chain expansion: this rank's units, their chains and the diagonal.
 class ChainExpander {
@@ -57,6 +63,9 @@ public:
     virtual int cost_key(long) const { return -1; }
     // Unit u for the distribution audit's report.
     virtual std::string describe(long u) const { return "u=" + std::to_string(u); }
+    // A rough measure of unit u's expansion work, for the order the units expand in (the largest first); equal
+    // when the expander has none.
+    virtual double work(long) const { return 1.0; }
     // The diagonal of the bond Hamiltonian over the canonical structure (the Davidson preconditioner).
     virtual DotBlockVec diagonal() const = 0;
     // Frees the units and the layout once the device holds the plan.
@@ -104,10 +113,13 @@ public:
     // The units of a term list: every term's dot-state transitions, stable-sorted by output dot
     // pair, then grouped by owner (dist); this rank's units are its owner range. At one rank the
     // list is not regrouped and every unit is this rank's. by_key: a group holds the units of one
-    // cost key (and row restriction), else those of one term.
-    void units(const TermList& terms, const Distribution& dist, bool by_key = true);
-    // The groups the plan expands.
-    long size() const override { return static_cast<long>(glo_.size()) - 1; }
+    // cost key (and row restriction), else those of one term. family (with by_key): the groups whose
+    // units differ only in their operators and weights (the same transitions, flags, row restriction,
+    // operator sharing and block patterns) form one plan unit, a family: its chains are expanded once,
+    // for its first group, and every group runs them with its own operators and weights.
+    void units(const TermList& terms, const Distribution& dist, bool by_key = true, bool family = false);
+    // The plan units: a group, or a family of groups.
+    long size() const override { return static_cast<long>(ulo_.size()) - 1; }
     long total() const override { return static_cast<long>(units_.size()); }
     // This rank's units, and unit u of them.
     long n_units() const { return hi_ - lo_; }
@@ -127,14 +139,26 @@ public:
     // cost key (the term cost); after prepare.
     void expand_group(const std::vector<const HTerm*>& ts, UnitChains& out) const;
     bool has_cost_keys() const override { return true; }
-    int cost_key(long g) const override { return member(g, 0).key; }
-    std::string describe(long g) const override;
+    int cost_key(long u) const override { return member(group(u, 0), 0).key; }
+    std::string describe(long u) const override;
     DotBlockVec diagonal() const override;
 
 private:
     // The dot-state transitions of term q as units (appended to out).
     void make_units(const HTerm& q, std::vector<Unit>& out) const;
-    void expand_units(const std::vector<const Unit*>& us, UnitChains& out) const;
+    // A group's chains; wred / wpre (if given) record per reduction and pre-sum the unit whose weight it
+    // carries and the factor on it ({-1, 0}: a constant weight), in entry order.
+    void expand_units(const std::vector<const Unit*>& us,
+                      UnitChains& out,
+                      std::vector<std::pair<int, double>>* wred = nullptr,
+                      std::vector<std::pair<int, double>>* wpre = nullptr) const;
+    // The units of group g, in group order.
+    std::vector<const Unit*> group_units(long g) const;
+    // What makes groups one family: their units' transitions, flags and row restriction, which units share
+    // an operator, and the block patterns of the operators.
+    std::vector<std::int64_t> group_signature(long g) const;
+    // Member i of plan unit u (a group).
+    long group(long u, long i) const { return umem_[static_cast<std::size_t>(ulo_[static_cast<std::size_t>(u)] + i)]; }
     // Unit i of group g.
     const Unit& member(long g, long i) const {
         return units_[static_cast<std::size_t>(gidx_[static_cast<std::size_t>(glo_[static_cast<std::size_t>(g)] + i)])];
@@ -148,6 +172,8 @@ private:
     long lo_ = 0, hi_ = 0;
     // group g: the units units_[gidx_[glo_[g]]], ..., units_[gidx_[glo_[g + 1] - 1]]
     std::vector<long> gidx_, glo_{0};
+    // plan unit u: the groups umem_[ulo_[u]], ..., umem_[ulo_[u + 1] - 1] (one, or a family)
+    std::vector<long> umem_, ulo_{0};
     bool prepared_ = false;
     // coff_[(cc · nL + li) · nR + rj]: the packed σ offset of a block (−1 outside the layout);
     // cohort_[cc]: the layout blocks of dot pair cc.
@@ -176,12 +202,43 @@ public:
     // The packed layout and its lookup tables, before the first expand.
     void prepare() override;
     // The units: the terms of the list this rank owns (dist), in list order, a unit per run of one
-    // cost key (by_key), else per term. The list must outlive the expander.
-    void units(const TermList& terms, const Distribution& dist, bool by_key = true);
+    // cost key (by_key), else per term. family (with by_key): the runs whose terms differ only in their
+    // operators, coefficients and dot values (the same zero patterns) form one unit, a family. Its chains
+    // are expanded once, over the union of the runs' block patterns, and applied to every run with that
+    // run's blocks, a zero block where the run has none, and its weights, the recorded weight parts
+    // contracted with the run's coefficients and dots; a family takes a run only while its zero blocks
+    // stay within max_pad times the elements of its runs' own blocks. The list must outlive the expander.
+    void units(const TermList& terms,
+               const Distribution& dist,
+               bool by_key = true,
+               bool family = false,
+               double max_pad = kMaxPad);
+    // The zero blocks a family may run, as a share of its runs' own elements.
+    static constexpr double kMaxPad = 0.1;
+    // Families of key runs: the runs in unit order (mem), unit u the runs mem[lo[u], lo[u + 1]); a unit
+    // of several runs with the union of their block sector pairs per operator slot (2 · term + side,
+    // the first term of a shared operator; bra << 32 | ket, sorted), none for a unit of one run.
+    struct Families {
+        std::vector<long> mem, lo{0};
+        std::vector<std::vector<std::vector<std::int64_t>>> uni;
+    };
+    // The families that units() forms of the runs (each the terms of one cost key, in list order).
+    Families families(const std::vector<std::vector<const HTerm*>>& runs, double max_pad = kMaxPad) const;
+    // The chains of a family once, for its first run rep on operators with the union patterns uni,
+    // pruned and ordered; blk names each operand by its slot and union index (the operands' host
+    // buffers are null). After prepare.
+    void expand_family(const std::vector<const HTerm*>& rep,
+                       const std::vector<std::vector<std::int64_t>>& uni,
+                       UnitChains& out,
+                       std::vector<std::pair<int, int>>& blk) const;
     // Every term of the list as a unit of its own.
     void units(const TermList& terms);
     long size() const override { return static_cast<long>(unit_lo_.size()) - 1; }
     long total() const override { return terms_ ? static_cast<long>(terms_->size()) : 0; }
+    // This rank's key runs (as many as units without families).
+    long runs() const { return static_cast<long>(run_lo_.size()) - 1; }
+    // Whether a family runs a zero block.
+    bool pads() const { return !zeros_.empty(); }
     void operands(long u, std::vector<const BlockSparseOp*>& out) const override;
     void expand(long u, UnitChains& out) const override;
     // The chains of one term as a unit of its own (the term cost); after prepare.
@@ -191,18 +248,32 @@ public:
     void expand_group(const std::vector<const HTerm*>& ts, UnitChains& out) const { expand_terms(ts, out); }
     bool has_cost_keys() const override { return true; }
     int cost_key(long u) const override;
+    double work(long u) const override;
+    // Its cost key and class (HTerm::cost_key), its runs, the terms of a run and their operators' blocks.
+    std::string describe(long u) const override;
     // Over this rank's units: above one rank a partial that the solve completes.
     DotBlockVec diagonal() const override;
     void release_units() override;
 
 private:
-    void expand_terms(const std::vector<const HTerm*>& ts, UnitChains& out) const;
+    // record: keep every chain whose weight is not zero by its structure and the zero patterns of the
+    // coefficients and dots (no sum cancels), and record each weight's parts (UnitChains::wpart).
+    void expand_terms(const std::vector<const HTerm*>& ts, UnitChains& out, bool record = false) const;
+    // The terms of key run g.
+    std::vector<const HTerm*> run_terms(long g) const;
 
     const SymmetryRules& rules_;
     const CompH& h_;
     const TermList* terms_ = nullptr;
     std::vector<long> owned_;
-    std::vector<long> unit_lo_{0}; // unit u: owned_[unit_lo_[u], unit_lo_[u + 1])
+    std::vector<long> run_lo_{0}; // key run g: owned_[run_lo_[g], run_lo_[g + 1])
+    // unit u: the key runs mem_[unit_lo_[u], unit_lo_[u + 1]), the first the one expanded
+    std::vector<long> unit_lo_{0}, mem_;
+    // A unit of several runs: per operator slot of its runs (2 · term + side, the first term of a
+    // shared operator) the union of the runs' block sector pairs (bra << 32 | ket, sorted); none for
+    // a unit of one run.
+    std::vector<std::vector<std::vector<std::int64_t>>> upat_;
+    std::map<long, std::vector<double>> zeros_; // zero blocks by elements
     bool prepared_ = false;
     std::vector<int> sig_off_;                  // (o1, o2) → packed σ offset (−1 outside the layout)
     std::vector<std::vector<int>> entL_, entR_; // coupled entries by block sector, both sides

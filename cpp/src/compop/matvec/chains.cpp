@@ -72,9 +72,9 @@ double flops(int m, int n, int k) {
     return 2.0 * m * n * k;
 }
 
-} // namespace
-
-void order_chains(UnitChains& tp) {
+// The chains that take the other order: per stage-1 entry whether it swaps, per stage-2 entry the
+// stage-1 entry of its swapped chain (-1: none). Returns the FLOPs the swaps save.
+double swap_chains(const UnitChains& tp, std::vector<char>& swap, std::vector<int>& writer_of) {
     using G1 = MatvecPlan::G1;
     using G2 = MatvecPlan::G2;
     const std::size_t n1 = tp.g1.size(), n2 = tp.g2.size();
@@ -99,9 +99,9 @@ void order_chains(UnitChains& tp) {
 
     // A chain (one writer, its readers, no reduction on the slot) takes the other order when that
     // costs fewer FLOPs: U'_c = op(O^L_c) · Ψ per reader c, then V_c += U'_c · op(O^R).
-    std::vector<char> swap(n1, 0);
-    // A reader of a swapped chain → its writer.
-    std::vector<int> writer_of(n2, -1);
+    swap.assign(n1, 0);
+    writer_of.assign(n2, -1);
+    double saved = 0.0;
     for (std::size_t a = 0; a < r.size();) {
         std::size_t b = a;
         while (b < r.size() && r[b].first == r[a].first)
@@ -123,10 +123,36 @@ void order_chains(UnitChains& tp) {
                 swap[static_cast<std::size_t>(lo->second)] = 1;
                 for (std::size_t q = a; q < b; ++q)
                     writer_of[static_cast<std::size_t>(r[q].second)] = lo->second;
+                saved += f0 - f1;
             }
         }
         a = b;
     }
+    return saved;
+}
+
+} // namespace
+
+double ordered_flops(const UnitChains& tp) {
+    std::vector<char> swap;
+    std::vector<int> writer_of;
+    const double saved = swap_chains(tp, swap, writer_of);
+    double f = 0.0;
+    for (const MatvecPlan::G1& e : tp.g1)
+        f += flops(e.rows, e.cols, e.k);
+    for (const MatvecPlan::G2& e : tp.g2)
+        f += flops(e.rows, e.cols, e.k);
+    return f - saved;
+}
+
+void order_chains(UnitChains& tp) {
+    using G1 = MatvecPlan::G1;
+    using G2 = MatvecPlan::G2;
+    const std::size_t n1 = tp.g1.size(), n2 = tp.g2.size();
+    std::vector<char> swap;
+    // A reader of a swapped chain → its writer.
+    std::vector<int> writer_of;
+    swap_chains(tp, swap, writer_of);
 
     // Stage 1 in entry order, a swapped writer replaced by the U' of its readers; then every U slot
     // is laid out afresh in that order (the slots of pruned writers take no room).

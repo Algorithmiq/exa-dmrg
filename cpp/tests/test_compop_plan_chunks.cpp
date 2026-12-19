@@ -116,7 +116,7 @@ Key key_of(const GemmRun& r) {
 
 // One stage of a chunk: the runs [rlo, rhi) cover the entries [elo, ehi) once.
 template <class E>
-bool stage_ok(const std::vector<E>& ent,
+bool stage_ok(const EntryVec<E>& ent,
               const std::vector<GemmRun>& runs,
               const std::vector<int>& order,
               int rlo,
@@ -193,7 +193,7 @@ bool schedule_ok(const MatvecPlan& plan) {
 // The colour contract: per chunk, the GEMMs into one slot carry the colours 0, 1, ... in plan
 // order; the HostColour runs hold one colour each, ascending, entries in plan order.
 template <class E, class Slot>
-bool colours_ok(const std::vector<E>& ent,
+bool colours_ok(const EntryVec<E>& ent,
                 const std::vector<GemmRun>& runs,
                 const std::vector<int>& order,
                 int rlo,

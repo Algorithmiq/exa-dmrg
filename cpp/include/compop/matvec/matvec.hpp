@@ -14,7 +14,9 @@
 
 #pragma once
 
+#include <exception>
 #include <memory>
+#include <thread>
 
 #include "compop/core/blockvec.hpp"
 #include "compop/matvec/executor.hpp"
@@ -72,8 +74,13 @@ public:
     void set_device(bool on);
     bool device() const { return device_; }
     // The device plan, built once: the budget is decided first and its residency changes applied.
-    // tight: the request after an executor that did not fit.
+    // tight: the request after an executor that did not fit. Waits for a plan started by
+    // start_device_plan (and rethrows what it threw).
     const MatvecPlan& device_plan(bool tight = false);
+    // Starts compiling the device plan on a thread of its own, with fewer OpenMP threads, while the
+    // caller goes on (no collectives, no device calls); device_plan takes the result. The residency
+    // changes of its budget are applied when it is taken, on the caller's thread.
+    void start_device_plan();
     // The device plan and executor, then the host operand storage the executor holds copies of is
     // released. Runs no collectives; throws when the executor cannot be built.
     void build_device(bool tight = false);
@@ -90,6 +97,10 @@ public:
 protected:
     Matvec();
     virtual MatvecPlan compile_device(bool tight) = 0;
+    // The device plan without its residency changes (start_device_plan's thread), and those changes
+    // applied afterwards on the caller's thread.
+    virtual MatvecPlan compile_device_deferred() { return compile_device(false); }
+    virtual void apply_deferred_residency() {}
     virtual MatvecPlan compile_host() = 0;
     // The resident operator context the executor references (nullptr: upload every operand).
     virtual const GpuBondCtx* op_ctx() const { return nullptr; }
@@ -104,6 +115,8 @@ protected:
 private:
     // The device plan's sets, estimated once per plan.
     const MatvecDevice& device_estimate();
+    // Takes the plan of start_device_plan (no-op when none runs).
+    void join_device_plan();
 
     bool device_ = false, host_ = false;
     int roots_ = 1, cols_ = 1;
@@ -111,6 +124,11 @@ private:
     std::unique_ptr<MatvecDevice> estimate_;
     std::unique_ptr<GpuExecutor> exec_;
     std::unique_ptr<HostExecutor> host_exec_;
+    // start_device_plan's thread, its plan or error, and its seconds
+    std::thread plan_thread_;
+    std::unique_ptr<MatvecPlan> plan_async_;
+    std::exception_ptr plan_error_;
+    double plan_async_s_ = 0.0;
 };
 
 } // namespace compop

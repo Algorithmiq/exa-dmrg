@@ -16,6 +16,8 @@
 // recoupling weight on each reduction, and the preconditioner diagonal over the rank's terms.
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <iterator>
 #include <map>
 #include <numeric>
 #include <stdexcept>
@@ -80,44 +82,332 @@ void SU2ChainExpander::prepare() {
     prepared_ = true;
 }
 
-void SU2ChainExpander::units(const TermList& terms, const Distribution& dist, bool by_key) {
+namespace {
+
+// A block's sector pair as one word.
+std::int64_t pair_key(int bra, int ket) {
+    return static_cast<std::int64_t>(bra) << 32 | static_cast<std::uint32_t>(ket);
+}
+
+// The sorted sector pairs of an operator's blocks.
+std::vector<std::int64_t> pattern(const BlockSparseOp& O) {
+    std::vector<std::int64_t> p(static_cast<std::size_t>(O.nblocks()));
+    for (int x = 0; x < O.nblocks(); ++x)
+        p[static_cast<std::size_t>(x)] =
+            pair_key(O.bra[static_cast<std::size_t>(x)], O.ket[static_cast<std::size_t>(x)]);
+    std::sort(p.begin(), p.end());
+    return p;
+}
+
+// The signature of a key run: everything its chains depend on except the operators' blocks, the
+// coefficients and the dot values — per term the operators' kinds, the dots' shapes and zero patterns,
+// the spin payload, the flags, whether the coefficient is zero and which earlier term shares each
+// operator. Runs of one signature have the same chains; only their weights differ.
+std::vector<std::int64_t> run_signature(const CompH& h, const std::vector<const HTerm*>& ts) {
+    std::vector<std::int64_t> s;
+    const auto op = [&](const BlockSparseOp* O) {
+        if (!O) {
+            s.push_back(-1);
+            return;
+        }
+        s.push_back(O->shell() ? 1 : 0);
+        s.push_back(O->nblocks() && h.comp_forms.count(O->blk[0].data().data()) ? 1 : 0);
+    };
+    const auto dot = [&](const DenseMatrix* D) {
+        if (!D) {
+            s.push_back(-1);
+            return;
+        }
+        s.push_back(D->rows());
+        s.push_back(D->cols());
+        std::uint64_t m = 0;
+        int i = 0;
+        for (const double v : D->data()) {
+            m |= static_cast<std::uint64_t>(v != 0.0) << i;
+            if (++i == 64) {
+                s.push_back(static_cast<std::int64_t>(m));
+                m = 0;
+                i = 0;
+            }
+        }
+        if (i)
+            s.push_back(static_cast<std::int64_t>(m));
+    };
+    for (std::size_t j = 0; j < ts.size(); ++j) {
+        const HTerm& t = *ts[j];
+        op(t.L);
+        op(t.R);
+        dot(t.D1);
+        dot(t.D2);
+        const SymPayload& y = t.sym;
+        s.insert(
+            s.end(),
+            {y.kL, y.kC1, y.kSys, y.kC2, y.kR, y.kEnv, y.trL, y.trR, y.swapL, y.swapR, t.hc, t.sys_jw, t.keep_side});
+        // a row restriction is its own (no family across it)
+        s.push_back(t.keep ? reinterpret_cast<std::intptr_t>(t.keep.get()) : 0);
+        s.push_back(t.coeff != 0.0 ? 1 : 0);
+        long shL = -1, shR = -1;
+        for (std::size_t q = 0; q < j; ++q) {
+            if (shL < 0 && t.L && ts[q]->L == t.L)
+                shL = static_cast<long>(q);
+            if (shR < 0 && t.R && ts[q]->R == t.R)
+                shR = static_cast<long>(q);
+        }
+        s.push_back(shL);
+        s.push_back(shR);
+    }
+    return s;
+}
+
+// The operator slots of a run (2 · term + side): per slot the slot of the first term with the same
+// operator, -1 for an identity.
+std::vector<int> op_slots(const std::vector<const HTerm*>& ts) {
+    std::vector<int> c(2 * ts.size(), -1);
+    for (std::size_t j = 0; j < ts.size(); ++j)
+        for (int side = 0; side < 2; ++side) {
+            const BlockSparseOp* O = side ? ts[j]->R : ts[j]->L;
+            if (!O)
+                continue;
+            int k = static_cast<int>(2 * j) + side;
+            for (std::size_t q = 0; q < j; ++q)
+                if ((side ? ts[q]->R : ts[q]->L) == O) {
+                    k = static_cast<int>(2 * q) + side;
+                    break;
+                }
+            c[2 * j + static_cast<std::size_t>(side)] = k;
+        }
+    return c;
+}
+
+// The operator in slot k of a run.
+const BlockSparseOp& slot_op(const std::vector<const HTerm*>& ts, int k) {
+    return *(k & 1 ? ts[static_cast<std::size_t>(k / 2)]->R : ts[static_cast<std::size_t>(k / 2)]->L);
+}
+
+// A weight's part for a term: a · coeff · D1(d1a, d1b) · D2(d2a, d2b).
+double part_weight(const WeightPart& p, const HTerm& t) {
+    const double d1 = p.d1a >= 0 ? (*t.D1)(p.d1a, p.d1b) : 1.0;
+    const double d2 = p.d2a >= 0 ? (*t.D2)(p.d2a, p.d2b) : 1.0;
+    return p.a * t.coeff * d1 * d2;
+}
+
+} // namespace
+
+SU2ChainExpander::Families SU2ChainExpander::families(const std::vector<std::vector<const HTerm*>>& runs,
+                                                      double max_pad) const {
+    const long nr = static_cast<long>(runs.size());
+    // the runs by signature, in the order of their first run
+    std::vector<std::vector<std::int64_t>> sig(static_cast<std::size_t>(nr));
+#pragma omp parallel for schedule(dynamic, 16)
+    for (long g = 0; g < nr; ++g)
+        sig[static_cast<std::size_t>(g)] = run_signature(h_, runs[static_cast<std::size_t>(g)]);
+    std::map<std::vector<std::int64_t>, std::size_t> fid;
+    std::vector<std::vector<long>> groups;
+    for (long g = 0; g < nr; ++g) {
+        const auto [it, fresh] = fid.try_emplace(std::move(sig[static_cast<std::size_t>(g)]), groups.size());
+        if (fresh)
+            groups.emplace_back();
+        groups[it->second].push_back(g);
+    }
+    // the elements of the block of sector pair key in slot k
+    const auto elems = [this](int k, std::int64_t key) {
+        const std::vector<SecRange>& secs = k & 1 ? h_.envSecs : h_.sysSecs;
+        return static_cast<long>(secs[static_cast<std::size_t>(key >> 32)].len)
+               * secs[static_cast<std::size_t>(key & 0xffffffff)].len;
+    };
+    // run g's patterns joined into uni; the elements of its own blocks
+    const auto join = [&](std::vector<std::vector<std::int64_t>>& uni, const std::vector<int>& slots, long g) {
+        const std::vector<const HTerm*>& ts = runs[static_cast<std::size_t>(g)];
+        long n = 0;
+        std::vector<std::int64_t> u;
+        for (std::size_t k = 0; k < slots.size(); ++k) {
+            if (slots[k] != static_cast<int>(k))
+                continue;
+            const std::vector<std::int64_t> p = pattern(slot_op(ts, static_cast<int>(k)));
+            u.clear();
+            std::set_union(uni[k].begin(), uni[k].end(), p.begin(), p.end(), std::back_inserter(u));
+            uni[k].swap(u);
+            for (const std::int64_t key : p)
+                n += elems(static_cast<int>(k), key);
+        }
+        return n;
+    };
+    const auto union_elems = [&](const std::vector<std::vector<std::int64_t>>& uni) {
+        long n = 0;
+        for (std::size_t k = 0; k < uni.size(); ++k)
+            for (const std::int64_t key : uni[k])
+                n += elems(static_cast<int>(k), key);
+        return n;
+    };
+    // A family: its runs, per slot the union of their patterns, the sum of the runs' own elements.
+    struct Fam {
+        std::vector<long> runs;
+        std::vector<std::vector<std::int64_t>> uni;
+        long own = 0;
+    };
+    Families fu;
+    for (const std::vector<long>& grp : groups) {
+        const std::vector<int> slots = op_slots(runs[static_cast<std::size_t>(grp.front())]);
+        // a run joins the first family whose zero blocks then stay within max_pad of the elements
+        std::vector<Fam> fams;
+        for (const long g : grp) {
+            bool placed = false;
+            for (Fam& f : fams) {
+                std::vector<std::vector<std::int64_t>> uni = f.uni;
+                const long o = join(uni, slots, g), n = static_cast<long>(f.runs.size()) + 1;
+                if (static_cast<double>(n * union_elems(uni) - f.own - o) <= max_pad * static_cast<double>(f.own + o)) {
+                    f.runs.push_back(g);
+                    f.uni = std::move(uni);
+                    f.own += o;
+                    placed = true;
+                    break;
+                }
+            }
+            if (!placed) {
+                Fam f{{g}, std::vector<std::vector<std::int64_t>>(slots.size()), 0};
+                f.own = join(f.uni, slots, g);
+                fams.push_back(std::move(f));
+            }
+        }
+        // each family in slices, a slice of several runs with the union of its own runs
+        for (const Fam& f : fams)
+            for (std::size_t a = 0; a < f.runs.size(); a += kFamilySlice) {
+                const std::size_t b = std::min(f.runs.size(), a + static_cast<std::size_t>(kFamilySlice));
+                fu.mem.insert(fu.mem.end(),
+                              f.runs.begin() + static_cast<long>(a),
+                              f.runs.begin() + static_cast<long>(b));
+                fu.lo.push_back(static_cast<long>(fu.mem.size()));
+                std::vector<std::vector<std::int64_t>> uni;
+                if (b - a == f.runs.size())
+                    uni = f.uni;
+                else {
+                    uni.resize(slots.size());
+                    for (std::size_t i = a; i < b; ++i)
+                        join(uni, slots, f.runs[i]);
+                }
+                fu.uni.push_back(b - a > 1 ? std::move(uni) : std::vector<std::vector<std::int64_t>>{});
+            }
+    }
+    return fu;
+}
+
+void SU2ChainExpander::units(const TermList& terms,
+                             const Distribution& dist,
+                             bool by_key,
+                             bool family,
+                             double max_pad) {
     terms_ = &terms;
     owned_.clear();
     const int rank = dist.rank();
     for (std::size_t t = 0; t < terms.size(); ++t)
         if (terms[t].owner == rank)
             owned_.push_back(static_cast<long>(t));
-    // a unit: a run of owned terms with one cost key (the factor products of one coupling, their
-    // transpose partners included)
-    unit_lo_.assign(1, 0);
+    // a key run: owned terms with one cost key (the factor products of one coupling, their transpose
+    // partners included)
+    run_lo_.assign(1, 0);
     for (std::size_t i = 1; i < owned_.size(); ++i) {
         const int k = terms[static_cast<std::size_t>(owned_[i])].cost_key;
         if (!by_key || k < 0 || k != terms[static_cast<std::size_t>(owned_[i - 1])].cost_key)
-            unit_lo_.push_back(static_cast<long>(i));
+            run_lo_.push_back(static_cast<long>(i));
     }
-    unit_lo_.push_back(static_cast<long>(owned_.size()));
+    run_lo_.push_back(static_cast<long>(owned_.size()));
     if (owned_.empty())
-        unit_lo_ = {0};
+        run_lo_ = {0};
+    const long nr = static_cast<long>(run_lo_.size()) - 1;
+    zeros_.clear();
+    if (!family || !by_key) {
+        mem_.resize(static_cast<std::size_t>(nr));
+        std::iota(mem_.begin(), mem_.end(), 0L);
+        unit_lo_.resize(static_cast<std::size_t>(nr) + 1);
+        std::iota(unit_lo_.begin(), unit_lo_.end(), 0L);
+        upat_.assign(static_cast<std::size_t>(nr), {});
+        return;
+    }
+    std::vector<std::vector<const HTerm*>> runs(static_cast<std::size_t>(nr));
+    for (long g = 0; g < nr; ++g)
+        runs[static_cast<std::size_t>(g)] = run_terms(g);
+    Families fu = families(runs, max_pad);
+    mem_ = std::move(fu.mem);
+    unit_lo_ = std::move(fu.lo);
+    upat_ = std::move(fu.uni);
+    // a zero block of every size a family's run lacks
+    for (long u = 0; u < size(); ++u) {
+        const std::vector<std::vector<std::int64_t>>& uni = upat_[static_cast<std::size_t>(u)];
+        if (uni.empty())
+            continue;
+        const std::vector<int> slots = op_slots(
+            runs[static_cast<std::size_t>(mem_[static_cast<std::size_t>(unit_lo_[static_cast<std::size_t>(u)])])]);
+        for (long m = unit_lo_[static_cast<std::size_t>(u)]; m < unit_lo_[static_cast<std::size_t>(u) + 1]; ++m) {
+            const std::vector<const HTerm*>& ts = runs[static_cast<std::size_t>(mem_[static_cast<std::size_t>(m)])];
+            for (std::size_t k = 0; k < slots.size(); ++k) {
+                if (slots[k] != static_cast<int>(k))
+                    continue;
+                const std::vector<std::int64_t> p = pattern(slot_op(ts, static_cast<int>(k)));
+                const std::vector<SecRange>& secs = k & 1 ? h_.envSecs : h_.sysSecs;
+                for (const std::int64_t key : uni[k]) {
+                    const long n = static_cast<long>(secs[static_cast<std::size_t>(key >> 32)].len)
+                                   * secs[static_cast<std::size_t>(key & 0xffffffff)].len;
+                    if (!std::binary_search(p.begin(), p.end(), key))
+                        zeros_.try_emplace(n, static_cast<std::size_t>(n), 0.0);
+                }
+            }
+        }
+    }
+}
+
+std::vector<const HTerm*> SU2ChainExpander::run_terms(long g) const {
+    std::vector<const HTerm*> ts;
+    for (long i = run_lo_[static_cast<std::size_t>(g)]; i < run_lo_[static_cast<std::size_t>(g) + 1]; ++i)
+        ts.push_back(&(*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(i)])]);
+    return ts;
 }
 
 void SU2ChainExpander::operands(long u, std::vector<const BlockSparseOp*>& out) const {
-    for (long i = unit_lo_[static_cast<std::size_t>(u)]; i < unit_lo_[static_cast<std::size_t>(u) + 1]; ++i) {
-        const HTerm& t = (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(i)])];
-        if (t.R)
-            out.push_back(t.R);
-        if (t.L)
-            out.push_back(t.L);
-    }
+    for (long m = unit_lo_[static_cast<std::size_t>(u)]; m < unit_lo_[static_cast<std::size_t>(u) + 1]; ++m)
+        for (const HTerm* t : run_terms(mem_[static_cast<std::size_t>(m)])) {
+            if (t->R)
+                out.push_back(t->R);
+            if (t->L)
+                out.push_back(t->L);
+        }
 }
 
 int SU2ChainExpander::cost_key(long u) const {
-    return (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(unit_lo_[static_cast<std::size_t>(u)])])]
+    const long g = mem_[static_cast<std::size_t>(unit_lo_[static_cast<std::size_t>(u)])];
+    return (*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(run_lo_[static_cast<std::size_t>(g)])])]
         .cost_key;
+}
+
+// Its terms' block pairs: Σ blocks(L) · blocks(R) over the terms of its runs.
+double SU2ChainExpander::work(long u) const {
+    double w = 0.0;
+    for (long m = unit_lo_[static_cast<std::size_t>(u)]; m < unit_lo_[static_cast<std::size_t>(u) + 1]; ++m)
+        for (const HTerm* t : run_terms(mem_[static_cast<std::size_t>(m)]))
+            w += static_cast<double>(t->L ? t->L->nblocks() : 1) * static_cast<double>(t->R ? t->R->nblocks() : 1);
+    return w;
+}
+
+std::string SU2ChainExpander::describe(long u) const {
+    const long m0 = unit_lo_[static_cast<std::size_t>(u)], m1 = unit_lo_[static_cast<std::size_t>(u) + 1];
+    const std::vector<const HTerm*> ts = run_terms(mem_[static_cast<std::size_t>(m0)]);
+    long bl = 0, br = 0;
+    for (const HTerm* t : ts) {
+        bl += t->L ? t->L->nblocks() : 0;
+        br += t->R ? t->R->nblocks() : 0;
+    }
+    const int k = cost_key(u);
+    return "key " + std::to_string(k) + " class " + std::to_string(k < 0 ? -1 : k % 8) + " · " + std::to_string(m1 - m0)
+           + " runs × " + std::to_string(ts.size()) + " terms · blocks L " + std::to_string(bl) + " R "
+           + std::to_string(br);
 }
 
 void SU2ChainExpander::release_units() {
     owned_ = {};
+    run_lo_ = {0};
     unit_lo_ = {0};
+    mem_ = {};
+    upat_ = {};
+    zeros_ = {};
     layout_ = {};
     sig_off_ = {};
     entL_ = {};
@@ -130,15 +420,132 @@ void SU2ChainExpander::units(const TermList& terms) {
     terms_ = &terms;
     owned_.resize(terms.size());
     std::iota(owned_.begin(), owned_.end(), 0L);
+    run_lo_.resize(terms.size() + 1);
+    std::iota(run_lo_.begin(), run_lo_.end(), 0L);
+    mem_.resize(terms.size());
+    std::iota(mem_.begin(), mem_.end(), 0L);
     unit_lo_.resize(terms.size() + 1);
     std::iota(unit_lo_.begin(), unit_lo_.end(), 0L);
+    upat_.assign(terms.size(), {});
+    zeros_.clear();
 }
 
+// The terms of the first run on operators with the union patterns, a 1 × 1 block each whose buffer
+// names the block, expanded, pruned and ordered; then each operand named by its slot and union index.
+void SU2ChainExpander::expand_family(const std::vector<const HTerm*>& rep,
+                                     const std::vector<std::vector<std::int64_t>>& uni,
+                                     UnitChains& r,
+                                     std::vector<std::pair<int, int>>& blk) const {
+    const std::vector<int> slots = op_slots(rep);
+    const std::size_t ns = slots.size();
+    std::vector<BlockSparseOp> syn(ns);
+    std::unordered_map<const double*, std::pair<int, int>> name;
+    for (std::size_t k = 0; k < ns; ++k) {
+        if (slots[k] != static_cast<int>(k))
+            continue;
+        BlockSparseOp& O = syn[k];
+        for (const std::int64_t key : uni[k]) {
+            O.bra.push_back(static_cast<int>(key >> 32));
+            O.ket.push_back(static_cast<int>(key & 0xffffffff));
+        }
+        O.blk.assign(uni[k].size(), DenseMatrix(1, 1));
+        for (std::size_t x = 0; x < uni[k].size(); ++x)
+            name.emplace(O.blk[x].data().data(), std::make_pair(static_cast<int>(k), static_cast<int>(x)));
+    }
+    std::vector<HTerm> st(rep.size());
+    std::vector<const HTerm*> sp(rep.size());
+    for (std::size_t j = 0; j < rep.size(); ++j) {
+        st[j] = *rep[j];
+        const int kl = slots[2 * j], kr = slots[2 * j + 1];
+        st[j].L = kl < 0 ? nullptr : &syn[static_cast<std::size_t>(kl)];
+        st[j].R = kr < 0 ? nullptr : &syn[static_cast<std::size_t>(kr)];
+        sp[j] = &st[j];
+    }
+    r = {};
+    expand_terms(sp, r, true);
+    prune_chains(r);
+    order_chains(r);
+    blk.resize(r.ops.size());
+    for (std::size_t i = 0; i < r.ops.size(); ++i) {
+        blk[i] = name.at(r.ops[i].host);
+        r.ops[i].host = nullptr;
+    }
+}
+
+// A unit of one run expands its terms. A family expands once on the union patterns (expand_family);
+// its chains are the template every run applies with that run's blocks (a zero block where it has none
+// of a sector pair) and its weights, the recorded parts contracted with the run's coefficients and dots.
 void SU2ChainExpander::expand(long u, UnitChains& tp) const {
-    std::vector<const HTerm*> ts;
-    for (long i = unit_lo_[static_cast<std::size_t>(u)]; i < unit_lo_[static_cast<std::size_t>(u) + 1]; ++i)
-        ts.push_back(&(*terms_)[static_cast<std::size_t>(owned_[static_cast<std::size_t>(i)])]);
-    expand_terms(ts, tp);
+    const long m0 = unit_lo_[static_cast<std::size_t>(u)], m1 = unit_lo_[static_cast<std::size_t>(u) + 1];
+    const std::vector<const HTerm*> rep = run_terms(mem_[static_cast<std::size_t>(m0)]);
+    if (m1 - m0 == 1) {
+        expand_terms(rep, tp);
+        return;
+    }
+    const std::vector<std::vector<std::int64_t>>& uni = upat_[static_cast<std::size_t>(u)];
+    std::vector<std::pair<int, int>> blk_of;
+    expand_family(rep, uni, tp, blk_of);
+    const std::vector<int> slots = op_slots(rep);
+    const std::size_t ns = slots.size();
+    const int nm = static_cast<int>(m1 - m0);
+    const std::size_t nops = tp.ops.size(), nred = tp.red.size(), npre = tp.pre.size();
+    // a recorded weight for the run ts (a weight that is no chain's stays)
+    const auto weight = [&tp](const std::vector<const HTerm*>& ts, const std::array<int, 2>& w, double z) {
+        if (w[1] == 0)
+            return z;
+        double s = 0.0;
+        for (int i = w[0]; i < w[0] + w[1]; ++i) {
+            const WeightPart& p = tp.wpart[static_cast<std::size_t>(i)];
+            s += part_weight(p, *ts[static_cast<std::size_t>(p.term)]);
+        }
+        return s;
+    };
+    // the members' operands and weights, each member on its own (as tasks: threads with no unit left take them)
+    std::vector<OperandHandle> ops(nops * static_cast<std::size_t>(nm));
+    tp.mzred.resize(nred * static_cast<std::size_t>(nm));
+    tp.mzpre.resize(npre * static_cast<std::size_t>(nm));
+#pragma omp taskloop grainsize(4) default(shared)
+    for (int m = 0; m < nm; ++m) {
+        const std::vector<const HTerm*> ts = run_terms(mem_[static_cast<std::size_t>(m0 + m)]);
+        // per slot: the run's block of each union block (-1: none)
+        std::vector<std::vector<int>> at(ns);
+        std::vector<std::pair<std::int64_t, int>> own;
+        for (std::size_t k = 0; k < ns; ++k) {
+            if (slots[k] != static_cast<int>(k))
+                continue;
+            const BlockSparseOp& B = slot_op(ts, static_cast<int>(k));
+            own.clear();
+            for (int y = 0; y < B.nblocks(); ++y)
+                own.push_back({pair_key(B.bra[static_cast<std::size_t>(y)], B.ket[static_cast<std::size_t>(y)]), y});
+            std::sort(own.begin(), own.end());
+            at[k].assign(uni[k].size(), -1);
+            std::size_t y = 0;
+            for (std::size_t x = 0; x < uni[k].size() && y < own.size(); ++x)
+                if (own[y].first == uni[k][x])
+                    at[k][x] = own[y++].second;
+        }
+        OperandHandle* mo = ops.data() + static_cast<std::size_t>(m) * nops;
+        for (std::size_t i = 0; i < nops; ++i) {
+            const auto [k, x] = blk_of[i];
+            const int y = at[static_cast<std::size_t>(k)][static_cast<std::size_t>(x)];
+            const long n = tp.ops[i].size;
+            OperandHandle mh = y >= 0 ? operand_handle(slot_op(ts, k), y) : OperandHandle{zeros_.at(n).data(), n};
+            mh.size = n;
+            mo[i] = mh;
+        }
+        double* zr = tp.mzred.data() + static_cast<std::size_t>(m) * nred;
+        double* zp = tp.mzpre.data() + static_cast<std::size_t>(m) * npre;
+        for (std::size_t i = 0; i < nred; ++i)
+            zr[i] = m == 0 ? tp.red[i].zeta : weight(ts, tp.wred[i], tp.red[i].zeta);
+        for (std::size_t i = 0; i < npre; ++i)
+            zp[i] = m == 0 ? tp.pre[i].zeta : weight(ts, tp.wpre[i], tp.pre[i].zeta);
+    }
+    tp.ops = std::move(ops);
+    tp.nm = nm;
+    tp.ordered = true;
+    tp.wpart = {};
+    tp.wpre = {};
+    tp.wred = {};
 }
 
 void SU2ChainExpander::expand_term(const HTerm& t, UnitChains& tp) const {
@@ -153,7 +560,7 @@ void SU2ChainExpander::expand_term(const HTerm& t, UnitChains& tp) const {
 // weighted sum in a pre-sum slot and one GEMM, a target with one source reads its source's V. An
 // identity on the L block reduces its sources into σ, a Ψ source (both blocks the identity) through
 // a pre-sum slot.
-void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitChains& tp) const {
+void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitChains& tp, bool record) const {
     const CompH& h = h_;
     const std::vector<PsiLayout::Blk>& pbs = layout_.blk; // li / rj: the L / R coupled entries
     const int nER = static_cast<int>(h.cbR.e.size());
@@ -189,12 +596,16 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
         int rows, cols;
         long v;
     };
-    // An input of a stage-2 target: σ offset, source, weight.
+    // An input of a stage-2 target: σ offset, source, weight; with record its parts, a chain's (cparts)
+    // before the sum per (target, source), a range of mparts (mrange) after.
     struct In {
         int soff;
+        int part;
         long uo;
         double w;
     };
+    std::vector<WeightPart> cparts, mparts;
+    std::vector<std::array<int, 2>> mrange;
     // The stage-2 inputs of one L block in one R sector, in chain order (summed per (target, source)
     // once the chains are in).
     struct Group {
@@ -231,80 +642,146 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
                 idx[static_cast<std::size_t>(fill[static_cast<std::size_t>(B[i].ket)]++)] = static_cast<int>(i);
         };
     std::vector<int> llo, lix, rlo, rix;
-    for (const HTerm* tptr : ts) {
-        const HTerm& t = *tptr;
+    // A (Ψ block, L block, R block) with chains of a weight: its chains [c0, c1) of a part, the length of its
+    // first chain's L entry. A term's Ψ blocks are enumerated in parts (as tasks when there are many) and merged in
+    // Ψ-block order, as one pass over them would have made them.
+    struct Hit {
+        int pi, li, ri, c0, c1, o1len;
+    };
+    struct Chain {
+        int soff;
+        double w;
+        WeightPart wp;
+    };
+    struct Part {
+        std::vector<Hit> hits;
+        std::vector<Chain> ch;
+    };
+    std::vector<Part> parts;
+    for (std::size_t j = 0; j < ts.size(); ++j) {
+        const HTerm& t = *ts[j];
         const std::vector<EffBlock> BL = effective_blocks_su2(rules_, t, true, h.sysSecs);
         const std::vector<EffBlock> BR = effective_blocks_su2(rules_, t, false, h.envSecs);
         by_ket(BL, h.sysSecs.size(), llo, lix);
         by_ket(BR, h.envSecs.size(), rlo, rix);
-        for (int pi = 0; pi < static_cast<int>(pbs.size()); ++pi) {
-            const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
-            const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
-            const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
-            const int l0 = llo[static_cast<std::size_t>(e1.bsec)], l1 = llo[static_cast<std::size_t>(e1.bsec) + 1];
-            const int r0 = rlo[static_cast<std::size_t>(e2.bsec)], r1 = rlo[static_cast<std::size_t>(e2.bsec) + 1];
-            if (l0 == l1 || r0 == r1)
-                continue;
-            for (int li = l0; li < l1; ++li) {
-                const EffBlock& L = BL[static_cast<std::size_t>(lix[static_cast<std::size_t>(li)])];
-                for (int ri = r0; ri < r1; ++ri) {
-                    const EffBlock& R = BR[static_cast<std::size_t>(rix[static_cast<std::size_t>(ri)])];
-                    const int rows = e1.len, kR = e2.len, colsU = h.envSecs[static_cast<std::size_t>(R.bra)].len;
-                    // the U slot and the group of (L, R), found at the first chain with a weight
-                    long uo = 0;
-                    Group* g = nullptr;
-                    for (int o1i : entL_[static_cast<std::size_t>(L.bra)]) {
-                        const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
-                        for (int o2i : entR_[static_cast<std::size_t>(R.bra)]) {
-                            const CoupledEntry& o2 = h.cbR.e[static_cast<std::size_t>(o2i)];
-                            if (!in_target_[static_cast<std::size_t>(o1i) * nER + o2i])
-                                continue;
-                            const double w = chain_weight_su2(rules_, h, t, e1, e2, o1, o2, L.bra, L.ket, R.bra, R.ket)
-                                             * L.scale * R.scale;
-                            if (w == 0.0)
-                                continue;
-                            if (!g) {
-                                // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
-                                const auto [ui, fresh] = uslot.try_emplace({pi, R.m, R.tr}, 0L);
-                                if (fresh) {
-                                    if (!R.m)
-                                        ui->second = ~static_cast<long>(pb.off); // stage 2 reads the packed Ψ block
-                                    else {
-                                        ui->second = tp.uloc;
-                                        tp.uloc += static_cast<long>(rows) * colsU;
-                                        // op(B) = (effective R block)ᵀ: the stored block untransposed when the
-                                        // effective block is its transpose, transposed otherwise
-                                        tp.g1.push_back(
-                                            {0, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, ui->second});
-                                    }
+        const int npi = static_cast<int>(pbs.size());
+        const int np = npi >= 256 && BL.size() * BR.size() >= 1024 ? std::min(16, npi / 64) : 1;
+        parts.assign(static_cast<std::size_t>(np), Part{});
+#pragma omp taskloop grainsize(1) default(shared) if (np > 1)
+        for (int p = 0; p < np; ++p) {
+            Part& out = parts[static_cast<std::size_t>(p)];
+            for (int pi = static_cast<int>(static_cast<long>(npi) * p / np);
+                 pi < static_cast<int>(static_cast<long>(npi) * (p + 1) / np);
+                 ++pi) {
+                const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(pi)];
+                const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
+                const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
+                const int l0 = llo[static_cast<std::size_t>(e1.bsec)], l1 = llo[static_cast<std::size_t>(e1.bsec) + 1];
+                const int r0 = rlo[static_cast<std::size_t>(e2.bsec)], r1 = rlo[static_cast<std::size_t>(e2.bsec) + 1];
+                if (l0 == l1 || r0 == r1)
+                    continue;
+                for (int li = l0; li < l1; ++li) {
+                    const EffBlock& L = BL[static_cast<std::size_t>(lix[static_cast<std::size_t>(li)])];
+                    for (int ri = r0; ri < r1; ++ri) {
+                        const EffBlock& R = BR[static_cast<std::size_t>(rix[static_cast<std::size_t>(ri)])];
+                        const int c0 = static_cast<int>(out.ch.size());
+                        int o1len = 0;
+                        for (int o1i : entL_[static_cast<std::size_t>(L.bra)]) {
+                            const CoupledEntry& o1 = h.cbL.e[static_cast<std::size_t>(o1i)];
+                            for (int o2i : entR_[static_cast<std::size_t>(R.bra)]) {
+                                const CoupledEntry& o2 = h.cbR.e[static_cast<std::size_t>(o2i)];
+                                if (!in_target_[static_cast<std::size_t>(o1i) * nER + o2i])
+                                    continue;
+                                double w;
+                                WeightPart wp{};
+                                if (record) {
+                                    const ChainParts cp =
+                                        chain_parts_su2(rules_, h, t, e1, e2, o1, o2, L.bra, L.ket, R.bra, R.ket);
+                                    wp = {cp.s * L.scale * R.scale,
+                                          static_cast<int>(j),
+                                          static_cast<signed char>(cp.d1a),
+                                          static_cast<signed char>(cp.d1b),
+                                          static_cast<signed char>(cp.d2a),
+                                          static_cast<signed char>(cp.d2b)};
+                                    w = part_weight(wp, t);
                                 }
-                                uo = ui->second;
-                                const auto [gi, gnew] = gidx.try_emplace({L.m, L.tr, R.bra}, groups.size());
-                                if (gnew) {
-                                    groups.emplace_back();
-                                    groups.back().L = L;
-                                    groups.back().o1len = o1.len;
-                                }
-                                g = &groups[gi->second];
-                                g->src.try_emplace(uo, Src{uo, rows, colsU, -1});
+                                else
+                                    w = chain_weight_su2(rules_, h, t, e1, e2, o1, o2, L.bra, L.ket, R.bra, R.ket)
+                                        * L.scale * R.scale;
+                                if (w == 0.0)
+                                    continue;
+                                if (static_cast<int>(out.ch.size()) == c0)
+                                    o1len = o1.len;
+                                out.ch.push_back({sig_off_[static_cast<std::size_t>(o1i) * nER + o2i], w, wp});
                             }
-                            g->in.push_back({sig_off_[static_cast<std::size_t>(o1i) * nER + o2i], uo, w});
                         }
+                        if (static_cast<int>(out.ch.size()) > c0)
+                            out.hits.push_back({pi, li, ri, c0, static_cast<int>(out.ch.size()), o1len});
                     }
                 }
             }
         }
+        // the merge: per (Ψ block, L, R) its U slot and group at its first chain, then its chains
+        for (const Part& part : parts)
+            for (const Hit& hit : part.hits) {
+                const PsiLayout::Blk& pb = pbs[static_cast<std::size_t>(hit.pi)];
+                const CoupledEntry& e1 = h.cbL.e[static_cast<std::size_t>(pb.li)];
+                const CoupledEntry& e2 = h.cbR.e[static_cast<std::size_t>(pb.rj)];
+                const EffBlock& L = BL[static_cast<std::size_t>(lix[static_cast<std::size_t>(hit.li)])];
+                const EffBlock& R = BR[static_cast<std::size_t>(rix[static_cast<std::size_t>(hit.ri)])];
+                const int rows = e1.len, kR = e2.len, colsU = h.envSecs[static_cast<std::size_t>(R.bra)].len;
+                // stage 1 (once per (Ψ block, R block)): U = Ψ · op(R)
+                const auto [ui, fresh] = uslot.try_emplace({hit.pi, R.m, R.tr}, 0L);
+                if (fresh) {
+                    if (!R.m)
+                        ui->second = ~static_cast<long>(pb.off); // stage 2 reads the packed Ψ block
+                    else {
+                        ui->second = tp.uloc;
+                        tp.uloc += static_cast<long>(rows) * colsU;
+                        // op(B) = (effective R block)ᵀ: the stored block untransposed when the effective block
+                        // is its transpose, transposed otherwise
+                        tp.g1.push_back({0, rows, colsU, kR, pb.off, kR, 1.0, opid(R), R.cols, !R.tr, ui->second});
+                    }
+                }
+                const long uo = ui->second;
+                const auto [gi, gnew] = gidx.try_emplace({L.m, L.tr, R.bra}, groups.size());
+                if (gnew) {
+                    groups.emplace_back();
+                    groups.back().L = L;
+                    groups.back().o1len = hit.o1len;
+                }
+                Group* g = &groups[gi->second];
+                g->src.try_emplace(uo, Src{uo, rows, colsU, -1});
+                for (int c = hit.c0; c < hit.c1; ++c) {
+                    const Chain& x = part.ch[static_cast<std::size_t>(c)];
+                    int pidx = -1;
+                    if (record) {
+                        pidx = static_cast<int>(cparts.size());
+                        cparts.push_back(x.wp);
+                    }
+                    g->in.push_back({x.soff, pidx, uo, x.w});
+                }
+            }
     }
     // A pre-sum slot of rows × cols with its inputs [b, e), the slot's V offset.
     auto pre_sum = [&](const In* b, const In* e, int rows, int cols) {
         const long slot = tp.vloc;
         tp.vloc += static_cast<long>(rows) * cols;
-        for (const In* x = b; x != e; ++x)
+        for (const In* x = b; x != e; ++x) {
             if (x->uo < 0)
                 tp.pre.push_back({~x->uo, slot, rows, cols, x->w, false, 0, 0, 0, 0, true});
             else
                 tp.pre.push_back({x->uo, slot, rows, cols, x->w, true});
+            if (record)
+                tp.wpre.push_back(mrange[static_cast<std::size_t>(x->part)]);
+        }
         return slot;
+    };
+    // a reduction; with record its weight's parts (none: a weight of one, not a chain's)
+    auto reduce = [&](const MatvecPlan::Red& x, const In* in) {
+        tp.red.push_back(x);
+        if (record)
+            tp.wred.push_back(in ? mrange[static_cast<std::size_t>(in->part)] : std::array<int, 2>{0, 0});
     };
     // Per group the targets with their sources and weights, in σ order: the chains' weights summed per
     // (target, source) in chain order, in place in g.in; tlo[g] the targets' ranges, pslot[g] their
@@ -312,8 +789,10 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
     const std::size_t ng = groups.size();
     std::vector<std::vector<std::size_t>> tlo(ng);
     std::vector<std::vector<long>> pslot(ng);
-    std::vector<long> single, all;
-    for (std::size_t gi = 0; gi < ng; ++gi) {
+    // with record each group's merged parts and ranges first (In::part a group-local range), then end to end
+    std::vector<std::vector<WeightPart>> gparts(record ? ng : 0);
+    std::vector<std::vector<std::array<int, 2>>> granges(record ? ng : 0);
+    const auto merge_group = [&](std::size_t gi) {
         Group& g = groups[gi];
         std::stable_sort(g.in.begin(), g.in.end(), [](const In& x, const In& y) {
             return x.soff != y.soff ? x.soff < y.soff : x.uo < y.uo;
@@ -323,13 +802,22 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
         for (std::size_t i = 0; i < g.in.size();) {
             const int soff = g.in[i].soff;
             const long uo = g.in[i].uo;
+            const int m0 = record ? static_cast<int>(gparts[gi].size()) : 0;
             double w = 0.0;
-            for (; i < g.in.size() && g.in[i].soff == soff && g.in[i].uo == uo; ++i)
+            for (; i < g.in.size() && g.in[i].soff == soff && g.in[i].uo == uo; ++i) {
                 w += g.in[i].w;
-            if (w != 0.0) {
+                if (record)
+                    gparts[gi].push_back(cparts[static_cast<std::size_t>(g.in[i].part)]);
+            }
+            if (w != 0.0 || record) {
                 if (n == 0 || g.in[n - 1].soff != soff)
                     lo.push_back(n);
-                g.in[n++] = {soff, uo, w};
+                int part = -1;
+                if (record) {
+                    part = static_cast<int>(granges[gi].size());
+                    granges[gi].push_back({m0, static_cast<int>(gparts[gi].size()) - m0});
+                }
+                g.in[n++] = {soff, part, uo, w};
             }
         }
         g.in.resize(n);
@@ -337,11 +825,10 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
         const std::size_t nt = lo.size() - 1;
         pslot[gi].assign(nt, -1);
         if (!g.L.m)
-            continue;
+            return;
         // the GEMMs either way: one per source, or one per target with several sources plus one per
         // source of the single-source targets
-        single.clear();
-        all.clear();
+        std::vector<long> single, all;
         long multi = 0;
         for (std::size_t k = 0; k < nt; ++k) {
             if (lo[k + 1] - lo[k] > 1)
@@ -359,7 +846,19 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
             for (std::size_t k = 0; k < nt; ++k)
                 if (lo[k + 1] - lo[k] > 1)
                     pslot[gi][k] = 0; // a pre-sum, its slot placed below
-    }
+    };
+#pragma omp taskloop grainsize(4) default(shared) if (ng >= 64)
+    for (std::size_t gi = 0; gi < ng; ++gi)
+        merge_group(gi);
+    if (record)
+        for (std::size_t gi = 0; gi < ng; ++gi) {
+            const int pbase = static_cast<int>(mparts.size()), rbase = static_cast<int>(mrange.size());
+            mparts.insert(mparts.end(), gparts[gi].begin(), gparts[gi].end());
+            for (const std::array<int, 2>& r : granges[gi])
+                mrange.push_back({pbase + r[0], r[1]});
+            for (In& in : groups[gi].in)
+                in.part += rbase;
+        }
     // The pre-sum slots of the unit, those with the same sources side by side whatever their group
     // (the device sums them in one pass over the sources).
     {
@@ -396,14 +895,14 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
                     const In& in = g.in[x];
                     const Src& src = g.src.at(in.uo);
                     if (in.uo >= 0)
-                        tp.red.push_back({in.uo, in.soff, src.rows, src.cols, in.w, true});
+                        reduce({in.uo, in.soff, src.rows, src.cols, in.w, true}, &in);
                     else
                         psi.push_back(in);
                 }
                 if (!psi.empty()) {
                     const Src& src = g.src.at(psi.front().uo);
                     const long slot = pre_sum(psi.data(), psi.data() + psi.size(), src.rows, src.cols);
-                    tp.red.push_back({slot, psi.front().soff, src.rows, src.cols, 1.0, false});
+                    reduce({slot, psi.front().soff, src.rows, src.cols, 1.0, false}, nullptr);
                 }
             }
             continue;
@@ -442,13 +941,15 @@ void SU2ChainExpander::expand_terms(const std::vector<const HTerm*>& ts, UnitCha
                                  false,
                                  0,
                                  true});
-                tp.red.push_back({vo, soff, g.o1len, x.cols, 1.0, false});
+                reduce({vo, soff, g.o1len, x.cols, 1.0, false}, nullptr);
                 continue;
             }
             for (const In* in = b; in != e; ++in)
-                tp.red.push_back({v_of(in->uo), soff, g.o1len, x.cols, in->w, false});
+                reduce({v_of(in->uo), soff, g.o1len, x.cols, in->w, false}, in);
         }
     }
+    if (record)
+        tp.wpart = std::move(mparts);
 }
 
 DotBlockVec SU2ChainExpander::diagonal() const {

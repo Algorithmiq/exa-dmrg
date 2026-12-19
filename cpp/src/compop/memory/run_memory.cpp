@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <mutex>
 
 namespace compop {
 
@@ -53,6 +54,9 @@ long RunMemory::comps_slab_budget() const {
 }
 
 void RunMemory::shadow(const char* what, double runtime, double planned) const {
+    // a device plan compiled on a thread of its own checks beside the driver thread
+    static std::mutex mu;
+    const std::lock_guard<std::mutex> lk(mu);
     ++checks_;
     if (runtime == planned)
         return;

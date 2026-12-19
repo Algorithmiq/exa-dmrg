@@ -18,7 +18,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <functional>
 #include <map>
+#include <optional>
 #include <stdexcept>
 
 #include "compop/algebra/dotblocks_internal.hpp"
@@ -28,7 +31,9 @@
 #include "compop/heff/term_emit.hpp"
 #include "compop/renorm/grow_su2.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/cprof.hpp"
 #include "compop/util/run_context.hpp"
 
 namespace compop {
@@ -127,6 +132,114 @@ struct OneLeg {
     bool comp_sys = false; // the complementary half is sys
 };
 
+// The pair sums of the one-leg factors over the pairs with an orbital of X in class form: the pairs
+// of X from X's stacked A^k / B^k under the identity dot (each sum's owner in slot 3 of its key), the
+// pairs of X with p from X's stacked cre, one group per owner of the pairs. The pair (p, p) stays in
+// the recipe.
+void leg_groups_su2(const RenormBlock& X,
+                    int p,
+                    const Integrals& ints,
+                    bool sysSide,
+                    const OneLeg& leg,
+                    const Distribution& dist,
+                    std::vector<DenseMatrix>& dots,
+                    std::vector<SGroup>& groups) {
+    const SymmetryRules& rules = su2_rules();
+    const SU2Dots& sd = su2_dots();
+    DotIndex didx(dots);
+    auto dotid = [&](const DenseMatrix& D) { return didx.id(D); };
+    std::vector<int> so(X.e.orbs.begin(), X.e.orbs.end());
+    std::sort(so.begin(), so.end());
+    // the weight of pair (i, j) in the sum (l, type, k)
+    auto weight = [&](int i, int j, int k, int l, int type) {
+        const PairTerms pt = rules.pair_terms(i, j, k);
+        if (type == 0 && !pt.a)
+            return 0.0;
+        return (type == 0 ? pt.a_mult : pt.b_mult)
+               * pq_leg_weights_su2(ints, i, j, k, l, leg.comp_site, leg.comp_sys)[static_cast<std::size_t>(type)];
+    };
+    // the columns (l, type, k, slot3) of a group over pairs(m), the weight of member m
+    auto columns =
+        [&](SGroup& G, int kind, int k, int slot3, const std::function<std::array<int, 2>(std::size_t)>& pair) {
+            const std::size_t nm = G.members.size();
+            for (const int l : leg.comp_orbs)
+                for (int type = kind == 0 ? 0 : 1; type < (kind == 0 ? 1 : 3); ++type) {
+                    const std::size_t c = G.W.size();
+                    G.W.resize(c + nm, 0.0);
+                    bool any = false;
+                    for (std::size_t m = 0; m < nm; ++m) {
+                        const std::array<int, 2> ij = pair(m);
+                        if (ij[0] < 0)
+                            continue;
+                        G.W[c + m] = weight(ij[0], ij[1], k, l, type);
+                        any = any || G.W[c + m] != 0.0;
+                    }
+                    if (any)
+                        G.keys.push_back({l, type, k, slot3});
+                    else
+                        G.W.resize(c);
+                }
+        };
+    for (int kind = 0; kind < 2; ++kind)
+        for (const int k : {0, 2}) {
+            // the pairs of X: the stored A^k_ij / B^k_ij ⊗ 1
+            SGroup G;
+            G.kind = kind == 0 ? OpKind::A : OpKind::B;
+            G.s = k;
+            G.did = dotid(sd.I);
+            G.owner_key = true;
+            G.family = kLegCode;
+            G.two_k_src = k;
+            G.two_k_dot = 0;
+            G.two_k_out = k;
+            const OpStore<std::array<int, 4>>& st = kind == 0 ? X.A : X.B;
+            for (std::size_t a = 0; a < so.size(); ++a)
+                for (std::size_t b = a; b < so.size(); ++b) {
+                    const std::array<int, 4> key{so[a], so[b], k, 0};
+                    if (st.m.count(key))
+                        G.members.push_back(key);
+                }
+            columns(G, kind, k, 0, [&](std::size_t m) { return std::array<int, 2>{G.members[m][0], G.members[m][1]}; });
+            if (!G.keys.empty())
+                groups.push_back(std::move(G));
+            // the pairs of X with p (sys: (i, p), env: (p, j)) as rec of comp_normal_recipe_su2:
+            // sys a†_i ⊗ a†_p / ~a_p with the parity on a†_i's ket, env a†_j / ~a_j ⊗ P a†_p
+            std::map<int, std::vector<char>> by_owner;
+            for (std::size_t m = 0; m < so.size(); ++m) {
+                const std::array<int, 4> key{sysSide ? so[m] : p, sysSide ? p : so[m], k, 0};
+                std::vector<char>& v = by_owner[dist.pair_key_owner(key)];
+                v.resize(so.size(), 0);
+                v[m] = 1;
+            }
+            for (const auto& [r, in] : by_owner) {
+                SGroup C;
+                C.kind = OpKind::Cre;
+                C.cre_owner = r;
+                C.family = kLegCode;
+                C.two_k_src = 1;
+                C.two_k_dot = 1;
+                C.two_k_out = k;
+                if (sysSide) {
+                    C.parKet = true;
+                    C.did = dotid(kind == 0 ? sd.cre : sd.des);
+                }
+                else {
+                    C.tr = kind == 1; // ~a_j = adj(a†_j)
+                    C.did = dotid(matmul(sd.cre, sd.P));
+                }
+                for (const int l : so)
+                    C.members.push_back({l, 0, 0, 0});
+                columns(C, kind, k, r, [&](std::size_t m) {
+                    if (!in[m])
+                        return std::array<int, 2>{-1, -1};
+                    return std::array<int, 2>{sysSide ? so[m] : p, sysSide ? p : so[m]};
+                });
+                if (!C.keys.empty())
+                    groups.push_back(std::move(C));
+            }
+        }
+}
+
 template <class Side>
 void reduce_side(CompH& h,
                  Side& side,
@@ -145,15 +258,39 @@ void reduce_side(CompH& h,
                  const OneLeg& leg) {
     // the identity/parity operands live as long as the Hamiltonian: borrowed factors and the
     // forming entries point into them
+    std::optional<CProfScope> _ps(std::in_place, "terms/bsblock");
     h.keep.push_back(std::make_shared<BSBlock>(bs_block(X)));
     const BSBlock& bx = *h.keep.back();
+    _ps.emplace("terms/recipe-normal");
     side.M = X.dim();
     // Only what the terms read: the normal half carries the pairs A^k/B^k (no P'/Q'), the
     // complementary half P'^k/Q'^k (no A^k/B^k); both carry cre, S' and H.
     std::vector<SContrib> recipe;
     std::vector<DenseMatrix> dots;
     comp_normal_recipe_su2(X, p, bx, sysSide, recipe, dots, /*with_pairs=*/normal);
+    // the class groups (formed in place from X's stacked classes): the H pair sums, and the one-leg
+    // and P'/Q' cross sums
+    const GpuBondCtx* ab_ctx = formed ? formed->ab_ctx : nullptr;
+    std::vector<SGroup> hgroups, cgroups;
     if (normal && leg.on) {
+        // the pairs with an orbital of X in class form, when the classes are on the device
+        int cls =
+            device_forming && ab_ctx && !X.e.orbs.empty() && ab_ctx->stacked_class(X.id, OpKind::Cre, 0, 0, nullptr);
+        for (int kind = 0; kind < 2 && cls; ++kind)
+            for (const int k : {0, 2}) {
+                const OpStore<std::array<int, 4>>& st = kind == 0 ? X.A : X.B;
+                bool own = false;
+                for (const auto& kv : st.m)
+                    if (kv.first[2] == k && kv.second.nblocks() > 0 && dist.owner(kv.second.id.get()) == dist.rank()) {
+                        own = true;
+                        break;
+                    }
+                if (own && !ab_ctx->stacked_class(X.id, kind == 0 ? OpKind::A : OpKind::B, k, 0, nullptr))
+                    cls = 0;
+            }
+        dist.agree_min(cls);
+        if (cls)
+            leg_groups_su2(X, p, ints, sysSide, leg, dist, dots, cgroups);
         // the pair sums of the one-leg factors from the contributions of A^k_ij / B^k_ij
         std::map<std::pair<int, std::array<int, 4>>, std::vector<std::size_t>> by_key;
         for (std::size_t c = 0; c < recipe.size(); ++c)
@@ -171,6 +308,8 @@ void reduce_side(CompH& h,
                         for (std::size_t a = 0; a < orbs.size(); ++a)
                             for (std::size_t b = a; b < orbs.size(); ++b) {
                                 const int i = orbs[a], j = orbs[b];
+                                if (cls && !(i == p && j == p))
+                                    continue; // in the class groups
                                 const std::array<int, 4> key{i, j, k, 0};
                                 if (dist.pair_key_owner(key) != r)
                                     continue;
@@ -201,6 +340,7 @@ void reduce_side(CompH& h,
                             }
         recipe.insert(recipe.end(), sums.begin(), sums.end());
     }
+    _ps.emplace("terms/recipe-S");
     if (!formed_s) {
         const std::size_t s0 = recipe.size();
         comp_S_recipe_su2(X, p, ints, externals, bx, sysSide, recipe, dots);
@@ -216,8 +356,35 @@ void reduce_side(CompH& h,
                 }
             }
     }
+    _ps.emplace("terms/recipe-H");
     const std::size_t h0 = recipe.size();
-    comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
+    // the pair sums of H in class form: formed in place from the stacked A/B classes, when every
+    // rank holds the classes of its members
+    if (device_forming) {
+        comp_H_groups_su2(X, p, ints, bx, sysSide, recipe, dots, hgroups);
+        int ok = 1;
+        for (const SGroup& G : hgroups) {
+            const OpStore<std::array<int, 4>>& st = G.kind == OpKind::A ? X.A : X.B;
+            bool own = false;
+            for (std::size_t m = 0; m < G.members.size() && !own; ++m) {
+                if (G.W[m] == 0.0)
+                    continue;
+                const auto it = st.m.find(G.members[m]);
+                own = it != st.m.end() && it->second.nblocks() > 0 && dist.owner(it->second.id.get()) == dist.rank();
+            }
+            if (own && !(ab_ctx && ab_ctx->stacked_class(X.id, G.kind, G.s, G.t, nullptr)))
+                ok = 0;
+        }
+        if (!hgroups.empty())
+            dist.agree_min(ok);
+        if (!ok) {
+            expand_groups(X, hgroups, recipe);
+            hgroups.clear();
+        }
+    }
+    else {
+        comp_H_recipe_su2(X, p, ints, bx, sysSide, recipe, dots);
+    }
     split_by_owner(recipe, h0, recipe.size(), dots, X, dist);
     // distributed stores: an H factor over another rank's store is applied by that rank alone
     // (fac_owner); here it keeps its structure only, its source being a stub
@@ -230,7 +397,12 @@ void reduce_side(CompH& h,
                 recipe[c].w = 0.0;
             }
         }
-    if (!normal)
+    _ps.emplace("terms/recipe-PQ");
+    if (!normal) {
+        // the cross pairs of P'/Q' in class form over X's stacked cre, when every rank holds it
+        int pq_cls = device_forming && !leg.on && !X.e.orbs.empty() && ab_ctx
+                     && ab_ctx->stacked_class(X.id, OpKind::Cre, 0, 0, nullptr);
+        dist.agree_min(pq_cls);
         comp_PQ_recipe_su2(X,
                            p,
                            ints,
@@ -241,9 +413,29 @@ void reduce_side(CompH& h,
                            dots,
                            formed ? formed->P : nullptr,
                            formed ? formed->Q : nullptr,
-                           leg.on);
+                           leg.on,
+                           pq_cls ? &cgroups : nullptr);
+    }
+    for (SGroup& G : cgroups)
+        hgroups.push_back(std::move(G));
     // The forming entries are kept in both modes: the device plan forms the shells from them, and
     // the term owners read the sources of a formed factor from them.
+    if (prof_level() >= 3 && dist.rank() == 0) {
+        // the recipe by family: contributions, the live ones, source blocks
+        long n[8] = {}, nb[8] = {}, nl[8] = {};
+        for (const SContrib& c : recipe) {
+            const int f = c.family >= 0 && c.family < 8 ? c.family : 0;
+            ++n[f];
+            nb[f] += c.src ? c.src->nblocks() : 0;
+            nl[f] += c.w != 0.0;
+        }
+        std::fprintf(stderr, "    [debug] recipe %s:", sysSide ? "sys" : "env");
+        for (int f = 0; f < 8; ++f)
+            if (n[f])
+                std::fprintf(stderr, " f%d %ld/%ld/%ld", f, n[f], nl[f], nb[f]);
+        std::fprintf(stderr, " · dots %zu\n", dots.size());
+    }
+    _ps.emplace("terms/reduce");
     auto ops = reduce_recipe(su2_rules(),
                              recipe,
                              dots,
@@ -254,6 +446,32 @@ void reduce_side(CompH& h,
                              device_forming ? &live : nullptr);
     for (auto& [fk, O] : ops)
         *side_op(side, fk.first, fk.second, true) = std::move(O);
+    if (!hgroups.empty()) {
+        _ps.emplace("terms/reduce-groups");
+        auto class_of = [&](const SGroup& G) {
+            ClassView v;
+            v.base = ab_ctx->stacked_class(X.id, G.kind, G.s, G.t, &v.cls);
+            return v;
+        };
+        auto owner_of = [&](const BlockSparseOp& O) { return dist.owner(O.id.get()); };
+        for (auto& [fk, f] : reduce_groups(su2_rules(),
+                                           hgroups,
+                                           dots,
+                                           X,
+                                           bx.secs,
+                                           &live,
+                                           class_of,
+                                           owner_of,
+                                           dist.rank(),
+                                           h.comp_forms)) {
+            DotOp* d = side_op(side, fk.first, fk.second, true);
+            if (d->facs.empty()) {
+                d->secs = bx.secs;
+                d->M = bx.M;
+            }
+            d->facs.push_back(std::move(f));
+        }
+    }
     if (formed_s)
         for (auto& [key, O] : *formed_s) {
             if (key[1] != 0)
@@ -366,6 +584,7 @@ CompH build_comp_su2(const Distribution& dist,
                                   : nn * (nn + 1) / 2 > 3L * dist.size() * static_cast<long>(leg.comp_orbs.size()));
     }
     // The two dot-extended blocks as factor lists (every family the bond needs).
+    std::optional<CProfScope> _ts(std::in_place, "terms/side-sys");
     reduce_side(h,
                 h.sys,
                 L,
@@ -381,6 +600,7 @@ CompH build_comp_su2(const Distribution& dist,
                 dist,
                 owner_partial,
                 leg);
+    _ts.emplace("terms/side-env");
     reduce_side(h,
                 h.env,
                 R,
@@ -396,6 +616,7 @@ CompH build_comp_su2(const Distribution& dist,
                 dist,
                 owner_partial,
                 leg);
+    _ts.emplace("terms/complete");
     if (owner_partial) {
         // complete the S' factors on every rank: a factor borrowed from an owned store is formed
         // first, so every rank holds the same factor list
@@ -414,6 +635,7 @@ CompH build_comp_su2(const Distribution& dist,
                 }
         dist.sum_ops_host(ops);
     }
+    _ts.emplace("terms/emit");
     std::vector<int> sysOrbs = L.e.orbs;
     sysOrbs.push_back(c1);
     std::vector<int> envOrbs = R.e.orbs;
@@ -549,7 +771,9 @@ CompH build_comp_su2(const Distribution& dist,
         s_hi = h.terms.size();
         h.terms.insert(h.terms.end(), post.begin(), post.end());
     }
+    _ts.emplace("terms/agree");
     agree_terms(h, dist, s_lo, s_hi);
+    _ts.reset();
     if (!device_forming)
         h.comp_forms.clear(); // materialized factors: nothing to form
     return h;
@@ -656,6 +880,46 @@ double chain_weight_su2(const SymmetryRules& rules,
                            : rules.term(y.kSys, o1.q, e1.q, o2.q, e2.q, h.target);
     const double jw = t.sys_jw && (t.hc ? o1 : e1).q.is_odd() ? -1.0 : 1.0;
     return t.coeff * d1 * d2 * f1s * f1e * f2 * jw;
+}
+
+ChainParts chain_parts_su2(const SymmetryRules& rules,
+                           const CompH& h,
+                           const HTerm& t,
+                           const CoupledEntry& e1,
+                           const CoupledEntry& e2,
+                           const CoupledEntry& o1,
+                           const CoupledEntry& o2,
+                           int lb,
+                           int lk,
+                           int rb,
+                           int rk) {
+    ChainParts p;
+    // the dot element (a, b) as chain_weight_su2 reads it; no dot: the identity
+    if (t.D1) {
+        p.d1a = t.hc ? e1.dot : o1.dot;
+        p.d1b = t.hc ? o1.dot : e1.dot;
+    }
+    else if (o1.dot != e1.dot)
+        return p;
+    if (t.D2) {
+        p.d2a = t.hc ? e2.dot : o2.dot;
+        p.d2b = t.hc ? o2.dot : e2.dot;
+    }
+    else if (o2.dot != e2.dot)
+        return p;
+    const SZ &lbq = h.sysSecs[static_cast<std::size_t>(lb)].q, &lkq = h.sysSecs[static_cast<std::size_t>(lk)].q,
+             &rbq = h.envSecs[static_cast<std::size_t>(rb)].q, &rkq = h.envSecs[static_cast<std::size_t>(rk)].q;
+    const SymPayload& y = t.sym;
+    const bool sL = t.hc != y.swapL, sR = t.hc != y.swapR;
+    const double f1s = sL ? rules.block_dot(y.kL, y.kC1, y.kSys, lkq, lbq, e1.dot, o1.dot, e1.q, o1.q, true)
+                          : rules.block_dot(y.kL, y.kC1, y.kSys, lbq, lkq, o1.dot, e1.dot, o1.q, e1.q, true);
+    const double f1e = sR ? rules.block_dot(y.kR, y.kC2, y.kEnv, rkq, rbq, e2.dot, o2.dot, e2.q, o2.q, false)
+                          : rules.block_dot(y.kR, y.kC2, y.kEnv, rbq, rkq, o2.dot, e2.dot, o2.q, e2.q, false);
+    const double f2 = t.hc ? rules.term(y.kSys, e1.q, o1.q, e2.q, o2.q, h.target)
+                           : rules.term(y.kSys, o1.q, e1.q, o2.q, e2.q, h.target);
+    const double jw = t.sys_jw && (t.hc ? o1 : e1).q.is_odd() ? -1.0 : 1.0;
+    p.s = f1s * f1e * f2 * jw;
+    return p;
 }
 
 DotBlockVec canonical_psi_su2(const CompH& h) {

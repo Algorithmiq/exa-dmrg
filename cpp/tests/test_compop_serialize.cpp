@@ -26,6 +26,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -41,6 +42,7 @@
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/serialize.hpp"
+#include "compop/store/stack_layout.hpp"
 #include "test_run.hpp"
 
 using namespace compop;
@@ -240,6 +242,99 @@ int main(int argc, char** argv) {
                     bytes[1],
                     rounded ? "yes" : "NO",
                     ok ? "OK" : "FAIL");
+        if (!ok)
+            ++failures;
+    }
+
+    // A/B image spill: the stash image of a stacked layout over the A/B keys, written whole by the writer,
+    // reads back into the block's stubs exactly (double) or rounded to float, at 8 or 4 bytes per value of
+    // the layout after a 32-byte head.
+    {
+        namespace fs = std::filesystem;
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
+        for (int p = 1; p <= std::min(2, K - 2); ++p)
+            L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
+        RenormBlock stubs = L;
+        AbImageKeys keys;
+        for (auto [kind, store] : {std::make_pair(OpKind::A, &stubs.A), std::make_pair(OpKind::B, &stubs.B)})
+            for (auto& kv : store->m)
+                if (kv.second.nblocks()) {
+                    for (DenseMatrix& b : kv.second.blk)
+                        for (double& v : b.data())
+                            v /= 3.0;
+                    keys.push_back({kind, kv.first});
+                }
+        const RenormBlock full = stubs; // the values the image carries
+        const StackLayout lay = stack_layout(symmetry_rules(SymMode::U1), stubs.secs, keys);
+        std::vector<double> host(lay.total, 0.0);
+        for (const auto& [kind, k] : keys) {
+            BlockSparseOp& op = (kind == OpKind::A ? stubs.A : stubs.B).m.at(k);
+            for (int x = 0; x < op.nblocks(); ++x) {
+                const std::vector<double>& v = op.blk[static_cast<std::size_t>(x)].data();
+                std::copy(v.begin(),
+                          v.end(),
+                          host.begin()
+                              + lay.offset(kind,
+                                           k,
+                                           op.bra[static_cast<std::size_t>(x)],
+                                           op.ket[static_cast<std::size_t>(x)]));
+            }
+            op = bs_stub_of(op, StubWhy::Offloaded);
+        }
+        stubs.ab_stub = true;
+        const std::string root = fs::temp_directory_path().string();
+        double err[2] = {0.0, 0.0}, scale = 0.0;
+        std::uintmax_t bytes[2] = {0, 0};
+        bool rounded = true;
+        for (int f32 = 0; f32 < 2; ++f32) {
+            BlockPager pager(root, SymMode::U1);
+            pager.set_ab_fp32(f32 != 0);
+            {
+                AbWriter w(pager);
+                const SpillImage& im = w.image(lay.total);
+                for (std::size_t v = 0; v < lay.total; ++v)
+                    im.chunks[v / im.chunk][v % im.chunk] = host[v];
+                w.submit_image('L', 3, stubs.id, std::make_shared<const AbImageKeys>(ab_image_keys(lay)), lay.total);
+                w.drain();
+            }
+            for (const auto& entry : fs::directory_iterator(pager.dir()))
+                if (entry.path().filename().string().rfind("ab_", 0) == 0)
+                    bytes[f32] += entry.file_size();
+            RenormBlock back = stubs;
+            pager.load_ab('L', 3, back);
+            for (const auto& [kind, k] : keys) {
+                const BlockSparseOp& want = (kind == OpKind::A ? full.A : full.B).m.at(k);
+                const BlockSparseOp& got = (kind == OpKind::A ? back.A : back.B).m.at(k);
+                if (got.nblocks() != want.nblocks() || got.bra != want.bra || got.ket != want.ket) {
+                    rounded = false;
+                    continue;
+                }
+                for (std::size_t x = 0; x < want.blk.size(); ++x) {
+                    const std::vector<double>& a = want.blk[x].data();
+                    const std::vector<double>& b = got.blk[x].data();
+                    for (std::size_t n = 0; n < a.size(); ++n) {
+                        err[f32] = std::max(err[f32], std::fabs(a[n] - b[n]));
+                        scale = std::max(scale, std::fabs(a[n]));
+                        if (f32 && b[n] != static_cast<double>(static_cast<float>(a[n])))
+                            rounded = false;
+                    }
+                }
+            }
+            if (back.ab_stub)
+                rounded = false;
+        }
+        const bool ok = !keys.empty() && err[0] == 0.0 && rounded && err[1] > 0.0 && err[1] <= 1e-7 * scale
+                        && bytes[0] == 32 + 8 * lay.total && bytes[1] == 32 + 4 * lay.total;
+        std::printf(
+            "[A/B image] %zu ops, %zu values, double: maxdiff %.3e, %ju bytes · float: maxdiff %.3e, %ju bytes  "
+            "%s\n",
+            keys.size(),
+            lay.total,
+            err[0],
+            bytes[0],
+            err[1],
+            bytes[1],
+            ok ? "OK" : "FAIL");
         if (!ok)
             ++failures;
     }
