@@ -8,12 +8,20 @@ inputs:
     description: Whether the job builds the CUDA backend.
     required: false
     default: "false"
+  catch2:
+    description: >-
+      Whether the job builds the C++ tests: installs Catch2 3, so that CMake doesn't fetch and
+      compile it.
+    required: false
+    default: "false"
 
 runs:
   using: composite
   steps:
     - name: Install the system libraries
       shell: bash
+      env:
+        CATCH2: ${{ inputs.catch2 }}
       run: |
         set -euo pipefail
         if [[ "$RUNNER_OS" == "macOS" ]]; then
@@ -28,6 +36,9 @@ runs:
           [[ -n "$package" ]] && packages+=("$package")
         done < "$packages_file"
         if [[ "$RUNNER_OS" == "macOS" ]]; then
+          if [[ "$CATCH2" == "true" ]]; then
+            packages+=(catch2)
+          fi
           brew install "${packages[@]}"
           openblas_prefix="$(brew --prefix openblas)"
           libomp_prefix="$(brew --prefix libomp)"
@@ -40,6 +51,15 @@ runs:
           } >> "$GITHUB_ENV"
         else
           sudo apt-get update -q
+          if [[ "$CATCH2" == "true" ]]; then
+            # libcatch2-dev from Ubuntu 26.04, where catch2 is only a transitional package;
+            # catch2 before it
+            if apt-cache show libcatch2-dev > /dev/null 2>&1; then
+              packages+=(libcatch2-dev)
+            else
+              packages+=(catch2)
+            fi
+          fi
           sudo apt-get install -y -q --no-install-recommends "${packages[@]}"
         fi
         {

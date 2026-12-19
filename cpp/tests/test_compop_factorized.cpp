@@ -17,18 +17,18 @@
 // many-body Hamiltonian on an explicit L|R orbital split — validating the
 // complementary operators (S,P,Q), the µ-enumeration and ALL fermion signs,
 // with no renormalization involved.
-//
-// Usage: test_compop_factorized <fcidump>
 
 #include <cmath>
-#include <cstdio>
-#include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/full_hamiltonian.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
@@ -74,10 +74,7 @@ double max_abs_diff(const DenseMatrix& A, const DenseMatrix& B) {
     return m;
 }
 
-} // namespace
-
 // Assemble the factorized NC Hamiltonian for the given integrals and L|R split.
-// `one_only` keeps only the 1-electron + S(½h) parts (diagnostic).
 DenseMatrix assemble(const Integrals& ints,
                      const ExplicitBlock& L,
                      const ExplicitBlock& R,
@@ -125,14 +122,14 @@ DenseMatrix assemble(const Integrals& ints,
     return Hf;
 }
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    FCIDUMP fd = read_fcidump(argv[1]);
+} // namespace
+
+TEST_CASE("the factorized Hamiltonian is the full one on an L|R split") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
     const int K = fd.norb;
-    const int nL = K / 2; // split: L = {0..nL-1}, R = {nL..K-1}
+    const int nL = K / 2; // L = {0..nL-1}, R = {nL..K-1}
 
     std::vector<int> Lorb(nL), Rorb(K - nL);
     for (int i = 0; i < nL; ++i)
@@ -143,37 +140,16 @@ int main(int argc, char** argv) {
     const ExplicitBlock R = build_explicit_block(Rorb);
     const std::vector<int> NL = block_particle_numbers(L);
 
-    int failures = 0;
-
-    // Diagnostic: 1-electron only (zero the two-electron integrals).
-    {
+    SECTION("the one-electron part alone") {
         FCIDUMP fd1 = fd;
         for (double& v : fd1.h2e)
             v = 0.0;
         const Integrals i1{&fd1};
-        const DenseMatrix Hf = assemble(i1, L, R, NL, Lorb, Rorb);
-        const DenseMatrix Ht = build_full_hamiltonian(fd1);
-        const double d = max_abs_diff(Hf, Ht);
-        std::printf("[1e only] factorized vs true: max|diff| = %.3e\n", d);
-        if (d >= 1e-10)
-            ++failures;
+        CHECK(max_abs_diff(assemble(i1, L, R, NL, Lorb, Rorb), build_full_hamiltonian(fd1)) < 1e-10);
     }
 
-    // Full Hamiltonian.
-    {
+    SECTION("the whole Hamiltonian") {
         const Integrals ints{&fd};
-        const DenseMatrix Hf = assemble(ints, L, R, NL, Lorb, Rorb);
-        const DenseMatrix Ht = build_full_hamiltonian(fd);
-        const double d = max_abs_diff(Hf, Ht);
-        std::printf("[full]    factorized NC H vs true H (K=%d, |L|=%d): max|diff| = %.3e\n", K, nL, d);
-        if (d >= 1e-10)
-            ++failures;
+        CHECK(max_abs_diff(assemble(ints, L, R, NL, Lorb, Rorb), build_full_hamiltonian(fd)) < 1e-10);
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_factorized: OK\n");
-        return 0;
-    }
-    std::printf("FAIL: factorized H does not match true H\n");
-    return 1;
 }
