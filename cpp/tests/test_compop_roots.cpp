@@ -19,19 +19,19 @@
 // GEMMs column by column to 1e-14 relative; the RDM sink keeps root pairs apart and mirrors them,
 // an MPS with two roots over one chain reads each back and overlaps them, and the convergence
 // monitor reports the roots of the bond with the lowest averaged energy. Host only, no data.
-// Usage: test_compop_roots
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
-#include <cstdio>
 #include <limits>
 #include <memory>
 #include <random>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/comm/mpi.hpp"
 #include "compop/core/matrix.hpp"
@@ -45,7 +45,6 @@
 #include "compop/state/overlap.hpp"
 #include "compop/sweep/convergence.hpp"
 #include "compop/sweep/driver.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
 
@@ -78,47 +77,6 @@ std::vector<double> random_vec(std::size_t n, std::mt19937& rng) {
     return v;
 }
 
-void block_apply() {
-    std::printf("[roots] block apply\n");
-    std::mt19937 rng(7);
-    const int n = 7, a = 3;
-    DenseOp op(random_vec(static_cast<std::size_t>(n) * n, rng), n);
-    CHECK(op.max_cols() == 1);
-    const std::vector<double> X = random_vec(static_cast<std::size_t>(a) * n, rng);
-    std::vector<double> Y(static_cast<std::size_t>(a) * n, -1.0), y(static_cast<std::size_t>(n));
-    op.apply_block_host(X.data(), Y.data(), BlockLayout{a, static_cast<std::size_t>(n)});
-    for (int i = 0; i < a; ++i) {
-        op.apply_host(X.data() + static_cast<std::size_t>(i) * n, y.data());
-        for (int r = 0; r < n; ++r)
-            CHECK(Y[static_cast<std::size_t>(i) * n + r] == y[static_cast<std::size_t>(r)]);
-    }
-    std::vector<double> Z(Y);
-    op.apply_block_host(X.data(), Z.data(), BlockLayout{0, static_cast<std::size_t>(n)});
-    CHECK(Z == Y);
-    // slices of 3 rows: entry j of column i at (j / 3) · a · 3 + i · 3 + j % 3, the padding untouched
-    const BlockLayout sl{a, 3};
-    std::vector<double> Xs(sl.span(n), 0.0), Ys(sl.span(n), -2.0);
-    for (int i = 0; i < a; ++i)
-        for (int r = 0; r < n; ++r)
-            Xs[sl.pos(i, static_cast<std::size_t>(r))] = X[static_cast<std::size_t>(i) * n + r];
-    op.apply_block_host(Xs.data(), Ys.data(), sl);
-    int pad = 0;
-    for (int i = 0; i < a; ++i)
-        for (int r = 0; r < n; ++r)
-            CHECK(Ys[sl.pos(i, static_cast<std::size_t>(r))] == Y[static_cast<std::size_t>(i) * n + r]);
-    for (const double v : Ys)
-        pad += v == -2.0 ? 1 : 0;
-    CHECK(pad == static_cast<int>(sl.span(n)) - a * n);
-    bool threw = false;
-    try {
-        op.apply_block_device(X.data(), Z.data(), BlockLayout{a, static_cast<std::size_t>(n)});
-    }
-    catch (const std::logic_error&) {
-        threw = true;
-    }
-    CHECK(threw);
-}
-
 bool refused(const StateBlock& s) {
     try {
         s.validate();
@@ -127,46 +85,6 @@ bool refused(const StateBlock& s) {
         return true;
     }
     return false;
-}
-
-void state_block() {
-    std::printf("[roots] state block\n");
-    DotBlockVec psi;
-    psi.blk[1].blocks.push_back({2, 3, DenseMatrix(2, 2, 0.5)});
-    StateBlock s = StateBlock::single(psi);
-    CHECK(s.nroots() == 1);
-    CHECK(s.weight(0) == 1.0);
-    CHECK(s.root(0).blk[1].blocks.size() == 1 && s.root(0).blk[1].blocks[0].r0 == 2);
-    CHECK(!refused(s));
-
-    s.roots.push_back(psi);
-    s.weights.push_back(0.0);
-    scal(s.root(1), 2.0);
-    CHECK(s.nroots() == 2);
-    CHECK(s.root(1).blk[1].blocks[0].m(0, 0) == 1.0 && s.root(0).blk[1].blocks[0].m(0, 0) == 0.5);
-    CHECK(!refused(s)); // a zero weight and the sum of the weights are the caller's rule
-    StateBlock t = s;
-    t.weights[1] = 0.5;
-    CHECK(!refused(t));
-
-    t.weights.pop_back();
-    CHECK(refused(t));
-    t = s;
-    t.weights[1] = -0.25;
-    CHECK(refused(t));
-    t.weights[1] = std::numeric_limits<double>::quiet_NaN();
-    CHECK(refused(t));
-    t.weights[1] = std::numeric_limits<double>::infinity();
-    CHECK(refused(t));
-    CHECK(refused(StateBlock{}));
-    bool threw = false;
-    try {
-        (void)s.root(2);
-    }
-    catch (const std::out_of_range&) {
-        threw = true;
-    }
-    CHECK(threw);
 }
 
 // A U(1) layout over a few small sectors of both blocks.
@@ -196,6 +114,7 @@ void wide_round_trip(const PsiLayout& L, const char* name) {
     std::mt19937 rng(11);
     const std::size_t n = static_cast<std::size_t>(L.total);
     for (int a : {1, 2, 3, 5}) {
+        CAPTURE(name, a);
         const std::vector<double> cols = random_vec(static_cast<std::size_t>(a) * n, rng);
         std::vector<double> wide(cols.size(), 0.0), back(cols.size(), 0.0);
         L.pack_cols(cols.data(), a, wide.data());
@@ -238,7 +157,6 @@ void wide_round_trip(const PsiLayout& L, const char* name) {
             }
         }
         CHECK(same);
-        std::printf("  %s: %zu blocks, a = %d round trip\n", name, L.blk.size(), a);
     }
 }
 
@@ -354,16 +272,131 @@ double wide_gemms(const PsiLayout& L, int a, std::mt19937& rng) {
     return worst;
 }
 
-void wide_layout() {
-    std::printf("[roots] wide layout\n");
+// A four-orbital state in the right gauge: the centre over sites 0, 1 onto the 16 states of
+// orbitals 2, 3, and site 2 the lossless isometry onto them (a permutation of (n2, r3)).
+state::DenseMps four_orbital_state(std::mt19937& rng) {
+    state::DenseMps d;
+    d.gauge = state::Gauge::Right;
+    d.norb = 4;
+    d.target = SZ{4, 0};
+    d.bonds.resize(5);
+    d.sites.resize(4);
+    d.bonds[0] = {SZ{0, 0}};
+    d.bonds[4] = {SZ{0, 0}};
+    d.bonds[3] = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
+    // bond 2: the pairs (n2, n3) grouped by label, first appearance first
+    std::vector<std::pair<int, int>> pairs;
+    std::vector<SZ> labels;
+    for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b) {
+            const SZ q = kSiteQN[a] + kSiteQN[b];
+            if (std::find(labels.begin(), labels.end(), q) == labels.end())
+                labels.push_back(q);
+        }
+    for (const SZ& q : labels)
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b)
+                if (kSiteQN[a] + kSiteQN[b] == q) {
+                    pairs.push_back({a, b});
+                    d.bonds[2].push_back(q);
+                }
+    state::DenseTensor& t = d.sites[2];
+    t.shape = {16, 4, 4};
+    t.data.assign(16 * 4 * 4, 0.0);
+    for (int l = 0; l < 16; ++l)
+        t.data[(static_cast<std::size_t>(l) * 4 + pairs[static_cast<std::size_t>(l)].first) * 4
+               + pairs[static_cast<std::size_t>(l)].second] = 1.0;
+    d.centre.shape = {1, 4, 4, 16};
+    d.centre.data.assign(4 * 4 * 16, 0.0);
+    std::uniform_real_distribution<double> u(-1.0, 1.0);
+    for (int c1 = 0; c1 < 4; ++c1)
+        for (int c2 = 0; c2 < 4; ++c2)
+            for (int r = 0; r < 16; ++r)
+                if (kSiteQN[c1] + kSiteQN[c2] + d.bonds[2][static_cast<std::size_t>(r)] == d.target)
+                    d.centre.data[(static_cast<std::size_t>(c1) * 4 + c2) * 16 + r] = u(rng);
+    return d;
+}
+
+} // namespace
+
+TEST_CASE("the block apply equals the apply column by column") {
+    std::mt19937 rng(7);
+    const int n = 7, a = 3;
+    DenseOp op(random_vec(static_cast<std::size_t>(n) * n, rng), n);
+    CHECK(op.max_cols() == 1);
+    const std::vector<double> X = random_vec(static_cast<std::size_t>(a) * n, rng);
+    std::vector<double> Y(static_cast<std::size_t>(a) * n, -1.0), y(static_cast<std::size_t>(n));
+    op.apply_block_host(X.data(), Y.data(), BlockLayout{a, static_cast<std::size_t>(n)});
+    for (int i = 0; i < a; ++i) {
+        op.apply_host(X.data() + static_cast<std::size_t>(i) * n, y.data());
+        for (int r = 0; r < n; ++r)
+            CHECK(Y[static_cast<std::size_t>(i) * n + r] == y[static_cast<std::size_t>(r)]);
+    }
+    std::vector<double> Z(Y);
+    op.apply_block_host(X.data(), Z.data(), BlockLayout{0, static_cast<std::size_t>(n)});
+    CHECK(Z == Y);
+    // slices of 3 rows: entry j of column i at (j / 3) · a · 3 + i · 3 + j % 3, the padding untouched
+    const BlockLayout sl{a, 3};
+    std::vector<double> Xs(sl.span(n), 0.0), Ys(sl.span(n), -2.0);
+    for (int i = 0; i < a; ++i)
+        for (int r = 0; r < n; ++r)
+            Xs[sl.pos(i, static_cast<std::size_t>(r))] = X[static_cast<std::size_t>(i) * n + r];
+    op.apply_block_host(Xs.data(), Ys.data(), sl);
+    int pad = 0;
+    for (int i = 0; i < a; ++i)
+        for (int r = 0; r < n; ++r)
+            CHECK(Ys[sl.pos(i, static_cast<std::size_t>(r))] == Y[static_cast<std::size_t>(i) * n + r]);
+    for (const double v : Ys)
+        pad += v == -2.0 ? 1 : 0;
+    CHECK(pad == static_cast<int>(sl.span(n)) - a * n);
+    CHECK_THROWS_AS(op.apply_block_device(X.data(), Z.data(), BlockLayout{a, static_cast<std::size_t>(n)}),
+                    std::logic_error);
+}
+
+TEST_CASE("a state block holds its roots and checks their weights") {
+    DotBlockVec psi;
+    psi.blk[1].blocks.push_back({2, 3, DenseMatrix(2, 2, 0.5)});
+    StateBlock s = StateBlock::single(psi);
+    CHECK(s.nroots() == 1);
+    CHECK(s.weight(0) == 1.0);
+    REQUIRE(s.root(0).blk[1].blocks.size() == 1);
+    CHECK(s.root(0).blk[1].blocks[0].r0 == 2);
+    CHECK(!refused(s));
+
+    s.roots.push_back(psi);
+    s.weights.push_back(0.0);
+    scal(s.root(1), 2.0);
+    CHECK(s.nroots() == 2);
+    CHECK(s.root(1).blk[1].blocks[0].m(0, 0) == 1.0);
+    CHECK(s.root(0).blk[1].blocks[0].m(0, 0) == 0.5);
+    CHECK(!refused(s)); // a zero weight and the sum of the weights are the caller's rule
+    StateBlock t = s;
+    t.weights[1] = 0.5;
+    CHECK(!refused(t));
+
+    t.weights.pop_back();
+    CHECK(refused(t));
+    t = s;
+    t.weights[1] = -0.25;
+    CHECK(refused(t));
+    t.weights[1] = std::numeric_limits<double>::quiet_NaN();
+    CHECK(refused(t));
+    t.weights[1] = std::numeric_limits<double>::infinity();
+    CHECK(refused(t));
+    CHECK(refused(StateBlock{}));
+    CHECK_THROWS_AS((void)s.root(2), std::out_of_range);
+}
+
+TEST_CASE("the wide layout packs losslessly and its GEMMs equal the column GEMMs") {
     const PsiLayout sec = sector_layout(), shp = shape_layout();
-    CHECK(!sec.blk.empty() && sec.total > 0);
+    CHECK_FALSE(sec.blk.empty());
+    CHECK(sec.total > 0);
     wide_round_trip(sec, "sector layout");
     wide_round_trip(shp, "shape layout");
     std::mt19937 rng(13);
     for (int a : {1, 2, 4, 10}) {
         const double e = std::max(wide_gemms(sec, a, rng), wide_gemms(shp, a, rng));
-        std::printf("  a = %d: wide GEMMs vs column GEMMs, max relative deviation %.3g\n", a, e);
+        CAPTURE(a, e); // the largest deviation relative to the column GEMMs
         CHECK(e <= 1e-14);
     }
 }
@@ -371,8 +404,7 @@ void wide_layout() {
 // The sink keyed by root pairs: every pair keeps its own elements, a diagonal pair mirrors into
 // itself, a transition pair (j, i) mirrors from (i, j), and the pyscf repack reads one pair. A pair
 // without its swap, a pair twice and a foreign pair are refused.
-void sink_pairs() {
-    std::printf("[roots] sink root pairs\n");
+TEST_CASE("the RDM sink keeps root pairs apart and mirrors them") {
     const int K = 3;
     const std::vector<RootPair> pairs{{0, 0}, {0, 1}, {1, 0}, {1, 1}};
     DenseSink sink(K, pairs);
@@ -421,6 +453,7 @@ void sink_pairs() {
                         const double want = mir < idx ? v2(sw, 1, q, s, r, p) : v2(rp, 1, p, r, s, q);
                         ok = ok && res.dm2ab[((static_cast<std::size_t>(p) * K + q) * K + r) * K + s] == want;
                     }
+        CAPTURE(rp.bra, rp.ket);
         CHECK(ok);
     }
     auto refused = [](std::vector<RootPair> p) {
@@ -437,74 +470,22 @@ void sink_pairs() {
     CHECK(refused({{0, 0}, {0, 1}}));
     CHECK(refused({{0, 0}, {0, 0}}));
     CHECK(refused({{-1, -1}}));
-    bool threw = false;
     DenseSink one(2);
-    try {
-        one.put1(RootPair{1, 1}, 0, 0, 0, 1.0);
-    }
-    catch (const std::out_of_range&) {
-        threw = true;
-    }
-    CHECK(threw);
-}
-
-// A four-orbital state in the right gauge: the centre over sites 0, 1 onto the 16 states of
-// orbitals 2, 3, and site 2 the lossless isometry onto them (a permutation of (n2, r3)).
-state::DenseMps four_orbital_state(std::mt19937& rng) {
-    state::DenseMps d;
-    d.gauge = state::Gauge::Right;
-    d.norb = 4;
-    d.target = SZ{4, 0};
-    d.bonds.resize(5);
-    d.sites.resize(4);
-    d.bonds[0] = {SZ{0, 0}};
-    d.bonds[4] = {SZ{0, 0}};
-    d.bonds[3] = {kSiteQN[0], kSiteQN[1], kSiteQN[2], kSiteQN[3]};
-    // bond 2: the pairs (n2, n3) grouped by label, first appearance first
-    std::vector<std::pair<int, int>> pairs;
-    std::vector<SZ> labels;
-    for (int a = 0; a < 4; ++a)
-        for (int b = 0; b < 4; ++b) {
-            const SZ q = kSiteQN[a] + kSiteQN[b];
-            if (std::find(labels.begin(), labels.end(), q) == labels.end())
-                labels.push_back(q);
-        }
-    for (const SZ& q : labels)
-        for (int a = 0; a < 4; ++a)
-            for (int b = 0; b < 4; ++b)
-                if (kSiteQN[a] + kSiteQN[b] == q) {
-                    pairs.push_back({a, b});
-                    d.bonds[2].push_back(q);
-                }
-    state::DenseTensor& t = d.sites[2];
-    t.shape = {16, 4, 4};
-    t.data.assign(16 * 4 * 4, 0.0);
-    for (int l = 0; l < 16; ++l)
-        t.data[(static_cast<std::size_t>(l) * 4 + pairs[static_cast<std::size_t>(l)].first) * 4
-               + pairs[static_cast<std::size_t>(l)].second] = 1.0;
-    d.centre.shape = {1, 4, 4, 16};
-    d.centre.data.assign(4 * 4 * 16, 0.0);
-    std::uniform_real_distribution<double> u(-1.0, 1.0);
-    for (int c1 = 0; c1 < 4; ++c1)
-        for (int c2 = 0; c2 < 4; ++c2)
-            for (int r = 0; r < 16; ++r)
-                if (kSiteQN[c1] + kSiteQN[c2] + d.bonds[2][static_cast<std::size_t>(r)] == d.target)
-                    d.centre.data[(static_cast<std::size_t>(c1) * 4 + c2) * 16 + r] = u(rng);
-    return d;
+    CHECK_THROWS_AS(one.put1(RootPair{1, 1}, 0, 0, 0, 1.0), std::out_of_range);
 }
 
 // Two roots over one isometry chain: both validate, each root reads back as its own dense centre,
 // the overlap of root i with root j is the dot product of their centres (the chain is shared and
 // orthonormal), and a missing weight or an empty root is refused.
-void mps_roots() {
-    std::printf("[roots] Mps with two roots\n");
+TEST_CASE("an MPS holds two roots over one chain") {
     std::mt19937 rng(11);
     const state::DenseMps d0 = four_orbital_state(rng), d1 = four_orbital_state(rng);
     state::Mps m = state::from_dense(d0);
-    CHECK(m.nroots() == 1 && m.weights == std::vector<double>{1.0});
+    CHECK(m.nroots() == 1);
+    CHECK(m.weights == std::vector<double>{1.0});
     m.roots.push_back(state::from_dense(d1).root(0));
     m.weights = {0.5, 0.5};
-    state::validate(m);
+    REQUIRE_NOTHROW(state::validate(m));
     CHECK(state::to_dense(m, -1, 0).data == d0.centre.data);
     CHECK(state::to_dense(m, -1, 1).data == d1.centre.data);
     auto sp = std::make_shared<const state::Mps>(m);
@@ -517,6 +498,7 @@ void mps_roots() {
     for (int i = 0; i < 2; ++i)
         for (int j = 0; j < 2; ++j) {
             const double ov = mps_overlap(state::to_chain(sp, i), state::to_chain(sp, j), false);
+            CAPTURE(i, j, ov, ref[i][j]);
             CHECK(std::fabs(ov - ref[i][j]) <= 1e-12 * std::max(1.0, std::fabs(ref[i][j])));
         }
     auto refused = [](const state::Mps& x) {
@@ -537,21 +519,13 @@ void mps_roots() {
     w = m;
     w.roots[1].clear();
     CHECK(refused(w));
-    bool threw = false;
-    try {
-        state::to_chain(sp, 2);
-    }
-    catch (const std::runtime_error&) {
-        threw = true;
-    }
-    CHECK(threw);
+    CHECK_THROWS_AS(state::to_chain(sp, 2), std::runtime_error);
 }
 
 // The convergence monitor over roots: one root keeps the lowest bond energy; several report the
 // root energies of the bond with the lowest averaged energy, and converge once every root's energy
 // settles in both directions. The run's weights are normalized and checked.
-void monitor_roots() {
-    std::printf("[roots] convergence monitor\n");
+TEST_CASE("the convergence monitor reads the roots of the bond with the lowest averaged energy") {
     {
         ConvergenceMonitor m(0.0, 0, false, 1, false);
         m.begin_sweep(0);
@@ -560,7 +534,9 @@ void monitor_roots() {
         m.end_sweep(0.0, 0.0);
         RunResult r;
         m.fill(r);
-        CHECK(r.energy == -1.5 && r.energies == std::vector<double>{-1.5} && r.weights == std::vector<double>{1.0});
+        CHECK(r.energy == -1.5);
+        CHECK(r.energies == std::vector<double>{-1.5});
+        CHECK(r.weights == std::vector<double>{1.0});
         CHECK(r.last_bond_energies == (std::vector<double>{-1.0, -1.5, -1.2}));
     }
     {
@@ -573,8 +549,10 @@ void monitor_roots() {
         RunResult r;
         m.fill(r);
         // one consistent bond: the third (averaged -0.875), not the per-root minima
-        CHECK(r.energy == -0.875 && r.energies == (std::vector<double>{-1.125, -0.625}));
-        CHECK(r.sweep_root_energies.size() == 1 && r.sweep_root_energies[0] == r.energies);
+        CHECK(r.energy == -0.875);
+        CHECK(r.energies == (std::vector<double>{-1.125, -0.625}));
+        REQUIRE(r.sweep_root_energies.size() == 1);
+        CHECK(r.sweep_root_energies[0] == r.energies);
     }
     // A root that keeps moving holds the run off while the averaged energy stands still.
     auto run = [](double drift) {
@@ -592,8 +570,10 @@ void monitor_roots() {
         return std::make_pair(stop, r.last_de);
     };
     const auto still = run(0.0), moving = run(1e-4);
-    CHECK(still.first == 3 && still.second == 0.0);
-    CHECK(moving.first == -1 && std::fabs(std::fabs(moving.second) - 2e-4) < 1e-12);
+    CHECK(still.first == 3);
+    CHECK(still.second == 0.0);
+    CHECK(moving.first == -1);
+    CHECK(std::fabs(std::fabs(moving.second) - 2e-4) < 1e-12);
     RunOptions o;
     CHECK(run_weights(o) == std::vector<double>{1.0});
     o.nroots = 2;
@@ -620,16 +600,4 @@ void monitor_roots() {
     CHECK(refused(o));
     o.nroots = 0;
     CHECK(refused(o));
-}
-
-} // namespace
-
-int main() {
-    block_apply();
-    state_block();
-    wide_layout();
-    sink_pairs();
-    mps_roots();
-    monitor_roots();
-    return dmrg_test::summary();
 }

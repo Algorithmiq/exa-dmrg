@@ -19,21 +19,22 @@
 // recursion FORMULAS (term enumeration + signs) in the lossless (C=I) case against
 // the explicit comp_P / comp_Q over the grown orbital set. Truncation (C≠I) is
 // layered on in the sweep; this isolates the formula correctness first.
-//
-// Usage: test_compop_renorm <fcidump>
+// H4/STO-3G.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <map>
 #include <tuple>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/site.hpp"
 #include "compop/store/renorm_block.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
@@ -85,16 +86,10 @@ double mad(const DenseMatrix& A, const DenseMatrix& B) {
 
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the lossless recursion reproduces the explicit block operators") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
-
-    int failures = 0;
 
     // local index of a global orbital in a block.
     auto loc = [](const ExplicitBlock& blk, int g) {
@@ -341,9 +336,12 @@ int main(int argc, char** argv) {
         for (int i : ext)
             for (int s = 0; s < 2; ++s)
                 dS = std::max(dS, mad(Sn[{i, s}], comp_S(Snew, ints, i, s)));
-        std::printf("grow to %d orbs: P %.2e, Q %.2e, S %.2e, H %.2e\n", p + 1, dP, dQ, dS, dH);
-        if (dP >= 1e-12 || dQ >= 1e-12 || dS >= 1e-12 || dH >= 1e-12)
-            ++failures;
+        const int n_orbs = p + 1;
+        CAPTURE(n_orbs, dP, dQ, dS, dH);
+        CHECK(dP < 1e-12);
+        CHECK(dQ < 1e-12);
+        CHECK(dS < 1e-12);
+        CHECK(dH < 1e-12);
 
         S = Snew;
         P = Pn;
@@ -353,11 +351,4 @@ int main(int argc, char** argv) {
         Scomp = Sn;
         Hstored = Hn;
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_renorm: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }
