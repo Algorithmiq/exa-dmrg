@@ -19,8 +19,8 @@
 // strings) — plus the helpers every SU(2) gate needs: locating the directory, and turning an
 // exported reduced operator into the engine's (bra sector, ket sector) -> matrix form.
 //
-// The directory comes from the environment variable EXA_DMRG_SU2_REF_DIR, which the test registration
-// sets. A missing table is an error, never a skip.
+// The directory is tests/data/su2_ref, or the one in the environment variable EXA_DMRG_SU2_REF_DIR
+// when it is set. A missing table is an error, never a skip.
 
 #include <cctype>
 #include <cstdio>
@@ -32,6 +32,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "test_support.hpp"
 
 namespace su2ref {
 
@@ -215,12 +217,16 @@ private:
     }
 };
 
-// Load one table from the directory in EXA_DMRG_SU2_REF_DIR.
+// The directory of the tables.
+inline std::string dir() {
+    if (const char* env = std::getenv("EXA_DMRG_SU2_REF_DIR"))
+        return env;
+    return exa_dmrg_test::data_file("su2_ref");
+}
+
+// Load one table.
 inline Value load(const std::string& name) {
-    const char* env = std::getenv("EXA_DMRG_SU2_REF_DIR");
-    if (!env)
-        throw std::runtime_error("EXA_DMRG_SU2_REF_DIR is not set");
-    const std::string path = std::string(env) + "/" + name;
+    const std::string path = dir() + "/" + name;
     std::ifstream f(path);
     if (!f)
         throw std::runtime_error("reference table " + path + " is missing");
