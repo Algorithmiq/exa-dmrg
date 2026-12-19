@@ -45,9 +45,7 @@ exa_dmrg_catch_test(mpi_vendor)
 
 # The MPI layer of a source build: which calls run in place (one rank here, two in
 # compop_mpi_layer_mpi2).
-add_executable(test_compop_mpi_layer test_compop_mpi_layer.cpp)
-target_link_libraries(test_compop_mpi_layer PRIVATE compop)
-add_test(NAME compop_mpi_layer COMMAND test_compop_mpi_layer)
+exa_dmrg_catch_test(compop_mpi_layer)
 
 # The FCIDUMP reader, on a hand-written file and on one that PySCF wrote (H2/STO-3G).
 exa_dmrg_catch_test(fcidump)
@@ -57,16 +55,12 @@ exa_dmrg_catch_test(fcidump_pyscf)
 exa_dmrg_catch_test(quantum_number)
 
 # The BLAS thread count of the engine leaves the OpenMP thread count as it is.
-add_executable(test_compop_blas_threads test_compop_blas_threads.cpp)
-target_link_libraries(test_compop_blas_threads PRIVATE compop)
-add_test(NAME compop_blas_threads COMMAND test_compop_blas_threads)
-set_tests_properties(
+exa_dmrg_catch_test(
   compop_blas_threads
+  ENVIRONMENT
+    OMP_NUM_THREADS=3
   PROPERTIES
-    ENVIRONMENT
-      "OMP_NUM_THREADS=3"
-    ENVIRONMENT_MODIFICATION
-      "OPENBLAS_NUM_THREADS=unset:"
+    ENVIRONMENT_MODIFICATION "OPENBLAS_NUM_THREADS=unset:"
 )
 
 # Wigner symbols and the recoupling scalars vs the Python oracle's exact values.
@@ -608,6 +602,7 @@ endfunction()
 exa_dmrg_mpi_gate(
   compop_mpi_layer_mpi2
   --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_mpi_layer>
+  --order decl
 )
 set_tests_properties(
   compop_mpi_layer_mpi2

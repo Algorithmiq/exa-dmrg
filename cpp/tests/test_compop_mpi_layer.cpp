@@ -14,15 +14,17 @@
 
 // The MPI layer of a source build (compop/comm/mpi_layer.hpp) on any number of ranks: allreduce,
 // and reduce at the root, run in place on a buffer passed as both send and receive buffer;
-// reduce_scatter_block and allgather refuse one.
+// reduce_scatter_block and allgather refuse one. Every rank runs the cases in the order of the
+// source, so that they reach the same collectives.
 
-#include "compop/comm/mpi.hpp"
-#include "compop/comm/mpi_layer.hpp"
-
+#include <cstddef>
 #include <stdexcept>
 #include <vector>
 
-#include "test_util.hpp"
+#include <catch2/catch_test_macros.hpp>
+
+#include "compop/comm/mpi.hpp"
+#include "compop/comm/mpi_layer.hpp"
 
 namespace {
 
@@ -42,12 +44,12 @@ bool refuses(Call call) {
 
 } // namespace
 
-int main() {
+TEST_CASE("allreduce runs in place") {
     const compop::Comm& comm = compop::compop_mpi();
     const compop::MpiLayer& mpi = compop::compop_linked_mpi_layer();
-    const int n = comm.size;
     const int r = comm.rank;
-    const int total = n * (n + 1) / 2;
+    const int total = comm.size * (comm.size + 1) / 2;
+    CAPTURE(r);
 
     std::vector<double> v{r + 1.0, 2.0 * (r + 1)};
     mpi.allreduce(v.data(), v.data(), 2, MpiType::Double, MpiOp::Sum, comm.handle);
@@ -59,12 +61,26 @@ int main() {
     mpi.allreduce(&mine, &sum, 1, MpiType::Int, MpiOp::Sum, comm.handle);
     CHECK(sum == total);
     CHECK(mine == r + 1);
+}
 
-    // in place at the root; the other ranks only send
-    double w = r + 1.0;
+TEST_CASE("reduce runs in place at the root") {
+    const compop::Comm& comm = compop::compop_mpi();
+    const compop::MpiLayer& mpi = compop::compop_linked_mpi_layer();
+    const int total = comm.size * (comm.size + 1) / 2;
+
+    // the other ranks only send
+    double w = comm.rank + 1.0;
     mpi.reduce(&w, comm.root() ? &w : nullptr, 1, MpiType::Double, MpiOp::Sum, 0, comm.handle);
     if (comm.root())
         CHECK(w == total);
+}
+
+TEST_CASE("allgather and reduce_scatter_block take separate buffers") {
+    const compop::Comm& comm = compop::compop_mpi();
+    const compop::MpiLayer& mpi = compop::compop_linked_mpi_layer();
+    const int n = comm.size;
+    const int r = comm.rank;
+    CAPTURE(r);
 
     std::vector<int> all(static_cast<std::size_t>(n), -1);
     const int tag = 10 + r;
@@ -79,11 +95,16 @@ int main() {
     double got = 0.0;
     mpi.reduce_scatter_block(blocks.data(), &got, 1, MpiType::Double, MpiOp::Sum, comm.handle);
     CHECK(got == n * (r + 1.0));
+}
+
+TEST_CASE("allgather and reduce_scatter_block refuse to run in place") {
+    const compop::Comm& comm = compop::compop_mpi();
+    const compop::MpiLayer& mpi = compop::compop_linked_mpi_layer();
+    std::vector<int> all(static_cast<std::size_t>(comm.size));
+    std::vector<double> blocks(static_cast<std::size_t>(comm.size));
 
     // refused on every rank alike, before any MPI call, so no rank is left waiting
     CHECK(refuses([&] { mpi.allgather(all.data(), all.data(), 1, MpiType::Int, comm.handle); }));
     CHECK(refuses(
         [&] { mpi.reduce_scatter_block(blocks.data(), blocks.data(), 1, MpiType::Double, MpiOp::Sum, comm.handle); }));
-
-    return dmrg_test::summary();
 }
