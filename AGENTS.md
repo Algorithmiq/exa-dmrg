@@ -134,7 +134,8 @@ ignore it with `# noqa: S...` and the reason.
   `mpi4py/mpi4py.h`) may include `mpi.h`: they are the sources that depend on the MPI family. A
   function of the engine that the bindings call is marked `COMPOP_API` (from
   `compop/util/export.hpp`, which CMake's `GenerateExportHeader` writes into the build tree), or
-  the wheels fail to import.
+  the wheels fail to import. A header that both sides include defines no mutable data, such as an
+  `inline` function with a `static` local: the extension and `libcompop` would each have a copy.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. The developer guide is the section
