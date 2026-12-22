@@ -15,9 +15,9 @@
 """The `comm` argument of the engine: an mpi4py communicator or None, nothing else.
 
 The engine runs on a duplicate of a communicator the caller made and frees it when the caller frees
-theirs: a session on a freed communicator raises, and a new communicator, which MPI may give the
-freed one's handle, gets a duplicate of its own. One rank here; `comm_self_mpi.py` runs the same on
-two.
+theirs: a run on a freed communicator raises, `cleanup()` still works, and a new communicator,
+which MPI may give the freed one's handle, gets a duplicate of its own. One rank here;
+`comm_self_mpi.py` runs the same on two.
 
 Each check runs in a new interpreter, which imports mpi4py.MPI before the extension, as a program
 does: the test process stays without MPI.
@@ -59,8 +59,8 @@ ARGS = (
 )
 
 
-def session(comm):
-    return _core.Dmrg(*ARGS, gpu=False, n_threads=1, comm=comm)
+def session(comm, **options):
+    return _core.Dmrg(*ARGS, gpu=False, n_threads=1, comm=comm, **options)
 
 
 def energy(comm):
@@ -206,6 +206,26 @@ class SessionOnCommunicators(MpiTestCase):
                 again.Free()
             kept = MPI.COMM_WORLD.Dup()
             assert energy(kept) == REFERENCE, "a communicator left to MPI_Finalize"
+            """
+        )
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_cleanup_after_the_free(self) -> None:
+        """`cleanup()` needs no communicator: it drops the MPS and its scratch directory."""
+        done = run(
+            """
+            import os
+            import tempfile
+
+            comm = MPI.COMM_WORLD.Dup()
+            with tempfile.TemporaryDirectory() as scratch:
+                s = session(comm, ooc=True, scratch_dir=scratch)
+                s.compute(16, 4)
+                assert os.listdir(scratch), "the retained MPS is not on disk"
+                comm.Free()
+                s.cleanup()
+                assert not s.has_mps()
+                assert not os.listdir(scratch), "cleanup() left the scratch directory"
             """
         )
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

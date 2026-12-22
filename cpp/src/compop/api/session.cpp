@@ -732,8 +732,8 @@ bool Session::can_restart(const RetainedKey& want) const {
 }
 
 void Session::cleanup() {
-    const CommScope comm_scope(comm_); // this session's communicator outside its runs
-    st_ = RetainedState();             // ooc drains, then the pager removes the scratch directory
+    // no CommScope: dropping the state needs no communicator, and the caller may have freed it
+    st_ = RetainedState(); // ooc drains, then the pager removes the scratch directory
     measured_ = false;
     meas_ = Measurements();
     rdm_done_ = false;

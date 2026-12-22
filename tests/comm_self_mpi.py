@@ -32,7 +32,7 @@ or a device communicator that the one-rank run changes for the whole process: th
 never enter its collectives, and a world call that rank 0 then makes on the wrong communicator
 hangs or diverges. The communicator of all ranks must have all ranks in the engine too, where a
 state kept for the freed handle had one, and a session on a freed communicator must raise on every
-rank.
+rank, except for its `cleanup()`, which removes every rank's scratch directory.
 
 Not a pytest file. No check raises on one rank: failures are counted and the exit code is agreed
 by an allreduce.
@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 
 import numpy as np
 
@@ -89,9 +90,9 @@ def h4_integrals() -> tuple[np.ndarray, np.ndarray, float]:
 
 
 def solve(
-    q, h1: np.ndarray, g2: np.ndarray, ecore: float, gpu: bool, comm
+    q, h1: np.ndarray, g2: np.ndarray, ecore: float, gpu: bool, comm, **options
 ) -> tuple[object, float]:
-    s = q.Dmrg(h1, g2, ecore, 4, 0, gpu=gpu, comm=comm, n_threads=1)
+    s = q.Dmrg(h1, g2, ecore, 4, 0, gpu=gpu, comm=comm, n_threads=1, **options)
     e, _ = s.compute(max_bond=16, n_sweeps=4, warmup_bond=16, e_conv=0.0)
     return s, e
 
@@ -131,6 +132,19 @@ def caller_communicators(q, h1: np.ndarray, g2: np.ndarray, ecore: float) -> Non
     except RuntimeError:
         raised = True
     check(raised, "a session on a freed communicator raises")
+    s.cleanup()
+    last = COMM.Dup()
+    with tempfile.TemporaryDirectory() as scratch:  # each rank its own
+        s, _ = solve(q, h1, g2, ecore, False, last, ooc=True, scratch_dir=scratch)
+        check(bool(os.listdir(scratch)), "out of core: the MPS is on every rank's disk")
+        last.Free()
+        try:
+            s.cleanup()
+            cleaned = True
+        except RuntimeError:
+            cleaned = False
+        check(cleaned, "cleanup() after the communicator is freed")
+        check(not os.listdir(scratch), "and every rank's scratch directory is gone")
 
 
 def main() -> int:

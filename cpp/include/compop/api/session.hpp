@@ -224,6 +224,7 @@ public:
     bool converged() const { return converged_; }
 
     // Drop the retained MPS: frees the blocks/isometries and removes the OOC scratch directory.
+    // Works after the caller freed the session's communicator too.
     void cleanup();
     // Whether an MPS is retained.
     bool has_mps() const { return st_.valid(); }
