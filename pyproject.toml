@@ -211,17 +211,18 @@ test-environment = { UV_INDEX = "block2-preview=https://block-hczhai.github.io/b
 test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
 
 [tool.cibuildwheel.linux]
-environment-pass = ["EXA_DMRG_WHEEL_VARIANT"]
+environment-pass = ["EXA_DMRG_WHEEL_VARIANT", "EXA_DMRG_OPENBLAS_ARCHIVE"]
 before-all = [
   "bash tools/cibw/install-deps.sh",
+  "bash tools/cibw/build-openblas.sh /opt/openblas",
   "bash tools/cibw/install-mpi.sh /opt/mpi",
   "/opt/python/cp312-cp312/bin/python tools/cibw/set-variant.py ${EXA_DMRG_WHEEL_VARIANT:-cpu}",
 ]
 
 [tool.cibuildwheel.linux.environment]
 EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi"
-# the OpenMP build of OpenBLAS that install-deps.sh installs, which scikit-build-core passes to CMake
-CMAKE_ARGS = "-DOPENBLAS_LIB=/usr/lib64/libopenblaso.so"
+# the OpenBLAS that build-openblas.sh builds, whose CMake package cmake/LinearAlgebra.cmake finds
+OpenBLAS_ROOT = "/opt/openblas"
 # install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
 PATH = "$PATH:/usr/local/cuda/bin"
 
