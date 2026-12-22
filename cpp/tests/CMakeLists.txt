@@ -8,12 +8,6 @@ add_executable(test_mpi_vendor test_mpi_vendor.cpp)
 target_link_libraries(test_mpi_vendor PRIVATE compop)
 add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
 
-# The MPI layer of a source build: which calls run in place (one rank here, two in
-# compop_mpi_layer_mpi2).
-add_executable(test_compop_mpi_layer test_compop_mpi_layer.cpp)
-target_link_libraries(test_compop_mpi_layer PRIVATE compop)
-add_test(NAME compop_mpi_layer COMMAND test_compop_mpi_layer)
-
 # The engine's communicators: the duplicate of the caller's, freed with it (comm/mpi.hpp).
 add_executable(test_compop_comm test_compop_comm.cpp)
 target_link_libraries(test_compop_comm PRIVATE compop)
@@ -23,6 +17,12 @@ add_test(
   COMMAND
     test_compop_comm finalize
 )
+
+# The MPI layer of a source build: which calls run in place (one rank here, two in
+# compop_mpi_layer_mpi2).
+add_executable(test_compop_mpi_layer test_compop_mpi_layer.cpp)
+target_link_libraries(test_compop_mpi_layer PRIVATE compop)
+add_test(NAME compop_mpi_layer COMMAND test_compop_mpi_layer)
 
 # FCIDUMP reader test (hand-written tiny fixture).
 add_executable(test_fcidump test_fcidump.cpp)
