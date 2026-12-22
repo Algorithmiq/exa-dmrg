@@ -138,7 +138,9 @@ int main(int argc, char** argv) {
         std::printf("MPI %s the freed handle\n", reused ? "reused" : "did not reuse");
 
     // One left to MPI_Finalize, which frees the engine's duplicate and its split.
-    const MpiComm left = mpi.dup(mpi.world());
+    // Static, as a program that never frees it keeps its handle: Open MPI doesn't free it either,
+    // and LeakSanitizer would report it once no handle is left.
+    static const MpiComm left = mpi.dup(mpi.world());
     const Comm kept = compop_mpi_open(left);
     const Comm kept_child = kept.split(world.rank % 2, world.rank);
     check(ranks_of(kept_child) >= 1.0, "a split left to MPI_Finalize");

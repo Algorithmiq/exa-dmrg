@@ -95,7 +95,8 @@ def mpi_mismatch() -> str:
     mpi4py finds Homebrew's.
     """
     probe = run("")
-    if probe.returncode < 0:
+    # in CI mpi4py and the extension load the same MPI: a crash there is a bug, not a skip
+    if probe.returncode < 0 and not os.environ.get("CI"):
         return (
             f"a solve beside mpi4py.MPI ends by signal {-probe.returncode}: mpi4py and the "
             "extension load different MPI libraries"
