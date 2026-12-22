@@ -52,6 +52,12 @@ bool throws(F f) {
     return false;
 }
 
+// A communicator of the caller that nobody frees. Open MPI loses its attributes at MPI_Finalize:
+// lsan.supp names this function.
+MpiComm dup_never_freed(const MpiLayer& mpi) {
+    return mpi.dup(mpi.world());
+}
+
 // The sum of 1 over the ranks of c.
 double ranks_of(const Comm& c) {
     double one = 1.0;
@@ -138,9 +144,7 @@ int main(int argc, char** argv) {
         std::printf("MPI %s the freed handle\n", reused ? "reused" : "did not reuse");
 
     // One left to MPI_Finalize, which frees the engine's duplicate and its split.
-    // Static, as a program that never frees it keeps its handle: Open MPI doesn't free it either,
-    // and LeakSanitizer would report it once no handle is left.
-    static const MpiComm left = mpi.dup(mpi.world());
+    const MpiComm left = dup_never_freed(mpi);
     const Comm kept = compop_mpi_open(left);
     const Comm kept_child = kept.split(world.rank % 2, world.rank);
     check(ranks_of(kept_child) >= 1.0, "a split left to MPI_Finalize");
