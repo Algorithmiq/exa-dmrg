@@ -21,14 +21,17 @@
 // Usage: test_compop_serialize <fcidump>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <unistd.h> // getpid
@@ -38,9 +41,11 @@
 #include "compop/core/matrix.hpp"
 #include "compop/core/operand_id.hpp"
 #include "compop/core/symmetry.hpp"
+#include "compop/store/async_ooc.hpp"
 #include "compop/store/block_pager.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/serialize.hpp"
+#include "compop/sweep/retained.hpp"
 #include "test_run.hpp"
 
 using namespace compop;
@@ -395,6 +400,35 @@ int main(int argc, char** argv) {
                     none_back ? "OK" : "FAIL",
                     refused ? "refused" : "ACCEPTED");
         if (!same || !none_back || !refused)
+            ++failures;
+    }
+
+    // A retained state dropped during a prefetch, as a run that converged may leave one: the load ends
+    // before the pager it reads through goes (ASan reports it otherwise). The block is large enough
+    // for the second load to be under way when the first is done and the state is dropped.
+    {
+        namespace fs = std::filesystem;
+        const int n_loads = 4;
+        RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
+        for (int k = 1; k <= 3; ++k)
+            L = grow_renorm(test_run(), L, k, ints, complement(K, 0, k), none);
+        RetainedState st;
+        st.K = K;
+        st.use_ooc = true;
+        st.pager = std::make_unique<BlockPager>(fs::temp_directory_path().string(), SymMode::U1);
+        st.ooc = std::make_unique<AsyncOoc>(*st.pager);
+        const std::string scratch = st.pager->dir();
+        for (int i = 0; i < n_loads; ++i)
+            st.pager->save('R', i, L);
+        for (int i = 0; i < n_loads; ++i)
+            st.ooc->prefetch('R', i);
+        while (st.ooc->ready_count() == 0)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        st.drop();
+        const bool dropped = !st.valid() && !st.use_ooc && !st.pager && !st.ooc && !fs::exists(scratch);
+        std::printf("[retained state] dropped during a prefetch %s\n", dropped ? "OK" : "FAIL");
+        if (!dropped)
             ++failures;
     }
 
