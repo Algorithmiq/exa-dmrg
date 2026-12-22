@@ -239,8 +239,11 @@ at the beginning of a sweep the memory the device holds between sweeps.
 ## Memory plan and report [#sec-prof-memory]
 
 The lines of the memory plan are described in [chapter 10](/theory/10-memory#sec-mem-plan):
-`[mem-capacity]` at the start of a run, `[mem-plan]` after each sweep, and `[plan-shadow]`
-when two ways of deciding disagree. With `COMPOP_MEM_REPORT=<file>` the predicted and
+`[mem-capacity]` at the start of a run (level 1), `[mem-plan]` after each sweep, and
+`[plan-shadow]` when two ways of deciding disagree. The warnings of `[mem-plan]` for bonds
+that fit in no memory mode and the `[plan-shadow]` lines of a difference appear at every
+level; the table of the forecast after each sweep and the count of the checked decisions at
+the end of the run appear at level 2. With `COMPOP_MEM_REPORT=<file>` the predicted and
 measured figures of every bond are written to a file, independent of the level.
 
 ## Diagnostics (level 3 and switches) [#sec-prof-debug]
