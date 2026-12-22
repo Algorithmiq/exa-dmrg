@@ -44,6 +44,8 @@ namespace compop {
 // Only the big L/R renorm blocks route through here; the small BlockC/warm-start tags stay synchronous.
 // Bit-faithful: async I/O moves the same bytes, only the timing changes; correctness rests on the caller's
 // keep-until-wait_saved contract and the take-on-ensure hand-off (no block is read while being written).
+// Unmodified includes the cre/des windows: opening one (compop_hydrate_cd) or closing it
+// (compop_localize_stores) rewrites the block's operators in place, so it waits for wait_saved too.
 class AsyncOoc {
 public:
     explicit AsyncOoc(BlockPager& pager);
