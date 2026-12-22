@@ -190,7 +190,9 @@ public:
     }
     void reduce(const void* send, void* recv, int count, MpiType type, MpiOp op, int root, MpiComm comm)
         const override {
-        MPI_Reduce(send_buffer(send, recv), recv, count, datatype(type), operation(op), root, comm_of(comm));
+        // MPI_IN_PLACE at the root only, where MPI allows it
+        const void* in = rank(comm) == root ? send_buffer(send, recv) : send;
+        MPI_Reduce(in, recv, count, datatype(type), operation(op), root, comm_of(comm));
     }
     void reduce_scatter_block(const void* send, void* recv, int count, MpiType type, MpiOp op, MpiComm comm)
         const override {

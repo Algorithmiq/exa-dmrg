@@ -66,6 +66,11 @@ int main() {
     if (comm.root())
         CHECK(w == total);
 
+    // one buffer passed as both on every rank: in place at the root, only sent by the others
+    double x = r + 1.0;
+    mpi.reduce(&x, &x, 1, MpiType::Double, MpiOp::Sum, 0, comm.handle);
+    CHECK(x == (comm.root() ? total : r + 1.0));
+
     std::vector<int> all(static_cast<std::size_t>(n), -1);
     const int tag = 10 + r;
     mpi.allgather(&tag, all.data(), 1, MpiType::Int, comm.handle);
