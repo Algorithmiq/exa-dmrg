@@ -95,6 +95,12 @@
       "filter": { "exclude": { "label": "long" } }
     },
     {
+      "name": "cpp-tests-no-python",
+      "inherits": "cpp-tests",
+      "description": "Without the multi-rank gates that drive Python, for a job without the project environment.",
+      "filter": { "exclude": { "label": "long|python" } }
+    },
+    {
       "name": "cpp-sanitizers",
       "configurePreset": "cpp-sanitizers",
       "description": "Without the tests labelled heavy and without ASan's pointer-pair checks, both slow: cpp-sanitizers-full runs them.",

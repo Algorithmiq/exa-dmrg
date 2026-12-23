@@ -1,13 +1,12 @@
 FROM ghcr.io/astral-sh/uv:0.13 AS uv
 
-# Ubuntu 24.04, not the template's 26.04: NVIDIA's CUDA repository has no 26.04 build yet
-FROM mcr.microsoft.com/devcontainers/base:ubuntu24.04
+FROM mcr.microsoft.com/devcontainers/base:ubuntu26.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 
 COPY --from=uv --chown=vscode: /uv /uvx /bin/
 
-# C++: the compiler, CMake and Ninja for the presets, gdb and clang-tidy,
+# C++: the compiler, CMake and Ninja for the presets, Catch2 for the tests, gdb and clang-tidy,
 # and clang++ with its sanitizer runtimes for the preset cpp-tsan
 # just, for the justfile
 # the engine's libraries: MPI, OpenBLAS (OpenMP comes with GCC)
@@ -17,6 +16,7 @@ RUN apt-get update \
        cmake \
        gdb \
        ninja-build \
+       libcatch2-dev \
        clang-tidy \
        clang \
        libclang-rt-dev \
@@ -31,9 +31,10 @@ RUN apt-get update \
 # The CUDA toolkit for the GPU backend, from NVIDIA's repository. The container sees the GPUs
 # of a host that has the NVIDIA Container Toolkit (devcontainer.json); elsewhere the engine
 # runs its CPU path.
-ARG CUDA_VERSION=12-6
+# NVIDIA's repository for Ubuntu 26.04 starts at CUDA 13.3
+ARG CUDA_VERSION=13-5
 RUN case "$(dpkg --print-architecture)" in amd64) repo=x86_64 ;; arm64) repo=sbsa ;; esac \
-    && wget -q "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/${repo}/cuda-keyring_1.1-1_all.deb" \
+    && wget -q "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2604/${repo}/cuda-keyring_1.1-1_all.deb" \
     && dpkg -i cuda-keyring_1.1-1_all.deb \
     && rm cuda-keyring_1.1-1_all.deb \
     && apt-get update \
