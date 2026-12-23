@@ -20,17 +20,18 @@
 //   - S': the comp-S region forming comp_S_facs_su2_gpu_reduced against the host reduction of the S'
 //     recipe, factor by factor.
 // Above one rank the device formings read blocks whose foreign A^k/B^k, S' and cre/des hold NaN: a
-// forming that reads a source this rank does not own fails.
-//
-// Usage: test_compop_su2_form <fcidump> [<fcidump> ...]
+// forming that reads a source this rank does not own fails. Every rank runs every case.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdio>
 #include <limits>
 #include <map>
+#include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/algebra/dotblocks_internal.hpp"
@@ -44,16 +45,14 @@
 #include "compop/store/residency.hpp"
 #include "compop/util/config.hpp"
 #include "test_run.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
 
 namespace {
-const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
-} // namespace
 
-namespace {
+const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
 
 // max |a − b| over the dense operators, relative to max(1, max |b|); NaN-aware (a NaN fails).
 double rel_diff(const BlockSparseOp& a, const BlockSparseOp& b, const std::vector<SecRange>& secs, int dim) {
@@ -107,34 +106,28 @@ void poison_foreign(RenormBlock& X, const Distribution& dist) {
         }
 }
 
-struct Worst {
-    double host = 0.0, gemm = 0.0, classic = 0.0, resident = 0.0, s = 0.0;
-    int blocks = 0, owned = 0, s_facs = 0;
+std::vector<int> range(int lo, int hi) {
+    std::vector<int> v;
+    for (int o = lo; o <= hi; ++o)
+        v.push_back(o);
+    return v;
+}
+
+// A block of a chain with what its formings need: its side, the externals of its P'/Q', the dot site
+// of its S' and the externals of its S'.
+struct Case {
+    const RenormBlock* X;
+    bool sys;
+    std::vector<int> ext;
+    int p;
+    std::vector<int> s_ext;
 };
 
-} // namespace
-
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump> [<fcidump> ...]\n", argv[0]);
-        return 1;
-    }
-    std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const Distribution& dist = test_run(SymMode::SU2).dist;
-    const bool dev = gpu_available();
-    const Config cfg0 = compop_cfg();
-    for (int f = 1; f < argc; ++f) {
-        const FCIDUMP fd = read_fcidump(argv[f]);
-        const Integrals ints{&fd};
+// The lossless chains of a fixture, L[k] = {0..k} and R[k] = {k..K-1}, without stored P'/Q', and the
+// blocks the formings are compared at.
+struct Chains {
+    explicit Chains(const std::string& fixture) : fd(read_fcidump(exa_dmrg_test::data_file(fixture))), ints{&fd} {
         const int K = fd.norb;
-        auto range = [](int lo, int hi) {
-            std::vector<int> v;
-            for (int o = lo; o <= hi; ++o)
-                v.push_back(o);
-            return v;
-        };
-        // the lossless chains: L[k] = {0..k}, R[k] = {k..K-1}
-        std::vector<RenormBlock> Lc, Rc(static_cast<std::size_t>(K));
         Lc.push_back(init_renorm_block(su2, 0, ints, range(1, K - 1)));
         for (int k = 1; k <= K - 2; ++k) {
             const RenormBlock& X = Lc.back();
@@ -147,6 +140,7 @@ int main(int argc, char** argv) {
                                   false,
                                   /*form_pq=*/false));
         }
+        Rc.resize(static_cast<std::size_t>(K));
         Rc[static_cast<std::size_t>(K - 1)] = init_renorm_block(su2, K - 1, ints, range(0, K - 2), 'R');
         for (int k = K - 2; k >= 1; --k) {
             const RenormBlock& X = Rc[static_cast<std::size_t>(k + 1)];
@@ -159,174 +153,192 @@ int main(int argc, char** argv) {
                                                        false,
                                                        /*form_pq=*/false);
         }
-        Worst w;
-        // (block, sys side, the externals of its P'/Q', the dot site of its S', the externals of its S')
-        struct Case {
-            const RenormBlock* X;
-            bool sys;
-            std::vector<int> ext;
-            int p;
-            std::vector<int> s_ext;
-        };
-        std::vector<Case> cases;
         for (int k = 0; k <= K - 3; ++k)
             cases.push_back({&Lc[static_cast<std::size_t>(k)], true, range(k + 1, K - 1), k + 1, range(k + 2, K - 1)});
         for (int k = K - 1; k >= 2; --k)
             cases.push_back({&Rc[static_cast<std::size_t>(k)], false, range(0, k - 1), k - 1, range(0, k - 2)});
-        for (const Case& c : cases) {
-            const RenormBlock& X = *c.X;
-            RenormBlock ref = X;
-            ref.P.m.clear();
-            ref.Q.m.clear();
-            form_PQ_su2(ref, ints, c.ext);
-            // the host forming
-            {
-                const OpStore<std::array<int, 4>> P = form_comp_P(test_run(SymMode::SU2), X, ints, c.ext),
-                                                  Q = form_comp_Q(test_run(SymMode::SU2), X, ints, c.ext);
-                CHECK(P.m.size() == ref.P.m.size() && Q.m.size() == ref.Q.m.size());
-                for (const auto& [key, op] : ref.P.m)
-                    w.host = std::fmax(w.host, rel_diff(P.m.at(key), op, X.secs, X.dim()));
-                for (const auto& [key, op] : ref.Q.m)
-                    w.host = std::fmax(w.host, rel_diff(Q.m.at(key), op, X.secs, X.dim()));
-            }
-            // the host sweep's forming (the groups as GEMMs): above one rank a host run's outputs stay
-            // on their owners
-            {
-                const RunContext& run = test_run(SymMode::SU2);
-                const bool owned_only = dist.distributed() && !run.dev.gpu && !dist.cells_run();
-                const OpStore<std::array<int, 4>> P = form_comp_P_host(run, X, ints, c.ext),
-                                                  Q = form_comp_Q_host(run, X, ints, c.ext);
-                for (const auto* pr : {&P, &Q}) {
-                    const OpStore<std::array<int, 4>>& R = pr == &P ? ref.P : ref.Q;
-                    CHECK(pr->m.size() == R.m.size());
-                    for (const auto& [key, op] : R.m) {
-                        const BlockSparseOp& got = pr->m.at(key);
-                        if (owned_only && dist.pair_key_owner(key) != dist.rank()) {
-                            CHECK(got.nblocks() == 0);
-                            continue;
-                        }
-                        w.gemm = std::fmax(w.gemm, rel_diff(got, op, X.secs, X.dim()));
-                    }
-                }
-            }
-            if (!dev)
-                continue;
-            RenormBlock Xp = X; // a copy carries no operator ids: stamped again
-            seal_ids(Xp);
-            if (dist.distributed())
-                poison_foreign(Xp, dist);
-            // classic: completed on the host, every output on every rank
-            {
-                Config c1 = cfg0;
-                c1.formpq_resident = 0;
-                compop_cfg_set(c1);
-                GpuBondCtx pout, qout;
-                const OpStore<std::array<int, 4>> P =
-                    form_comp_P_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &pout);
-                const OpStore<std::array<int, 4>> Q =
-                    form_comp_Q_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &qout);
-                compop_cfg_set(cfg0);
-                CHECK(pout.empty() && qout.empty());
-                for (const auto& [key, op] : ref.P.m)
-                    w.classic = std::fmax(w.classic, rel_diff(P.m.at(key), op, X.secs, X.dim()));
-                for (const auto& [key, op] : ref.Q.m)
-                    w.classic = std::fmax(w.classic, rel_diff(Q.m.at(key), op, X.secs, X.dim()));
-            }
-            // resident: this rank's outputs on the device, the others empty
-            {
-                Config c1 = cfg0;
-                c1.formpq_resident = 1;
-                compop_cfg_set(c1);
-                GpuBondCtx pout, qout;
-                const OpStore<std::array<int, 4>> P =
-                    form_comp_P_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &pout);
-                const OpStore<std::array<int, 4>> Q =
-                    form_comp_Q_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &qout);
-                compop_cfg_set(cfg0);
-                for (const auto* pr : {&P, &Q}) {
-                    const OpStore<std::array<int, 4>>& R = pr == &P ? ref.P : ref.Q;
-                    const GpuBondCtx& ctx = pr == &P ? pout : qout;
-                    CHECK(pr->m.size() == R.m.size());
-                    for (const auto& [key, op] : R.m) {
-                        const BlockSparseOp& got = pr->m.at(key);
-                        ++w.blocks;
-                        if (dist.pair_key_owner(key) != dist.rank()) {
-                            CHECK(got.nblocks() == 0);
-                            continue;
-                        }
-                        ++w.owned;
-                        CHECK(got.shell() || got.nblocks() == 0);
-                        w.resident = std::fmax(w.resident, rel_diff(download(got, ctx), op, X.secs, X.dim()));
-                    }
-                }
-            }
-            // S' of the dot-extended block: the region against the host reduction of the recipe
-            if (c.s_ext.empty())
-                continue;
-            const BSBlock bx = bs_block(X);
-            std::vector<SContrib> recipe;
-            std::vector<DenseMatrix> dots;
-            comp_S_recipe_su2(X, c.p, ints, c.s_ext, bx, c.sys, recipe, dots);
-            const std::map<RecipeKey, DotOp> host = reduce_recipe(su2, recipe, dots, bx.secs, bx.M);
-            const std::map<std::array<int, 2>, DotOp> got =
-                comp_S_facs_su2_gpu_reduced(test_run(SymMode::SU2), Xp, c.p, ints, c.s_ext, c.sys, nullptr);
-            for (int i : c.s_ext) {
-                const DotOp& g = got.at({i, 0});
-                const auto hit = host.find({recipe_code(Fam::S), {i, 0, 0, 0}});
-                CHECK(hit != host.end());
-                if (hit == host.end())
-                    continue;
-                if (!dist.s_key_owned(i, 0)) {
-                    CHECK(g.facs.empty());
-                    continue;
-                }
-                std::vector<char> matched(hit->second.facs.size(), 0);
-                for (const Fac& a : g.facs) {
-                    bool found = false;
-                    for (std::size_t h = 0; h < hit->second.facs.size() && !found; ++h) {
-                        const Fac& b = hit->second.facs[h];
-                        if (matched[h] || a.two_k_src != b.two_k_src || a.two_k_dot != b.two_k_dot
-                            || a.two_k_out != b.two_k_out || !dot_eq(a.dot, b.dot))
-                            continue;
-                        matched[h] = 1;
-                        found = true;
-                        w.s = std::fmax(w.s, rel_diff(a.ref(), b.ref(), bx.secs, bx.M));
-                        ++w.s_facs;
-                    }
-                    CHECK(found);
-                }
-                // a factor the region dropped is zero, or its dot is
-                for (std::size_t h = 0; h < hit->second.facs.size(); ++h) {
-                    const Fac& b = hit->second.facs[h];
-                    bool zero_dot = true;
-                    for (double v : b.dot.data())
-                        zero_dot = zero_dot && v == 0.0;
-                    if (!matched[h] && !zero_dot)
-                        w.s = std::fmax(w.s, rel_diff(BlockSparseOp(), b.ref(), bx.secs, bx.M));
-                }
-            }
+    }
+    Chains(const Chains&) = delete;
+    Chains& operator=(const Chains&) = delete;
+
+    // The oracle P'/Q' of a block: form_PQ_su2.
+    RenormBlock reference(const Case& c) const {
+        RenormBlock ref = *c.X;
+        ref.P.m.clear();
+        ref.Q.m.clear();
+        form_PQ_su2(ref, ints, c.ext);
+        return ref;
+    }
+
+    FCIDUMP fd;
+    Integrals ints;
+    std::vector<RenormBlock> Lc, Rc;
+    std::vector<Case> cases;
+};
+
+} // namespace
+
+TEST_CASE("the host formings of the SU(2) P'/Q' equal form_PQ_su2 at every block") {
+    const std::string fixture = GENERATE(as<std::string>{}, "h4_sto3g.fcidump", "li_def2svp_cas53.fcidump");
+    CAPTURE(fixture);
+    const Distribution& dist = test_run(SymMode::SU2).dist;
+    const Chains ch(fixture);
+    const Integrals& ints = ch.ints;
+    double worst_host = 0.0, worst_gemm = 0.0;
+    for (const Case& c : ch.cases) {
+        const RenormBlock& X = *c.X;
+        const RenormBlock ref = ch.reference(c);
+        // the host forming
+        {
+            const OpStore<std::array<int, 4>> P = form_comp_P(test_run(SymMode::SU2), X, ints, c.ext),
+                                              Q = form_comp_Q(test_run(SymMode::SU2), X, ints, c.ext);
+            CHECK((P.m.size() == ref.P.m.size() && Q.m.size() == ref.Q.m.size()));
+            for (const auto& [key, op] : ref.P.m)
+                worst_host = std::fmax(worst_host, rel_diff(P.m.at(key), op, X.secs, X.dim()));
+            for (const auto& [key, op] : ref.Q.m)
+                worst_host = std::fmax(worst_host, rel_diff(Q.m.at(key), op, X.secs, X.dim()));
         }
-        std::printf("  %s (K=%d, %d ranks): P'/Q' host %.2e, host GEMM %.2e", argv[f], K, dist.size(), w.host, w.gemm);
-        if (dev)
-            std::printf(", classic %.2e, resident %.2e (%d of %d outputs owned), S' %.2e (%d factors)",
-                        w.classic,
-                        w.resident,
-                        w.owned,
-                        w.blocks,
-                        w.s,
-                        w.s_facs);
-        std::printf("\n");
-        CHECK(w.host < 1e-12);
-        CHECK(w.gemm < 1e-12);
-        CHECK(w.classic < 1e-12);
-        CHECK(w.resident < 1e-12);
-        CHECK(w.s < 1e-12);
-        if (dev && !dist.distributed()) { // above one rank a rank may own none of a small system's keys
-            CHECK(w.owned > 0);
-            CHECK(w.s_facs > 0);
+        // the host sweep's forming (the groups as GEMMs): above one rank a host run's outputs stay
+        // on their owners
+        {
+            const RunContext& run = test_run(SymMode::SU2);
+            const bool owned_only = dist.distributed() && !run.dev.gpu && !dist.cells_run();
+            const OpStore<std::array<int, 4>> P = form_comp_P_host(run, X, ints, c.ext),
+                                              Q = form_comp_Q_host(run, X, ints, c.ext);
+            for (const auto* pr : {&P, &Q}) {
+                const OpStore<std::array<int, 4>>& R = pr == &P ? ref.P : ref.Q;
+                CHECK(pr->m.size() == R.m.size());
+                for (const auto& [key, op] : R.m) {
+                    const BlockSparseOp& got = pr->m.at(key);
+                    if (owned_only && dist.pair_key_owner(key) != dist.rank()) {
+                        CHECK(got.nblocks() == 0);
+                        continue;
+                    }
+                    worst_gemm = std::fmax(worst_gemm, rel_diff(got, op, X.secs, X.dim()));
+                }
+            }
         }
     }
-    if (!dev)
-        std::printf("  (no device: the device formings are not exercised)\n");
-    return dmrg_test::summary();
+    CAPTURE(ch.fd.norb, dist.size(), worst_host, worst_gemm);
+    CHECK(worst_host < 1e-12);
+    CHECK(worst_gemm < 1e-12);
+}
+
+TEST_CASE("the device formings of the SU(2) P'/Q' and S' equal the host oracles at every block", "[gpu]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
+    const std::string fixture = GENERATE(as<std::string>{}, "h4_sto3g.fcidump", "li_def2svp_cas53.fcidump");
+    CAPTURE(fixture);
+    const Distribution& dist = test_run(SymMode::SU2).dist;
+    const Config cfg0 = compop_cfg();
+    const Chains ch(fixture);
+    const Integrals& ints = ch.ints;
+    double worst_classic = 0.0, worst_resident = 0.0, worst_s = 0.0;
+    int blocks = 0, owned = 0, s_facs = 0;
+    for (const Case& c : ch.cases) {
+        const RenormBlock& X = *c.X;
+        const RenormBlock ref = ch.reference(c);
+        RenormBlock Xp = X; // a copy carries no operator ids: stamped again
+        seal_ids(Xp);
+        if (dist.distributed())
+            poison_foreign(Xp, dist);
+        // classic: completed on the host, every output on every rank
+        {
+            Config c1 = cfg0;
+            c1.formpq_resident = 0;
+            compop_cfg_set(c1);
+            GpuBondCtx pout, qout;
+            const OpStore<std::array<int, 4>> P =
+                form_comp_P_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &pout);
+            const OpStore<std::array<int, 4>> Q =
+                form_comp_Q_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &qout);
+            compop_cfg_set(cfg0);
+            CHECK((pout.empty() && qout.empty()));
+            for (const auto& [key, op] : ref.P.m)
+                worst_classic = std::fmax(worst_classic, rel_diff(P.m.at(key), op, X.secs, X.dim()));
+            for (const auto& [key, op] : ref.Q.m)
+                worst_classic = std::fmax(worst_classic, rel_diff(Q.m.at(key), op, X.secs, X.dim()));
+        }
+        // resident: this rank's outputs on the device, the others empty
+        {
+            Config c1 = cfg0;
+            c1.formpq_resident = 1;
+            compop_cfg_set(c1);
+            GpuBondCtx pout, qout;
+            const OpStore<std::array<int, 4>> P =
+                form_comp_P_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &pout);
+            const OpStore<std::array<int, 4>> Q =
+                form_comp_Q_gpu(test_run(SymMode::SU2), Xp, ints, c.ext, nullptr, &qout);
+            compop_cfg_set(cfg0);
+            for (const auto* pr : {&P, &Q}) {
+                const OpStore<std::array<int, 4>>& R = pr == &P ? ref.P : ref.Q;
+                const GpuBondCtx& ctx = pr == &P ? pout : qout;
+                CHECK(pr->m.size() == R.m.size());
+                for (const auto& [key, op] : R.m) {
+                    const BlockSparseOp& got = pr->m.at(key);
+                    ++blocks;
+                    if (dist.pair_key_owner(key) != dist.rank()) {
+                        CHECK(got.nblocks() == 0);
+                        continue;
+                    }
+                    ++owned;
+                    CHECK((got.shell() || got.nblocks() == 0));
+                    worst_resident = std::fmax(worst_resident, rel_diff(download(got, ctx), op, X.secs, X.dim()));
+                }
+            }
+        }
+        // S' of the dot-extended block: the region against the host reduction of the recipe
+        if (c.s_ext.empty())
+            continue;
+        const BSBlock bx = bs_block(X);
+        std::vector<SContrib> recipe;
+        std::vector<DenseMatrix> dots;
+        comp_S_recipe_su2(X, c.p, ints, c.s_ext, bx, c.sys, recipe, dots);
+        const std::map<RecipeKey, DotOp> host = reduce_recipe(su2, recipe, dots, bx.secs, bx.M);
+        const std::map<std::array<int, 2>, DotOp> got =
+            comp_S_facs_su2_gpu_reduced(test_run(SymMode::SU2), Xp, c.p, ints, c.s_ext, c.sys, nullptr);
+        for (int i : c.s_ext) {
+            const DotOp& g = got.at({i, 0});
+            const auto hit = host.find({recipe_code(Fam::S), {i, 0, 0, 0}});
+            CHECK(hit != host.end());
+            if (hit == host.end())
+                continue;
+            if (!dist.s_key_owned(i, 0)) {
+                CHECK(g.facs.empty());
+                continue;
+            }
+            std::vector<char> matched(hit->second.facs.size(), 0);
+            for (const Fac& a : g.facs) {
+                bool found = false;
+                for (std::size_t h = 0; h < hit->second.facs.size() && !found; ++h) {
+                    const Fac& b = hit->second.facs[h];
+                    if (matched[h] || a.two_k_src != b.two_k_src || a.two_k_dot != b.two_k_dot
+                        || a.two_k_out != b.two_k_out || !dot_eq(a.dot, b.dot))
+                        continue;
+                    matched[h] = 1;
+                    found = true;
+                    worst_s = std::fmax(worst_s, rel_diff(a.ref(), b.ref(), bx.secs, bx.M));
+                    ++s_facs;
+                }
+                CHECK(found);
+            }
+            // a factor the region dropped is zero, or its dot is
+            for (std::size_t h = 0; h < hit->second.facs.size(); ++h) {
+                const Fac& b = hit->second.facs[h];
+                bool zero_dot = true;
+                for (double v : b.dot.data())
+                    zero_dot = zero_dot && v == 0.0;
+                if (!matched[h] && !zero_dot)
+                    worst_s = std::fmax(worst_s, rel_diff(BlockSparseOp(), b.ref(), bx.secs, bx.M));
+            }
+        }
+    }
+    CAPTURE(ch.fd.norb, dist.size(), worst_classic, worst_resident, owned, blocks, worst_s, s_facs);
+    CHECK(worst_classic < 1e-12);
+    CHECK(worst_resident < 1e-12);
+    CHECK(worst_s < 1e-12);
+    if (!dist.distributed()) { // above one rank a rank may own none of a small system's keys
+        CHECK(owned > 0);
+        CHECK(s_facs > 0);
+    }
 }
