@@ -14,14 +14,18 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "mpo/core/fcidump.hpp"
 #include "mpo/core/full_hamiltonian.hpp"
 #include "mpo/mpo.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace mpo;
+using Catch::Matchers::WithinAbs;
 
 namespace {
 double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
@@ -32,23 +36,23 @@ double max_abs_diff(const DenseMatrix& a, const DenseMatrix& b) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    for (int k = 1; k < argc; ++k) {
-        const FCIDUMP fd = read_fcidump(argv[k]);
-        const DenseMatrix fullH = build_full_hamiltonian(fd);
+// build_qc_mpo compresses on the fly.
+TEST_CASE("the QC MPO is lossless with an O(K^2) bond dimension") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
+    const MPO m = build_qc_mpo(fd);
+    CAPTURE(fd.norb, mpo_max_bond(m));
+    CHECK_THAT(max_abs_diff(mpo_to_dense(m), build_full_hamiltonian(fd)), WithinAbs(0.0, 1e-9));
+    CHECK(mpo_max_bond(m) <= 16 * fd.norb * fd.norb); // not K^4
+}
 
-        // build_qc_mpo compresses on the fly, so it is already compact (O(K^2),
-        // not K^4) and must still equal the full Hamiltonian (lossless).
-        const MPO m = build_qc_mpo(fd);
-        const double d = max_abs_diff(mpo_to_dense(m), fullH);
-        std::printf("%-24s bond %d (K=%d)   max|MPO - fullH| = %.2e\n", argv[k], mpo_max_bond(m), fd.norb, d);
-        CHECK_CLOSE(d, 0.0, 1e-9);
-        CHECK(mpo_max_bond(m) <= 16 * fd.norb * fd.norb); // O(K^2), not K^4
-
-        // Re-compressing is lossless and does not grow the bond dimension.
-        const MPO c = compress_mpo(m);
-        CHECK(mpo_max_bond(c) <= mpo_max_bond(m));
-        CHECK_CLOSE(max_abs_diff(mpo_to_dense(c), fullH), 0.0, 1e-9);
-    }
-    return dmrg_test::summary();
+TEST_CASE("recompressing the QC MPO is lossless and does not grow the bond dimension") {
+    const char* name = GENERATE("h2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
+    const MPO m = build_qc_mpo(fd);
+    const MPO c = compress_mpo(m);
+    CHECK(mpo_max_bond(c) <= mpo_max_bond(m));
+    CHECK_THAT(max_abs_diff(mpo_to_dense(c), build_full_hamiltonian(fd)), WithinAbs(0.0, 1e-9));
 }
