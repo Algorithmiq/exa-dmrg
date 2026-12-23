@@ -32,9 +32,10 @@ void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs =
 // parallelizes at the task level; raise this only around a single large LAPACK call on otherwise
 // idle cores (the dominant decimation eigh), through BlasThreadsScope. Deterministic for a fixed
 // count. This call keeps the OpenMP thread count, also with an OpenMP build of OpenBLAS whose
-// openblas_set_num_threads changes it. OpenBLAS 0.3.15's OpenMP build (the Linux wheels) overrides
+// openblas_set_num_threads changes it. OpenBLAS 0.3.15's OpenMP build (AlmaLinux 8's) overrides
 // both outside parallel regions: each BLAS call there sets its count to OpenMP's, so the pin holds
-// only inside the regions, and an OpenMP count above its MAX_THREADS (128) is lowered to it.
+// only inside the regions, and an OpenMP count above its MAX_THREADS (128) is lowered to it. The
+// Linux wheels bundle 0.3.34, which keeps both counts.
 void blas_set_threads(int n);
 
 // Set the BLAS thread count back to the one of the load.
