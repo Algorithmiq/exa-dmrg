@@ -59,8 +59,9 @@ import subprocess
 import sys
 
 # Skips print this so ctest's SKIP_REGULAR_EXPRESSION reports them as Skipped: a self-skipping
-# gate must not be counted as a pass.
-SKIP = "SKIP:"
+# gate must not be counted as a pass. "SKIP:" first, as the commands print it when they skip by
+# themselves; exa_dmrg_mpi_gate in cpp/tests/CMakeLists.txt matches the whole marker.
+SKIP = "SKIP: mpi_gate:"
 
 
 def skip(reason):
@@ -298,7 +299,10 @@ def main():
 
     cmd = args.cmd[1:] if args.cmd and args.cmd[0] == "--" else args.cmd
     if not cmd:
-        print("%s nothing to launch (put the command after `--`)" % SKIP)
+        print(
+            "[mpi_gate] FAILED: nothing to launch (put the command after `--`)",
+            flush=True,
+        )
         return 2
 
     if args.nodes > 1:
