@@ -20,7 +20,6 @@
 #include <cstddef>
 
 #include "mpo/core/fcidump.hpp"
-#include "mpo/core/version.hpp"
 #include "mpo/dmrg.hpp"
 #include "mpo/dmrg_bs.hpp"
 
@@ -40,7 +39,6 @@ DMRGResult run_dispatch(const FCIDUMP& fd, int n_elec, int two_sz, const DMRGPar
 
 NB_MODULE(_dmrg_mpo, m) {
     m.doc() = "exa-dmrg MPO engine: Block2-like MPO/MPS DMRG (CPU, SZ symmetry)";
-    m.def("version", &mpo::version, "Return the library version string.");
 
     nb::class_<DMRGParams>(m, "DMRGParams")
         .def(nb::init<>())

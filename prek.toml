@@ -37,7 +37,8 @@ hooks = [
     { id = "detect-private-key" },
     { id = "end-of-file-fixer" },
     { id = "fix-byte-order-marker" },
-    { id = "mixed-line-ending" },
+    # LF only: a file with CRLF everywhere fails too
+    { id = "mixed-line-ending", args = ["--fix=lf"] },
     # main, and branch names other than letters, digits, `_`, `/` and `-`
     { id = "no-commit-to-branch", args = ["--branch", "main", "--pattern", "[^a-zA-Z0-9_/-]"] },
     { id = "trailing-whitespace" },

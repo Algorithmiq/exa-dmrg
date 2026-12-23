@@ -180,6 +180,8 @@ private:
     // nor stores them. stash: the device context that holds X's stubbed A/B (null: none). A no-op
     // when X has both families already, or is the vacuum, or `ext` is empty.
     void ensure_block_pq(RenormBlock& X, const std::vector<int>& ext, const GpuBondCtx* stash);
+    // Opens the in-place cre/des windows of bond b's blocks (the host windows of the solve).
+    void open_host_windows(int b);
     // Restarts the stash chain: no block is stashed and both slots are released.
     void stash_reset();
     // After a device grow that filled the slot `out` with block `bond`: keeps it as the stash and

@@ -39,11 +39,11 @@
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/gpu_layout.hpp" // kGpuDeviceAuto / compop_local_gpu_device / compop_gpu_setup
 #include "compop/comm/mpi.hpp"        // compop_mpi_gpu_aware / compop_nccl_skip_reason
+#include "compop/comm/mpi_layer.hpp"  // compop_mpi_layer_set
 #include "compop/core/fcidump.hpp"
 #include "compop/core/reorder.hpp"
 #include "compop/matvec/executor.hpp" // gpu_bs_{vram,pool}_peak_bytes()
 #include "compop/sweep/driver.hpp"
-#include "compop/util/version.hpp"
 
 namespace nb = nanobind;
 using namespace compop;
@@ -534,9 +534,10 @@ long comm_handle(const std::optional<nb::object>& comm) {
 } // namespace
 
 NB_MODULE(_core, m) {
+    // the engine's MPI calls go to the MPI library this module is built for
+    compop::compop_mpi_layer_set(compop::compop_linked_mpi_layer());
     m.doc() = "exa-dmrg compop engine: complementary-operator DMRG — two-site,\n"
               "SZ sector, block-sparse throughout, device-resident matvec/renormalization on gpu=True";
-    m.def("version", &compop::version, "Return the library version string.");
     m.def(
         "config_fields",
         [] {

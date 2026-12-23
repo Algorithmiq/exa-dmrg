@@ -18,7 +18,7 @@ target_compile_features(mpo_core PUBLIC cxx_std_20)
 target_link_libraries(
   mpo_core
   PUBLIC
-    ${OPENBLAS_LIB}
+    exa_dmrg::lapack
     OpenMP::OpenMP_CXX
 )
 set_target_properties(
@@ -106,6 +106,16 @@ endfunction()
 
 # MPS data structure: product states, quantum-number flow, overlap and norm.
 mpo_test(mps)
+# The BLAS thread count leaves the OpenMP thread count as it is.
+mpo_test(blas_threads)
+set_tests_properties(
+  mpo_blas_threads
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=3"
+    ENVIRONMENT_MODIFICATION
+      "OPENBLAS_NUM_THREADS=unset:"
+)
 # QC Hamiltonian MPO: algebra primitives, and the contraction equals the full H.
 mpo_test(mpo ${MPO_DATA}/h2_sto3g.fcidump ${MPO_DATA}/h4_sto3g.fcidump)
 # Analytic one-electron fork MPO against the full one-electron Hamiltonian.

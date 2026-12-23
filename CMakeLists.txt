@@ -26,6 +26,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+set(CMAKE_CUDA_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -69,7 +70,8 @@ set(
 )
 if(EXA_DMRG_USE_CUDA AND CMAKE_CUDA_COMPILER)
   enable_language(CUDA)
-  find_package(CUDAToolkit REQUIRED)
+  # 12.9: the first cuBLASLt with the pointer-array batch mode (backend/gpu/gemm_replay.cu).
+  find_package(CUDAToolkit 12.9 REQUIRED)
 
   # Every compile and link of a CUDA build shares one Ninja pool, so that Ninja's job count (the
   # cores this process may use, by default) never needs more memory than the build may use: an
@@ -161,7 +163,7 @@ endif()
 find_package(OpenMP REQUIRED) # shared-memory task parallelism for the sweep
 
 # MPI is a hard dependency of the compop engine (distributed µ-term matvec with σ-Allreduce).
-# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi.cpp, which defines
+# Only the C API is used (mpi.h, encapsulated in src/compop/comm/mpi_layer.cpp, which defines
 # OMPI_SKIP_MPICXX); a run without mpirun is a 1-rank world and behaves like a serial build.
 # The wheels build one variant of the extension per MPI ABI family instead (MPIVariants.cmake).
 include(MPIVariants)
@@ -176,30 +178,11 @@ else()
   find_package(MPI REQUIRED COMPONENTS CXX)
 endif()
 
-# BLAS/LAPACK: OpenBLAS (apt libopenblas-dev). Chosen over Intel MKL for maximum
-# portability across CPUs/HPC sites; it exports the standard LP64 Fortran symbols we
-# call (dgemm_, dsyev_, dgesdd_) plus cblas_dgemm. We pin BLAS to a single thread and
-# parallelize ourselves with OpenMP (matrix.cpp), so no nested BLAS threading. The
-# MKL-only cblas_dgemm_batch is a weak symbol with a cblas_dgemm-loop fallback, so its
-# absence in OpenBLAS is fine (the dense apply() path; the block-sparse path never uses it).
-find_library(
-  OPENBLAS_LIB
-  NAMES
-    openblas
-  HINTS
-  ENV OpenBLAS_ROOT
-  /opt/homebrew/opt/openblas
-  /usr/local/opt/openblas
-  PATH_SUFFIXES
-    lib
-)
-if(NOT OPENBLAS_LIB)
-  message(
-    FATAL_ERROR
-    "OpenBLAS not found; install libopenblas-dev (see .devcontainer/Dockerfile)"
-  )
-endif()
-message(STATUS "Using OpenBLAS: ${OPENBLAS_LIB}")
+# BLAS and LAPACK: OpenBLAS by default, for its portability across CPUs and HPC sites. The engine
+# pins BLAS to one thread and parallelizes with OpenMP itself (core/matrix.cpp). The MKL-only
+# cblas_dgemm_batch is a weak symbol with a cblas_dgemm-loop fallback, so its absence in OpenBLAS
+# is fine (the dense apply() path; the block-sparse path never uses it).
+include(LinearAlgebra)
 
 include(Sanitizers)
 include(CompilerFlags)

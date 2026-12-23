@@ -264,9 +264,10 @@ norb−1 (right) or bond 1 (left) is that basis, the four states `(0,0) (1,1) (1
 
 ## Module helpers
 
+The package version is `exa_dmrg.__version__` (and `__version_tuple__`). The engine has no version of its own.
+
 | function | meaning |
 |---|---|
-| `version()` | library version string |
 | `overlap(a, b, gpu=None, tol=1e-10)` | `Dmrg.overlap` without a session, on the current device (`gpu=False` for the host). What `Mps.overlap` calls |
 | `config_fields()` | the configuration keys: per field its `tuning` key, environment variable, type and default |
 | `gpu_gemm_flops()` | the FP64 GEMM work (2mnk) the device matvec has executed so far this process |
@@ -289,7 +290,7 @@ raised by the first use of the engine:
 
 | Exception | When |
 |---|---|
-| `MPIUnavailableError` | mpi4py finds no MPI library (`pip install mpich`, or `openmpi`, or load the site's MPI) |
+| `MPIUnavailableError` | mpi4py finds no MPI library (install one with the system's package manager, or load the site's MPI module) |
 | `MPIAbiMismatchError` | the MPI library is of an ABI family the wheel has no engine for (the MPI-5 standard ABI) |
 | `MixedInstallError` | the package holds the files of more than one installation: a wheel and a source build, or more than one of `exa-dmrg`, `exa-dmrg-cu12` and `exa-dmrg-cu13` (uninstall them all, then install one) |
 
@@ -434,7 +435,7 @@ compare, and diagnostics.
 
 | tuning key | env var | type (default) | function |
 |---|---|---|---|
-| `plan_strict` | `COMPOP_PLAN_STRICT` | int (0) | 1 = a bond that fits in no memory mode in the forecast of the next sweep stops the run before that sweep; 0 = a `[mem-plan] warning` line, the run goes on and each bond's plan steps down at run time. The forecast runs after every sweep once a sweep has grown the side the next one grows, on the block shapes the sweeps left (none before the first sweep; in `sym="su2"` the shapes count multiplets and the reduced blocks the triangle rule allows), and prints `[mem-plan]` header and summary lines, with `profiling ≥ 2` one line per bond, below that only the bonds that fit in no memory mode |
+| `plan_strict` | `COMPOP_PLAN_STRICT` | int (0) | 1 = a bond that fits in no memory mode in the forecast of the next sweep stops the run before that sweep; 0 = a `[mem-plan] warning` line, the run goes on and each bond's plan steps down at run time. The forecast runs after every sweep once a sweep has grown the side the next one grows, on the block shapes the sweeps left (none before the first sweep; in `sym="su2"` the shapes count multiplets and the reduced blocks the triangle rule allows), and prints a `[mem-plan] warning` line, at every level, for each bond that fits in no memory mode, with its device and host peaks and the rooms; with `profiling ≥ 2` also the rooms, one line per bond and a summary |
 | `plan_safety` | `COMPOP_PLAN_SAFETY` | float (1.0) | factor on every predicted figure of the forecasts |
 | `plan_policy` | `COMPOP_PLAN_POLICY` | int (1) | the device memory the decisions are made against: 1 = the run's capacity (the free device memory at the run's start, the smallest over the ranks) and the bond forecast's sets resident through the solve as the reserve next to the matvec; 0 = the free device memory each component measures at its first call and the ledger of resident buffers. Each bond's v0 decisions are checked against the v1 ones and a difference is printed as `[plan-shadow]` |
 
@@ -481,7 +482,8 @@ compare, and diagnostics.
 
 | env var | function |
 |---|---|
-| `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` | thread counts; the engine pins BLAS to 1 thread during sweeps (its own OpenMP parallelism) unless `OPENBLAS_NUM_THREADS` is set explicitly |
+| `MPI4PY_RC_THREAD_LEVEL` | mpi4py's: the thread level it initializes MPI with. `import exa_dmrg` before `mpi4py.MPI` sets `mpi4py.rc.thread_level = "funneled"`, all the engine needs, unless this variable or `mpi4py.rc.thread_level` is set. When mpi4py initialized Open MPI with `MPI_THREAD_MULTIPLE` that nobody chose, the first use of the engine logs a warning on rank 0 (logger `exa_dmrg.launch`) that points to `MPI4PY_RC_THREAD_LEVEL=funneled`, which multi-node runs over UCX need |
+| `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` | thread counts; the engine runs BLAS on 1 thread (its own OpenMP parallelism is above the BLAS calls), or on `OPENBLAS_NUM_THREADS` threads when it is set and OpenBLAS is not an OpenMP build (which ignores the variable), and on all the OpenMP threads around its large LAPACK calls. The wheels bundle OpenBLAS 0.3.34. In a source build against OpenBLAS 0.3.15's OpenMP build (AlmaLinux 8's), BLAS sets its thread count to OpenMP's at every call outside the engine's parallel regions, and lowers an `OMP_NUM_THREADS` above 128 to 128 |
 | `COMPOP_SCRATCH` | OOC scratch root (the `scratch_dir` kwarg supersedes it) |
 | `COMPOP_SYM` / `COMPOP_GPU` / `COMPOP_OOC` / `COMPOP_GPU_DEVICE` / `COMPOP_WARMUP_BOND` / `COMPOP_E_CONV` | env defaults of the `sym` / `gpu` / `ooc` / `gpu_device` / `warmup_bond` / `e_conv` kwargs (`COMPOP_GPU_DEVICE=auto` for the engine's choice) |
 | `COMPOP_RSS_TRACE` / `COMPOP_RSS_ALARM_MB` / `COMPOP_RSS_LIMIT_MB` / `COMPOP_RSS_SAMPLE_MS` | the host-memory sampler: trace lines, an alarm threshold, a hard limit that stops the run, the sampling period |

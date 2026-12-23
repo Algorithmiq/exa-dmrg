@@ -44,6 +44,14 @@ before or after merging. The bot opens a pull request with the fix against `rele
 and then the release PR of the patch release: merge it to ship it.
 [Patch releases][patch-releases] has the details.
 
+The release branches have a merge queue, as `main` has: once the backport is approved and its
+checks pass, add it to the queue (`gh pr merge <number> --squash`), which tests it on top of the
+branch and merges it. Several backports then merge one after the other, without updating their
+branches. GitHub puts a merge queue only on a branch named in full, so each release branch
+has a ruleset of its own, `release/X.Y merge queue`, with the queue rule alone; the ruleset
+`release branches` holds the other rules of every `release/*` branch. When a new release branch
+is created, a repository admin copies the ruleset of the previous one for it.
+
 ## What the publish workflow does
 
 `deploy.yml` runs for the `v*` tags, but not for the development tags (`vX.Y.0.dev0`)

@@ -41,7 +41,8 @@ ignore it with `# noqa: S...` and the reason.
 - Style is what ruff enforces with the configuration in `pyproject.toml`; don't restate or
   override it. Among others, every module starts with `from __future__ import annotations`, and
   imports go at the top of the module.
-- Log with `structlog` instead of `print`.
+- Log with the standard library's `logging` (`logging.getLogger(__name__)`) instead of `print`,
+  so that the application decides what shows and how.
 - New behaviour comes with tests, including its edge cases. Keep a test to a few seconds. Mark it
   `@pytest.mark.slow` only when it takes long on the GPU runner and a faster test checks the same
   path on the device: the fast tier of the GPU job leaves it out. A C++ test gets the ctest label
@@ -127,8 +128,12 @@ ignore it with `# noqa: S...` and the reason.
   package: `cpu` (`exa-dmrg`), `cu12` or `cu13` (`exa-dmrg-cu12`, `exa-dmrg-cu13`, which load
   the CUDA libraries from NVIDIA's wheels). Every wheel has one extension per MPI ABI family
   (`_core.mpich`, `_core.openmpi`, built by `cmake/MPIVariants.cmake`), and
-  `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. Only
-  `cpp/src/compop/comm/mpi.cpp` may include `mpi.h`: it is the one source compiled per family.
+  `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. The
+  engine is in the wheel once, as a shared `libcompop` without MPI that the extensions load. Only
+  `cpp/src/compop/comm/mpi_layer.cpp` may include `mpi.h`: it is the one source compiled per
+  family. A function of the engine that the bindings call is marked `COMPOP_API` (from
+  `compop/util/export.hpp`, which CMake's `GenerateExportHeader` writes into the build tree), or
+  the wheels fail to import.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. The developer guide is the section

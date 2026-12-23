@@ -27,10 +27,29 @@ namespace compop {
 void eigh(const DenseMatrix& A, std::vector<double>& evals, DenseMatrix* evecs = nullptr);
 
 // Set the BLAS backend's thread count (OpenBLAS; no-op on other backends). The process pins BLAS
-// to 1 thread at load (matrix.cpp) and parallelizes at the task level; raise this only around a
-// single large LAPACK call on otherwise idle cores (the dominant decimation eigh) and restore 1
-// right after. Deterministic for a fixed count.
+// to 1 thread at load (matrix.cpp), or keeps the count of OPENBLAS_NUM_THREADS when it is set and
+// OpenBLAS is not an OpenMP build (which ignores it), and
+// parallelizes at the task level; raise this only around a single large LAPACK call on otherwise
+// idle cores (the dominant decimation eigh), through BlasThreadsScope. Deterministic for a fixed
+// count. This call keeps the OpenMP thread count, also with an OpenMP build of OpenBLAS whose
+// openblas_set_num_threads changes it. OpenBLAS 0.3.15's OpenMP build (AlmaLinux 8's) overrides
+// both outside parallel regions: each BLAS call there sets its count to OpenMP's, so the pin holds
+// only inside the regions, and an OpenMP count above its MAX_THREADS (128) is lowered to it. The
+// Linux wheels bundle 0.3.34, which keeps both counts.
 void blas_set_threads(int n);
+
+// Set the BLAS thread count back to the one of the load.
+void blas_restore_threads();
+
+// The BLAS thread count n for the lifetime of the scope, then the one of the load, also when an
+// exception leaves the scope.
+class BlasThreadsScope {
+public:
+    explicit BlasThreadsScope(int n) { blas_set_threads(n); }
+    ~BlasThreadsScope() { blas_restore_threads(); }
+    BlasThreadsScope(const BlasThreadsScope&) = delete;
+    BlasThreadsScope& operator=(const BlasThreadsScope&) = delete;
+};
 
 // Convenience: the smallest eigenvalue of a real symmetric matrix.
 double smallest_eigenvalue(const DenseMatrix& A);

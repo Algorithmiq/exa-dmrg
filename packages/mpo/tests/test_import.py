@@ -12,12 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Smoke test: the compiled _dmrg extension imports and exposes version()."""
+"""Smoke test: the compiled _dmrg extension imports and exposes its driver."""
 
 from __future__ import annotations
 
 import _dmrg_mpo as _dmrg
 
-v = _dmrg.version()
-assert isinstance(v, str) and v, f"unexpected version: {v!r}"
-print("import OK, _dmrg.version() =", v)
+assert callable(_dmrg.run_dmrg_fcidump), "run_dmrg_fcidump is missing"
+print("import OK")

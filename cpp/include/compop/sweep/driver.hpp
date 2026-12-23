@@ -24,6 +24,7 @@
 #include "compop/core/reorder.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -120,7 +121,7 @@ struct RunOptions {
     // process-wide (compop_cfg_set) at entry.
     Config cfg = Config::from_env();
 
-    static RunOptions from_env(); // build from the COMPOP_* environment variables
+    static COMPOP_API RunOptions from_env(); // build from the COMPOP_* environment variables
 };
 
 // The most roots a run solves for.
@@ -134,7 +135,7 @@ std::vector<double> run_weights(const RunOptions& opts);
 // The noise schedule a run of n_sweeps sweeps uses: every amplitude finite and >= 0 (else
 // std::invalid_argument), and the final sweep without noise. A schedule of n_sweeps entries or more
 // is cut to its first n_sweeps - 1 when `cut`, and refused (std::invalid_argument) otherwise.
-std::vector<double> fit_noise_schedule(const std::vector<double>& noise, int n_sweeps, bool cut);
+COMPOP_API std::vector<double> fit_noise_schedule(const std::vector<double>& noise, int n_sweeps, bool cut);
 
 // Sector-resolved decimation eigenvectors: diagonalize the (block-diagonal) matrix A separately in
 // each (N,2Sz) sector of basis qn and keep the M extreme eigenvectors across all sectors (largest

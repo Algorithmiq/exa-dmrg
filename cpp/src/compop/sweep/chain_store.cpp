@@ -213,6 +213,11 @@ void ChainStore::free_r(int i) {
     Rblk[i] = RenormBlock();
 }
 
+void ChainStore::wait_saved(char side, int idx) {
+    if (use_ooc_)
+        ooc->wait_saved(side, idx);
+}
+
 void ChainStore::drop(char side, int i) {
     // A block of the opposite side is read by one bond of a half (the solve's environment or
     // system block), and the half that follows grows that side anew.

@@ -35,6 +35,17 @@ srun -n 8 --gpus-per-task=1 python -m mpi4py ground_state.py  # Slurm, also over
 `python -m mpi4py` runs the script and stops all ranks when one of them raises an exception,
 instead of leaving the others waiting for it.
 
+`python -m mpi4py` also initializes MPI before the script runs, with the thread level
+`MPI_THREAD_MULTIPLE` that mpi4py asks for by default. The engine needs no more than
+`MPI_THREAD_FUNNELED`, and on several nodes with Open MPI the higher level can cost the fast
+network or hang the run ([installation](/installation#sec-install-pip)). Ask for the lower one in
+the job:
+
+```bash
+export MPI4PY_RC_THREAD_LEVEL=funneled
+srun -n 8 --gpus-per-task=1 python -m mpi4py ground_state.py
+```
+
 Every rank executes the whole script. Three rules follow from this:
 
 - **Same calls on all ranks:** The session and all its methods work together across the

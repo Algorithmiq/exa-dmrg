@@ -33,6 +33,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -46,7 +47,7 @@
 #include "compop/comm/device_coll.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/explicit_su2.hpp" // SU2Coeffs
-#include "compop/core/linalg.hpp"       // blas_set_threads
+#include "compop/core/linalg.hpp"       // BlasThreadsScope
 #include "compop/core/symmetry.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
@@ -2319,7 +2320,7 @@ OpStore<std::array<int, 4>> form_pq_groups_gemm_host(const RunContext& run,
     struct Entry {
         int b, c, x;
     };
-    blas_set_threads(omp_get_max_threads());
+    std::optional<BlasThreadsScope> blas(std::in_place, omp_get_max_threads());
     for (PQGroup& C : groups) {
         const int n_out = static_cast<int>(C.keys.size());
         C.host.assign(C.keys.size(), BlockSparseOp());
@@ -2495,7 +2496,7 @@ OpStore<std::array<int, 4>> form_pq_groups_gemm_host(const RunContext& run,
             p0 = p1;
         }
     }
-    blas_set_threads(1);
+    blas.reset();
     for (PQGroup& C : groups)
         for (std::size_t k = 0; k < C.keys.size(); ++k)
             P.set(C.keys[k], std::move(C.host[k]));

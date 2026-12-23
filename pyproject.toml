@@ -40,7 +40,6 @@ dependencies = [
   "numpy>=1.26",
   "pyscf>=2.5",
   "scipy>=1.11",
-  "structlog>=25.1.0",
 ]
 
 [project.optional-dependencies]
@@ -196,8 +195,9 @@ version_file = "src/exa_dmrg/_version.py"
 
 # build-dist.yml runs cibuildwheel with these settings, and so can you: `uvx cibuildwheel`.
 # The scripts are in tools/cibw/. Each wheel has one extension per MPI ABI family, as mpi4py's
-# have (cmake/MPIVariants.cmake), and EXA_DMRG_WHEEL_VARIANT picks the package: cpu (the
-# default) is exa-dmrg, cu12 and cu13 are exa-dmrg-cu12 and exa-dmrg-cu13, Linux only.
+# have (cmake/MPIVariants.cmake), and the engine once, the shared library libcompop that they
+# load. EXA_DMRG_WHEEL_VARIANT picks the package: cpu (the default) is exa-dmrg, cu12 and cu13
+# are exa-dmrg-cu12 and exa-dmrg-cu13, Linux only.
 [tool.cibuildwheel]
 # The abi3 wheel of the oldest Python, tested again on the newest. The default also builds
 # free-threaded Pythons (cp314t), which nanobind-backend has no wheel for.
@@ -221,6 +221,7 @@ test-command = "bash {project}/tools/cibw/run-tests.sh {project}"
 environment-pass = [
   "EXA_DMRG_WHEEL_VARIANT",
   "EXA_DMRG_WHEEL_TESTS",
+  "EXA_DMRG_OPENBLAS_ARCHIVE",
   "CMAKE_C_COMPILER_LAUNCHER",
   "CMAKE_CXX_COMPILER_LAUNCHER",
   "CMAKE_CUDA_COMPILER_LAUNCHER",
@@ -230,12 +231,15 @@ environment-pass = [
 ]
 before-all = [
   "bash tools/cibw/install-deps.sh",
+  "bash tools/cibw/build-openblas.sh /opt/openblas",
   "bash tools/cibw/install-mpi.sh /opt/mpi",
   "/opt/python/cp312-cp312/bin/python tools/cibw/set-variant.py ${EXA_DMRG_WHEEL_VARIANT:-cpu}",
 ]
 
 [tool.cibuildwheel.linux.environment]
 EXA_DMRG_MPI_ABIS = "mpich=/opt/mpi/mpich;openmpi=/opt/mpi/openmpi"
+# the OpenBLAS that build-openblas.sh builds, whose CMake package cmake/LinearAlgebra.cmake finds
+OpenBLAS_ROOT = "/opt/openblas"
 # install-deps.sh puts the CUDA compiler of the CUDA wheels in /usr/local/cuda
 PATH = "$PATH:/usr/local/cuda/bin"
 # the cache directory of the runner, when CI passes the launchers

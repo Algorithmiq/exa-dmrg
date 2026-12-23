@@ -38,6 +38,7 @@
 #include "compop/state/overlap.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/retained.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -48,7 +49,7 @@ namespace compop {
 // its exports and its saves stay in site order and record the order. The order is fixed for the
 // session's lifetime: 'fiedler' and an explicit order at construction, 'fiedler-mi' by its probe
 // at the first solve or resolve_order(). Rank 0's order is every rank's.
-class Session {
+class COMPOP_API Session {
 public:
     // System and computational parameters; the per-run ones belong to compute(). Activates the run's
     // communicator; above one rank, rank 0's integrals (and ecore) and reordering options become

@@ -1,8 +1,3 @@
-# C++ smoke test (trivial, no framework).
-add_executable(test_core test_core.cpp)
-target_link_libraries(test_core PRIVATE compop)
-add_test(NAME core_smoke COMMAND test_core)
-
 # The capability check's reading of the CUDA architecture lists (header-only, no GPU needed).
 add_executable(test_cuda_arch test_cuda_arch.cpp)
 target_link_libraries(test_cuda_arch PRIVATE compop)
@@ -12,6 +7,24 @@ add_test(NAME cuda_arch COMMAND test_cuda_arch)
 add_executable(test_mpi_vendor test_mpi_vendor.cpp)
 target_link_libraries(test_mpi_vendor PRIVATE compop)
 add_test(NAME mpi_vendor COMMAND test_mpi_vendor)
+
+# The MPI layer of a source build: which calls run in place (one rank here, two in
+# compop_mpi_layer_mpi2).
+add_executable(test_compop_mpi_layer test_compop_mpi_layer.cpp)
+target_link_libraries(test_compop_mpi_layer PRIVATE compop)
+add_test(NAME compop_mpi_layer COMMAND test_compop_mpi_layer)
+
+# The [mem-plan] lines of the sweep forecast on hand-made rows: the table at profiling level 2, the
+# misfit warnings at every level and the stop of plan_strict (no device needed).
+add_executable(test_sweep_forecast test_sweep_forecast.cpp)
+target_link_libraries(test_sweep_forecast PRIVATE compop)
+# the forecast is private to the engine
+target_include_directories(
+  test_sweep_forecast
+  PRIVATE
+    ${PROJECT_SOURCE_DIR}/cpp/src
+)
+add_test(NAME sweep_forecast COMMAND test_sweep_forecast)
 
 # FCIDUMP reader test (hand-written tiny fixture).
 add_executable(test_fcidump test_fcidump.cpp)
@@ -35,6 +48,19 @@ add_test(
 add_executable(test_quantum_number test_quantum_number.cpp)
 target_link_libraries(test_quantum_number PRIVATE compop)
 add_test(NAME quantum_number COMMAND test_quantum_number)
+
+# The BLAS thread count of the engine leaves the OpenMP thread count as it is.
+add_executable(test_compop_blas_threads test_compop_blas_threads.cpp)
+target_link_libraries(test_compop_blas_threads PRIVATE compop)
+add_test(NAME compop_blas_threads COMMAND test_compop_blas_threads)
+set_tests_properties(
+  compop_blas_threads
+  PROPERTIES
+    ENVIRONMENT
+      "OMP_NUM_THREADS=3"
+    ENVIRONMENT_MODIFICATION
+      "OPENBLAS_NUM_THREADS=unset:"
+)
 
 # Wigner symbols and the recoupling scalars vs the Python oracle's exact values.
 add_executable(test_wigner test_wigner.cpp)
@@ -1067,6 +1093,20 @@ set(
   --numproc-flag=${MPIEXEC_NUMPROC_FLAG}
 )
 add_test(
+  NAME compop_mpi_layer_mpi2
+  COMMAND
+    ${COMPOP_MPI_GATE} --np 2 --timeout 120 --
+    $<TARGET_FILE:test_compop_mpi_layer>
+)
+set_tests_properties(
+  compop_mpi_layer_mpi2
+  PROPERTIES
+    ENVIRONMENT
+      "${COMPOP_MPI_ENV}"
+    SKIP_REGULAR_EXPRESSION
+      "SKIP:"
+)
+add_test(
   NAME compop_sweep_mpi2
   COMMAND
     ${COMPOP_MPI_GATE} --np 2 --timeout 300 -- $<TARGET_FILE:test_compop_sweep>
@@ -1720,18 +1760,6 @@ set_property(
   PROPERTY
     LABELS
       python
-)
-
-# TSan reports a data race in these two, between the out-of-core writer and the warm-up grow
-# (issues #126 and #127). The TSan test preset leaves out their label until they are fixed.
-set_property(
-  TEST
-    compop_ooc_mpi2
-    compop_trial_mpi2
-  APPEND
-  PROPERTY
-    LABELS
-      tsan-race
 )
 
 # A quarter of an hour each under ASan, with GCC on the CI runners. The test preset cpp-sanitizers
