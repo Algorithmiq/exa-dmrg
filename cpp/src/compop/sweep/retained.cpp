@@ -32,6 +32,11 @@ bool RetainedKey::operator==(const RetainedKey& o) const {
            && order_key(order) == order_key(o.order);
 }
 
+void RetainedState::drop() {
+    ooc.reset(); // finishes the queued I/O
+    *this = RetainedState();
+}
+
 bool session_is_su2(const RetainedState& st) {
     return st.sym == SymMode::SU2;
 }
