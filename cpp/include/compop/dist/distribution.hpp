@@ -117,16 +117,17 @@ std::vector<std::vector<RowRange>> sector_cut(const std::vector<int>& rows,
                                               bool whole_sectors = false);
 
 // The cut of a block under the matvec by cells: per column its row ranges, ascending by sector, at
-// most one range of a sector per column; a sector of no rows or no weight is in none. Sector s weighs
-// weight[s] per row. The pieces go to the columns the costliest first, each onto the column of the
-// least cost so far. ranges 0: every sector is one piece. 1: a sector costlier than a column's share
-// is cut into pieces of that cost and a rest; when the heaviest column then passes the share by more
-// than 2 %, the pieces are placed again onto the column with the most room under the share, a piece
-// larger than that room (by more than half a row and 1 % of the share) cut to fill it and its rest
-// placed later, and the more balanced placement is taken. 2: every sector of at least `cols` rows is
-// cut into `cols` equal pieces. A column's pieces of one sector are joined into one range. One cut
-// for every operator of the block, so the cells' shares of a term's operator partition all its
-// blocks. The same on every rank for the same input.
+// most one range of a sector per column; every row of every sector is in exactly one column, a sector
+// of no rows in none. Sector s weighs weight[s] per row. The pieces go to the columns the costliest
+// first, each onto the column of the least cost so far; a sector without a finite positive weight
+// goes whole to the column of the least cost after them. ranges 0: every sector is one piece. 1: a
+// sector costlier than a column's share is cut into pieces of that cost and a rest; when the heaviest
+// column then passes the share by more than 2 %, the pieces are placed again onto the column with the
+// most room under the share, a piece larger than that room (by more than half a row and 1 % of the
+// share) cut to fill it and its rest placed later, and the more balanced placement is taken. 2: every
+// sector of at least `cols` rows is cut into `cols` equal pieces. A column's pieces of one sector are
+// joined into one range. One cut for every operator of the block, so the cells' shares of a term's
+// operator partition all its blocks. The same on every rank for the same input.
 using CellCut = std::vector<std::vector<RowRange>>;
 CellCut cell_cut(const std::vector<int>& rows, const std::vector<double>& weight, int cols, int ranges);
 
