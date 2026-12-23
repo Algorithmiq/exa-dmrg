@@ -14,17 +14,18 @@
 
 // Gate: the block-sparse matvec CompMatvec::apply_bs
 // (DotBlockVec → DotBlockVec, no dense M_L×M_R intermediates) reproduces the dense CompMatvec
-// ::apply bit-for-bit (up to summation-order roundoff) on real renormalized bonds, including the
-// truncated / multi-Δq case. This is the core of the complementary-operator "dense intermediates
-// are never formed" guarantee; the dense apply is the oracle.
-//
-// Usage: test_compop_bsmatvec <fcidump>
+// ::apply bit-for-bit (up to summation-order roundoff) on real renormalized bonds of N2/STO-3G and
+// H4/STO-3G, including the truncated / multi-Δq case. This is the core of the complementary-operator
+// "dense intermediates are never formed" guarantee; the dense apply is the oracle.
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "compop/core/blockvec.hpp"
 #include "compop/core/fcidump.hpp"
@@ -33,6 +34,7 @@
 #include "compop/store/renorm_block.hpp"
 #include "heff_dense_oracle.hpp" // apply_heff_dense (dense reference oracle)
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -100,15 +102,20 @@ std::vector<int> orbs_complement(int K, int lo, int hi) {
     return v;
 }
 
-double bs_diff(int K,
-               const RenormBlock& Lb,
-               int c1,
-               const RenormBlock& Rb,
-               int c2,
-               const Integrals& ints,
-               int nel,
-               int sz,
-               unsigned long seed) {
+// The largest deviations of the block-sparse paths from their dense references.
+struct Deviations {
+    double matvec, rho_sys, rho_env, diag, plan;
+};
+
+Deviations bs_diff(int K,
+                   const RenormBlock& Lb,
+                   int c1,
+                   const RenormBlock& Rb,
+                   int c2,
+                   const Integrals& ints,
+                   int nel,
+                   int sz,
+                   unsigned long seed) {
     CompMatvec fb;
     fb.build(test_run(), build_comp(test_run(), Lb, c1, Rb, c2, ints, nel, sz));
     const int nr = 4 * fb.ML, nc = 4 * fb.MR;
@@ -148,24 +155,21 @@ double bs_diff(int K,
     const MatvecPlan plan = fb.make_device_plan();
     const DotBlockVec sigp = fb.apply_bs_via_plan(plan, psi);
     const double dplan = maxdiff(sigp.to_dense(u1, nr, nc), sig.to_dense(u1, nr, nc));
-    return std::max({dmv, drs, dre, ddiag, dplan});
+    return {dmv, drs, dre, ddiag, dplan};
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
+TEST_CASE("the block-sparse matvec reproduces the dense oracle at every bond") {
     // Single-thread BLAS: the dense reference (batched beta=1) needs it (matrix.hpp).
     setenv("OMP_NUM_THREADS", "1", 1);
     setenv("MKL_NUM_THREADS", "1", 1);
-    const FCIDUMP fd = read_fcidump(argv[1]);
+    const std::string fixture = GENERATE("n2_sto3g.fcidump", "h4_sto3g.fcidump");
+    CAPTURE(fixture);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(fixture));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const int Mmax = 24;
-    int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
@@ -175,16 +179,12 @@ int main(int argc, char** argv) {
         for (int q = K - 2; q >= b + 2; --q)
             Rb = cap_block(grow_renorm_left(test_run(), Rb, q, ints, complement(K, q, K - 1), none), Mmax);
 
-        const double d = bs_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 31337u + b);
-        std::printf("bond %d: max|apply_bs − apply| = %.3e\n", b, d);
-        if (d >= 1e-11 || !std::isfinite(d))
-            ++failures;
+        CAPTURE(b);
+        const Deviations d = bs_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 31337u + b);
+        CHECK(d.matvec < 1e-11);
+        CHECK(d.rho_sys < 1e-11);
+        CHECK(d.rho_env < 1e-11);
+        CHECK(d.diag < 1e-11);
+        CHECK(d.plan < 1e-11);
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_bsmatvec: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }
