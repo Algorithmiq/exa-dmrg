@@ -44,14 +44,9 @@ exa_dmrg_catch_test(cuda_arch)
 exa_dmrg_catch_test(mpi_vendor)
 
 # The engine's communicators: the duplicate of the caller's, freed with it (comm/mpi.hpp).
-add_executable(test_compop_comm test_compop_comm.cpp)
-target_link_libraries(test_compop_comm PRIVATE compop)
-add_test(NAME compop_comm COMMAND test_compop_comm)
-add_test(
-  NAME compop_comm_finalize
-  COMMAND
-    test_compop_comm finalize
-)
+exa_dmrg_catch_test(compop_comm)
+# Those left to MPI_Finalize. Each case ends MPI: one case per process.
+exa_dmrg_catch_test(compop_comm_finalize)
 
 # The MPI layer of a source build: which calls run in place (one rank here, two in
 # compop_mpi_layer_mpi2).
@@ -59,15 +54,12 @@ exa_dmrg_catch_test(compop_mpi_layer)
 
 # The [mem-plan] lines of the sweep forecast on hand-made rows: the table at profiling level 2, the
 # misfit warnings at every level and the stop of plan_strict (no device needed).
-add_executable(test_sweep_forecast test_sweep_forecast.cpp)
-target_link_libraries(test_sweep_forecast PRIVATE compop)
-# the forecast is private to the engine
+exa_dmrg_catch_test(sweep_forecast)
 target_include_directories(
   test_sweep_forecast
   PRIVATE
     ${PROJECT_SOURCE_DIR}/cpp/src
-)
-add_test(NAME sweep_forecast COMMAND test_sweep_forecast)
+) # the forecast is private to the engine
 
 # The FCIDUMP reader, on a hand-written file and on one that PySCF wrote (H2/STO-3G).
 exa_dmrg_catch_test(fcidump)
@@ -182,13 +174,12 @@ exa_dmrg_catch_test(block_matrix)
 exa_dmrg_catch_test(operand_id)
 
 # The P/Q forming's split of a group's outputs over the slabs of an entry too large for one slab.
-add_executable(test_compop_pq_slab_split test_compop_pq_slab_split.cpp)
+exa_dmrg_catch_test(compop_pq_slab_split)
 target_include_directories(
   test_compop_pq_slab_split
   PRIVATE
     ${PROJECT_SOURCE_DIR}/cpp/src
-)
-add_test(NAME compop_pq_slab_split COMMAND test_compop_pq_slab_split)
+) # the split is private to the engine
 
 # Operand identities through moves, copies, stubs, the pager and its A/B spill, rebuilds and truncation.
 exa_dmrg_catch_test(operand_stability)
@@ -633,14 +624,22 @@ endfunction()
 exa_dmrg_mpi_gate(
   compop_comm_mpi2
   --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_comm>
+  --order decl
 )
 exa_dmrg_mpi_gate(
   compop_comm_finalize_mpi2
-  --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_comm> finalize
+  --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_comm_finalize>
+  "MPI_Finalize frees the duplicate of a communicator left to it"
+)
+exa_dmrg_mpi_gate(
+  compop_comm_finalize_split_mpi2
+  --np 2 --timeout 120 -- $<TARGET_FILE:test_compop_comm_finalize>
+  "MPI_Finalize frees a split of MPI_COMM_WORLD"
 )
 set_tests_properties(
   compop_comm_mpi2
   compop_comm_finalize_mpi2
+  compop_comm_finalize_split_mpi2
   PROPERTIES
     ENVIRONMENT
       "${COMPOP_MPI_ENV}"
