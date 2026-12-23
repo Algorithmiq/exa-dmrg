@@ -522,18 +522,18 @@ long piped_slab_budget(const RunContext& run) {
 // complete full-union host partials on every rank (no /np) — at scale the host OOM. Stop with the
 // numbers instead; COMPOP_FORMPQ_RESIDENT=0 forces the classic path explicitly.
 [[noreturn]] void throw_no_resident(const char* fn, long need, long ctotal) {
-    char msg[320];
-    std::snprintf(msg,
-                  sizeof msg,
-                  "%s: the device-resident P/Q region does not fit on some rank (need %.2f GB = owned "
-                  "share %.2f + forming buffers %.2f, ×1.25 + 0.5 GB margin; free here %.2f GB) — lower "
-                  "COMPOP_WASTACK_CHUNK_DOUBLES (slab) or free VRAM; COMPOP_FORMPQ_RESIDENT=0 forces the host path",
-                  fn,
-                  need * 8 / 1e9,
-                  ctotal * 8 / 1e9,
-                  (need - ctotal) * 8 / 1e9,
-                  mem_device_free() / 1e9);
-    throw std::runtime_error(msg);
+    const auto gb = [](double bytes) {
+        std::array<char, 32> num{};
+        std::snprintf(num.data(), num.size(), "%.2f", bytes / 1e9);
+        return std::string(num.data());
+    };
+    const double own = 8.0 * static_cast<double>(ctotal);
+    const double buffers = 8.0 * static_cast<double>(need - ctotal);
+    throw std::runtime_error(std::string(fn) + ": the device-resident P/Q region does not fit on some rank (need "
+                             + gb(own + buffers) + " GB = owned share " + gb(own) + " + forming buffers " + gb(buffers)
+                             + ", ×1.25 + 0.5 GB margin; free here " + gb(static_cast<double>(mem_device_free()))
+                             + " GB) — lower COMPOP_WASTACK_CHUNK_DOUBLES (slab) or free VRAM; "
+                               "COMPOP_FORMPQ_RESIDENT=0 forces the host path");
 }
 } // namespace
 
@@ -1090,8 +1090,8 @@ struct ColEntry {
     long size = 0;
 };
 // One slab of a column: its entries (indices into the column's entries) and the outputs it forms
-// (ascending indices into the group's owner-ordered keys). A slab of one large entry forms a share
-// of every owner's outputs, so its pieces stay even over the rows.
+// (ascending indices into the group's owner-ordered keys). A slab of one large entry forms a part of
+// the outputs, taken from as many owners as it can (pq_slab_outputs).
 struct ColSlab {
     std::vector<int> ent;
     std::vector<int> outs;
@@ -1277,14 +1277,11 @@ ColPlan col_plan(const std::vector<long>& off,
                 continue;
             }
             flush();
-            // at most one slab per output: a slab holds at least one
-            const long nj = std::min(nout, (nout * size + b_out - 1) / b_out);
-            auto split = splits.find(nj);
-            if (split == splits.end())
-                split = splits.emplace(nj, pq_slab_outputs(olo, nj)).first;
+            const long nj = pq_slab_count(nout, size, b_out);
+            const auto [split, fresh] = splits.try_emplace(nj);
+            if (fresh)
+                split->second = pq_slab_outputs(olo, nj);
             for (const std::vector<int>& outs : split->second) {
-                if (outs.empty())
-                    continue;
                 ColSlab sl;
                 sl.ent = {i};
                 sl.esum = size;

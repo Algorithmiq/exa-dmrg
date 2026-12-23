@@ -13,10 +13,12 @@
 // limitations under the License.
 
 // The split of a P/Q forming group's outputs over the slabs of an entry too large for one slab: every
-// output in exactly one slab, a rank's outputs one run per slab, and no slab above ⌈nout/nj⌉ also when
-// the ranks own fewer outputs than there are slabs.
+// output in exactly one slab, a rank's outputs one run per slab and spread over the slabs, and no slab
+// above ⌈nout/nj⌉ outputs or its memory budget, also when the ranks own fewer outputs than there are slabs.
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <vector>
 
 #include "compop/algebra/pq_slab_split.hpp"
@@ -25,70 +27,109 @@
 using namespace compop;
 
 namespace {
+using Split = std::vector<std::vector<int>>;
+
 std::vector<int> owner_offsets(const std::vector<int>& counts) {
     std::vector<int> olo(1, 0);
-    for (int n : counts)
+    for (const int n : counts)
         olo.push_back(olo.back() + n);
     return olo;
 }
 
-// The largest slab, after checking the split: a partition of [0, nout), ascending per slab, every
-// rank's outputs in a slab consecutive.
-long checked_max(const std::vector<int>& olo, long nj) {
-    const std::vector<std::vector<int>> outs = pq_slab_outputs(olo, nj);
-    CHECK(static_cast<long>(outs.size()) == nj);
-    const int nout = olo.back();
-    std::vector<int> seen(static_cast<std::size_t>(nout), 0);
-    long most = 0;
-    for (const std::vector<int>& s : outs) {
-        most = std::max<long>(most, static_cast<long>(s.size()));
-        CHECK(std::is_sorted(s.begin(), s.end()));
-        for (std::size_t k = 0; k < s.size(); ++k) {
-            CHECK(s[k] >= 0 && s[k] < nout);
-            ++seen[static_cast<std::size_t>(s[k])];
-            if (k > 0) { // same owner as the previous output: the next key
-                const auto own = [&](int key) { return std::upper_bound(olo.begin(), olo.end(), key) - olo.begin(); };
-                if (own(s[k]) == own(s[k - 1]))
-                    CHECK(s[k] == s[k - 1] + 1);
-            }
-        }
+std::vector<int> equal_shares(int np, int n) {
+    return owner_offsets(std::vector<int>(static_cast<std::size_t>(np), n));
+}
+
+// 0 to 12 outputs per rank.
+std::vector<int> unequal_shares(int np) {
+    std::uint32_t r = 12345;
+    std::vector<int> counts(static_cast<std::size_t>(np));
+    for (int& c : counts) {
+        r = (r * 1103515245U) + 12345U;
+        c = static_cast<int>((r >> 16U) % 13U);
     }
-    CHECK(std::all_of(seen.begin(), seen.end(), [](int c) { return c == 1; }));
-    return most;
+    return owner_offsets(counts);
 }
 
 long ceil_div(long a, long b) {
     return (a + b - 1) / b;
 }
+
+long largest(const Split& outs) {
+    long most = 0;
+    for (const std::vector<int>& s : outs)
+        most = std::max<long>(most, std::ssize(s));
+    return most;
+}
+
+// Every output in exactly one slab, ascending within it.
+void check_partition(const Split& outs, int nout) {
+    std::vector<int> seen(static_cast<std::size_t>(nout), 0);
+    for (const std::vector<int>& s : outs) {
+        CHECK(std::ranges::is_sorted(s));
+        for (const int k : s)
+            ++seen.at(static_cast<std::size_t>(k));
+    }
+    CHECK(std::ranges::all_of(seen, [](int c) { return c == 1; }));
+}
+
+// Rank [lo, hi)'s outputs: consecutive in every slab, and its counts per slab at most 2 apart.
+void check_rank(const Split& outs, int lo, int hi) {
+    long least = hi - lo;
+    long most = 0;
+    for (const std::vector<int>& s : outs) {
+        const auto a = std::ranges::lower_bound(s, lo);
+        const auto b = std::ranges::lower_bound(s, hi);
+        const long n = b - a;
+        CHECK(n == 0 || *(b - 1) - *a == n - 1);
+        least = std::min(least, n);
+        most = std::max(most, n);
+    }
+    CHECK(most - least <= 2);
+}
+
+void check_split(const std::vector<int>& olo, long nj) {
+    const Split outs = pq_slab_outputs(olo, nj);
+    CHECK(std::ssize(outs) == nj);
+    CHECK(largest(outs) <= ceil_div(olo.back(), nj));
+    check_partition(outs, olo.back());
+    for (std::size_t q = 0; q + 1 < olo.size(); ++q)
+        check_rank(outs, olo[q], olo[q + 1]);
+}
+
+// The slabs of an entry of `size` doubles per output under a budget: none empty, none over the budget
+// by a whole output.
+void check_budget(const std::vector<int>& olo, long size, long b_out) {
+    const long nout = olo.back();
+    const long nj = pq_slab_count(nout, size, b_out);
+    CHECK(nj >= 1 && nj <= nout);
+    const Split outs = pq_slab_outputs(olo, nj);
+    CHECK(largest(outs) * size < b_out + size);
+    CHECK(std::ranges::none_of(outs, [](const std::vector<int>& s) { return s.empty(); }));
+}
 } // namespace
 
 int main() {
-    // equal shares: every slab holds ⌈nout/nj⌉ outputs at most, also with fewer outputs per rank than
-    // slabs (512 ranks of 5 or 1 outputs, the case where all ranks used to fill the same slabs)
+    // more slabs than outputs leave slabs empty
+    const std::vector<long> slab_counts = {1, 3, 20, 100, 1000};
     for (const int np : {1, 4, 64, 128, 256, 512})
         for (const int n : {1, 5, 10, 42})
-            for (const long nj : {1L, 3L, 20L, 100L, 1000L}) {
-                const std::vector<int> olo = owner_offsets(std::vector<int>(static_cast<std::size_t>(np), n));
-                const long nout = olo.back();
-                if (nj > nout)
-                    continue;
-                CHECK(checked_max(olo, nj) <= ceil_div(nout, nj));
-            }
+            for (const long nj : slab_counts)
+                check_split(equal_shares(np, n), nj);
+    for (const long nj : slab_counts)
+        check_split(unequal_shares(512), nj);
 
-    // unequal shares, ranks without outputs among them: the same bound
-    std::uint32_t r = 12345;
-    std::vector<int> counts(512);
-    for (int& c : counts) {
-        r = r * 1103515245u + 12345u;
-        c = static_cast<int>((r >> 16) % 13); // 0..12
+    // 512 ranks of 5 outputs: the entry needs 1 to 100 times the budget of a slab, then more than the
+    // budget for a single output
+    const long size = 1000;
+    for (const std::vector<int>& olo : {equal_shares(512, 5), unequal_shares(512)}) {
+        const long all = olo.back() * size;
+        for (const long times : {1, 2, 20, 100})
+            check_budget(olo, size, all / times);
+        check_budget(olo, size, size);
+        check_budget(olo, size, size / 3);
+        CHECK(pq_slab_count(olo.back(), size, size / 3) == olo.back());
     }
-    const std::vector<int> olo = owner_offsets(counts);
-    for (const long nj : {1L, 3L, 20L, 100L, 1000L})
-        CHECK(checked_max(olo, nj) <= ceil_div(olo.back(), nj));
-
-    // one slab per output at most: each slab one output
-    const std::vector<int> one = owner_offsets(std::vector<int>(512, 1));
-    CHECK(checked_max(one, 512) == 1);
 
     return dmrg_test::summary();
 }
