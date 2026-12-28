@@ -118,13 +118,15 @@ class DeviceOutput(_Output):
     def test_a_converged_run_prints_nothing_by_default(self) -> None:
         converged, err = self.run_engine(device="gpu")
         self.assertTrue(converged, err)
-        self.assertEqual(engine_notices(err), [])
+        # a plan decision that differs from the runtime one is reported at every level
+        notices = [
+            line for line in engine_notices(err) if not line.startswith("[plan-shadow]")
+        ]
+        self.assertEqual(notices, [])
 
     def test_level_one_names_the_offload(self) -> None:
         _, err = self.run_engine(device="gpu", profiling=1)
-        self.assertIn(
-            "[compop] A/B host-offload: ON", "\n".join(engine_notices(err))
-        )
+        self.assertIn("[compop] A/B host-offload: ON", "\n".join(engine_notices(err)))
 
 
 if __name__ == "__main__":
