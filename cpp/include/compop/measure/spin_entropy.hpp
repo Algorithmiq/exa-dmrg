@@ -60,7 +60,7 @@ struct Measurements {
 // ⟨Ŝ²⟩ and the single-orbital entropies. enumerate() must run while the bond's L block is still
 // resident (its stored B_ii are the ⟨S²⟩ operands; a stubbed one is read off BondContext::sys_stash)
 // and before anything mutates Ψ. finish() completes the cross-rank partials into result() and
-// logs the results on rank 0. Measures bond.psi.
+// logs the results on rank 0 at profiling >= 1. Measures bond.psi.
 class SpinEntropy final : public Observable {
 public:
     // K: the orbital count; uhf: the integrals are unrestricted (the ⟨S²⟩ log line then carries the caveat).

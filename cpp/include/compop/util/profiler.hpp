@@ -121,8 +121,8 @@ struct Vram2Peaks {
 class Profiler {
 public:
     Profiler() = default;
-    // level: 0 silent, 1 the warm-up and per-sweep summaries, 2 also the per-bond lines, 3 also the
-    // deep diagnostics; root: this rank prints.
+    // level: 0 warnings only, 1 the setup, the warm-up and per-sweep summaries, 2 also the per-bond
+    // lines, 3 also the deep diagnostics; root: this rank prints.
     Profiler(int level, bool root) : level_(level), root_(root) {}
 
     int level() const { return level_; }

@@ -738,7 +738,7 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
         }
         dist_.agree_min(on);
         dist_.set_bond_cells(on != 0);
-        if (!on && dist_.rank() == 0)
+        if (!on && per_bond_)
             std::fprintf(stderr,
                          "[compop] bond %d: the resident P/Q or the row replicas do not fit, option A (no cells)\n",
                          b);

@@ -15,10 +15,7 @@
 
 """pyscf vs exa-dmrg on O2 triplet CAS(6,8) — and how to read the difference.
 
-    OMP_NUM_THREADS=4 python -u examples/python/comparison_pyscf_vs_GPU.py 2>/dev/null
-
-(`2>/dev/null` drops the engine's per-run `[compop]` progress lines, which go to stderr and
-are not silenced by `mc.verbose = 0`.)
+    OMP_NUM_THREADS=4 python -u examples/python/comparison_pyscf_vs_GPU.py
 
 The point of this example is not "the numbers agree" — it is knowing which comparison is
 meaningful. Four sections, in increasing order of how much can confound them:

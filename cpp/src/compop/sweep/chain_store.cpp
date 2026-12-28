@@ -81,7 +81,7 @@ ChainStore::ChainStore(const RunContext& ctx,
         abw = std::make_unique<AbWriter>(*pager);
         if (ctx.cfg.ab_prefetch_bytes != 0)
             abp = std::make_unique<AbPrefetch>(*pager, *abw);
-        if (ctx.comm.root())
+        if (prof_ && ctx.comm.root())
             std::fprintf(stderr, "[compop] A/B host-offload: ON (stubs + pager spill)\n");
     }
     // Frozen-side A/B device window: the solve bond's non-stash side is hydrated disk->device
@@ -90,7 +90,7 @@ ChainStore::ChainStore(const RunContext& ctx,
     // fallback instead of re-staging the share per call.
     ab_ctx_.set_mem_tag(MemTag::AbRegion);
     compop_ab_ctx_set(&ab_ctx_);
-    if (ab_device_ && ctx.comm.root())
+    if (prof_ && ab_device_ && ctx.comm.root())
         std::fprintf(stderr, "[compop] A/B device window: ON\n");
 }
 

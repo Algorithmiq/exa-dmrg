@@ -134,6 +134,11 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
     // From here on the engine takes its tuning from compop_cfg(). What this function reads from the
     // environment below (the allocator policy, the memory sampler) is per rank and enters no plan.
     compop_cfg_set(opts.cfg);
+    // Verbosity comes from the driver call; the environment can raise it, so a run that was
+    // launched without the argument can still be asked for the per-bond diagnostics. The level is
+    // set here because the owner map and the NCCL bootstrap below print by it.
+    env->prof = Profiler(std::max(opts.profiling, opts.cfg.prof_level_env), root);
+    prof_set_level(env->prof.print_level());
     // The symmetry mode for this run, from the broadcast config and the integrals: spin-adapted
     // labels need a spin-independent Hamiltonian, so unrestricted integrals and "su2" exclude each
     // other.
@@ -216,9 +221,6 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
             rss_install_crash_handler(tag);
         rss_phase_clear();
     }
-    // Verbosity comes from the driver call; the environment can raise it, so a run that was
-    // launched without the argument can still be asked for the per-bond diagnostics.
-    env->prof = Profiler(std::max(opts.profiling, opts.cfg.prof_level_env), root);
     bsprof_snapshot(env->prof.cost_prev);
     // Opt-in device-resident block-sparse path (GpuExecutor matvec + GPU
     // renormalization). Falls back to the CPU block-sparse executor automatically
@@ -250,14 +252,14 @@ std::unique_ptr<RunEnv> make_run_context(const FCIDUMP& fd, int n_sweeps, const 
         env->coll.transport = compop_nccl_available()  ? DeviceColl::Transport::Nccl
                               : compop_mpi_gpu_aware() ? DeviceColl::Transport::GpuAwareMpi
                                                        : DeviceColl::Transport::HostStaged;
-        if (root)
+        if (root && env->prof.on())
             std::fprintf(stderr,
                          "[compop] MPI np=%d · GPU=%s · device collectives: %s\n",
                          comm.size,
                          use_gpu ? "on" : "off",
                          env->coll.name());
     }
-    if (root && env->dist2d)
+    if (root && env->prof.on() && env->dist2d)
         std::fprintf(stderr, "[compop] 2D distribution: %s\n", env->dist2d->describe().c_str());
     // The memory the run may use, measured once before the warm-up (one collective above one rank).
     {

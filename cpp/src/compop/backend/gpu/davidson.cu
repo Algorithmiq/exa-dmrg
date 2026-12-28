@@ -176,12 +176,13 @@ public:
             cudaGetLastError();
             const long f2 = fit_of(free_b);
             fitI = static_cast<int>(f2 > INT_MAX ? INT_MAX : f2);
-            std::fprintf(stderr,
-                         "[dav] rank %d released the cre/des region for the subspace (free now %.2f GB, "
-                         "fit %d)\n",
-                         dist_.rank(),
-                         free_b / 1e9,
-                         fitI);
+            if (prof_level() >= 3)
+                std::fprintf(stderr,
+                             "[dav] rank %d released the cre/des region for the subspace (free now %.2f GB, "
+                             "fit %d)\n",
+                             dist_.rank(),
+                             free_b / 1e9,
+                             fitI);
         }
         if (fitI < min_dim) // name the tight rank before the collective decides
             std::fprintf(stderr,
@@ -206,7 +207,8 @@ public:
     int fit_agreed(int maxdim, int agreed, bool release_cd) override {
         if (release_cd && compop_cd_region_bytes() && !gpu_bs_cd_region_referenced() && !compop_cd_stream_served()) {
             compop_cd_region_release();
-            std::fprintf(stderr, "[dav] rank %d released the cre/des region for the subspace\n", dist_.rank());
+            if (prof_level() >= 3)
+                std::fprintf(stderr, "[dav] rank %d released the cre/des region for the subspace\n", dist_.rank());
         }
         if (agreed < dav_min_subspace(static_cast<int>(k_))) {
             if (dist_.rank() == 0)

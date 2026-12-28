@@ -25,7 +25,7 @@
 #include "compop/comm/mpi_vendor.hpp" // the supported MPI versions
 
 #include "compop/comm/commledger.hpp" // per-collective volume/time/skew accounting
-#include "compop/util/cprof.hpp"      // cprof_now — the ledger's clock
+#include "compop/util/cprof.hpp"      // cprof_now — the ledger's clock; prof_level
 #include "compop/util/run_context.hpp"
 
 #include <algorithm>
@@ -418,12 +418,13 @@ std::vector<int> compop_owner_map(const PairLine& line, double s_weight, int n, 
     if (comm.rank == 0) {
         const double t0 = cprof_now();
         t = balanced_pair_owners(line, n, s_weight);
-        std::fprintf(stderr,
-                     "[compop] pair owner map: balanced over %d %s (S weight %.2f), %.2f s\n",
-                     n,
-                     n == comm.size ? "ranks" : "grid rows",
-                     s_weight,
-                     cprof_now() - t0);
+        if (prof_level() >= 1)
+            std::fprintf(stderr,
+                         "[compop] pair owner map: balanced over %d %s (S weight %.2f), %.2f s\n",
+                         n,
+                         n == comm.size ? "ranks" : "grid rows",
+                         s_weight,
+                         cprof_now() - t0);
     }
     long long len = static_cast<long long>(t.size());
     compop_bcast_bytes(&len, sizeof len, 0, comm);
@@ -743,10 +744,10 @@ void compop_nccl_bootstrap(bool share) {
                          compop_mpi_gpu_aware() ? "CUDA-aware MPI" : "host-staged MPI");
         return;
     }
-    // The NCCL library found at run time, named once per process: a newer NCCL than the driver
-    // supports is a common reason for the fallback below.
+    // The NCCL library found at run time, named once per process at profiling >= 1: a newer NCCL
+    // than the driver supports is a common reason for the fallback below.
     static bool version_named = false;
-    if (!version_named) {
+    if (!version_named && prof_level() >= 1) {
         version_named = true;
         const int v = compop_nccl_version();
         // the code is major * 10000 + minor * 100 + patch since NCCL 2.9, major * 1000 + ... before
@@ -805,7 +806,7 @@ void compop_nccl_bootstrap(bool share) {
             layer().bcast(nid, kCompopNcclIdBytes, MpiType::Byte, 0, local);
             compop_nccl_node_comm_init(lr, ls, nid);
         }
-        if (cur().ctx.rank == 0 && ls > 1)
+        if (cur().ctx.rank == 0 && ls > 1 && prof_level() >= 1)
             std::fprintf(stderr,
                          "[nccl] node comm via %s\n",
                          !split_ok              ? "a fresh unique id (own channels)"

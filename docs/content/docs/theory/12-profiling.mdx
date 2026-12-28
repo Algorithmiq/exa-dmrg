@@ -16,8 +16,8 @@ started without the argument.
 
 | level | prints |
 |---|---|
-| 0 | notices and warnings only |
-| 1 | in addition a summary after the warm-up and after every sweep, and the total of the run |
+| 0 | warnings only |
+| 1 | in addition the setup of the run, a summary after the warm-up and after every sweep, the total of the run and the results of the measurements |
 | 2 | in addition several lines for every bond |
 | 3 | in addition detailed diagnostics of the individual steps |
 
@@ -28,11 +28,14 @@ runs print the same lines from the same timers (@sec-prof-su2).
 Lines that belong together begin with a tag in square brackets, such as `[bondT]`, so that
 they can be extracted from a long log.
 
-At level 0 a run prints the transport of a parallel run
+A run that converges without a warning prints nothing at level 0. The warnings include a run
+that does not meet its convergence criterion and those of the memory plan
+([chapter 10](/theory/10-memory#sec-mem-plan)).
+
+From level 1 a run also prints the transport of a parallel run
 ([chapter 11](/theory/11-mpi#sec-mpi-transport)), the rows and columns of a 2D grid
 ([chapter 11](/theory/11-mpi#sec-mpi-2d)), whether the host-offload is active
-([chapter 10](/theory/10-memory#sec-mem-offload)), the sweep at which it converged, and the
-warnings of the memory plan ([chapter 10](/theory/10-memory#sec-mem-plan)).
+([chapter 10](/theory/10-memory#sec-mem-offload)) and the sweep at which it converged.
 
 <Callout title="In the code">
 

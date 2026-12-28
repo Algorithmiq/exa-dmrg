@@ -281,7 +281,7 @@ void prepare_matvec_residency(const RunContext& run, const PlanBudget& b) {
                      rp.psi_sig * 8 / 1e9,
                      rp.cf / 1e9,
                      rp.ref * 8 / 1e9);
-    if (rp.tight_line && (rank == 0 || prof_level() >= 2))
+    if (rp.tight_line && prof_level() >= 2)
         std::fprintf(stderr,
                      "    [plan] rank %d tight: rolling forming, U/V %.2f GB per buffer (free %.1f GB)\n",
                      rank,

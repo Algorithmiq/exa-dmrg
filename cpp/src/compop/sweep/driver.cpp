@@ -459,7 +459,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
         if (use_gpu && !frozen && !converged && sweep + 1 < n_sweeps && swept[fwd_half ? 1 : 0])
             plan_forecast(forecast_in(), !fwd_half, root, ctx.prof.per_bond());
         if (converged) {
-            conv.note_converged(n_sweeps, root);
+            if (prof)
+                conv.note_converged(n_sweeps, root);
             // The converged sweep returns before the sweep-boundary trim below, which would skip it
             // for the final sweep's transients, so trim first.
             malloc_trim_if_supported();

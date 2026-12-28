@@ -49,7 +49,7 @@ struct RunOptions {
     SymMode sym = SymMode::U1;
     bool gpu = false; // COMPOP_GPU — device-resident matvec (falls back to CPU if none)
     bool ooc = false; // COMPOP_OOC — page renorm blocks to disk (out-of-core operator streaming)
-    // Profiling verbosity (Python kwarg only — no env). 0 = silent (final energy only); 1 = warmup +
+    // Profiling verbosity (Python kwarg only — no env). 0 = warnings only; 1 = the setup, warmup +
     // per-sweep summary (mem/VRAM + a per-sweep timing tree); 2 = + per-bond blocks (##### Bond X #####);
     // 3 = + deep debug (determinism hashes, glibc-arena fragmentation, plan signatures).
     int profiling = 0;

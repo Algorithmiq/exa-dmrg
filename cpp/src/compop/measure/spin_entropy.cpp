@@ -43,7 +43,7 @@
 #include "compop/core/site.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
-#include "compop/util/profiler.hpp" // the full per-orbital entropy list at profiling>=1
+#include "compop/util/profiler.hpp" // the results are logged at profiling>=1
 
 namespace compop {
 
@@ -262,7 +262,7 @@ void SpinEntropy::finish() {
         res_.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 0] = binary_entropy(pa);
         res_.spin_orbital_entropy[static_cast<std::size_t>(i) * 2 + 1] = binary_entropy(pb);
     }
-    if (!comm_.root())
+    if (print_level_ < 1) // 0 on the other ranks
         return;
     const double S = 0.5 * (std::sqrt(std::max(0.0, 1.0 + 4.0 * s2_)) - 1.0);
     std::fprintf(stderr,
@@ -291,15 +291,14 @@ void SpinEntropy::finish() {
                  mx,
                  mxi,
                  stot);
-    if (print_level_ >= 1) { // the full per-site list (wrapped, 16 per line)
-        std::fprintf(stderr, "[compop] S1 by site =");
-        for (int i = 0; i < K_; ++i)
-            std::fprintf(stderr,
-                         " %.3f%s",
-                         res_.orbital_entropy[static_cast<std::size_t>(i)],
-                         ((i + 1) % 16 == 0 && i + 1 < K_) ? "\n                    " : "");
-        std::fprintf(stderr, "\n");
-    }
+    // The full per-site list (wrapped, 16 per line).
+    std::fprintf(stderr, "[compop] S1 by site =");
+    for (int i = 0; i < K_; ++i)
+        std::fprintf(stderr,
+                     " %.3f%s",
+                     res_.orbital_entropy[static_cast<std::size_t>(i)],
+                     ((i + 1) % 16 == 0 && i + 1 < K_) ? "\n                    " : "");
+    std::fprintf(stderr, "\n");
 }
 
 } // namespace compop
