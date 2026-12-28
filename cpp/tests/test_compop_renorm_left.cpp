@@ -16,18 +16,19 @@
 // of the prepended block. Build a right block {1..K-1} by prepending orbitals and
 // compare its elementary, complementary (S,P,Q) and Hamiltonian operators to the
 // explicit construction. Validates the mirror renormalization recursion.
-//
-// Usage: test_compop_renorm_left <fcidump>
+// H4/STO-3G.
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -53,15 +54,10 @@ int locb(const ExplicitBlock& B, int g) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the left growth reproduces the explicit operators of the prepended block") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
-    int failures = 0;
 
     auto complement = [&](int lo, int hi) {
         std::vector<int> v;
@@ -97,22 +93,11 @@ int main(int argc, char** argv) {
                     }
             }
         dH = mad(R.Hd(), block_hamiltonian(E, ints));
-        std::printf("prepend %d (orbs %d..%d): a %.1e S %.1e P %.1e Q %.1e H %.1e\n",
-                    p,
-                    R.e.orbs.front(),
-                    R.e.orbs.back(),
-                    dE,
-                    dS,
-                    dP,
-                    dQ,
-                    dH);
-        if (dE >= 1e-12 || dS >= 1e-12 || dP >= 1e-12 || dQ >= 1e-12 || dH >= 1e-12)
-            ++failures;
+        CAPTURE(p, dE, dS, dP, dQ, dH);
+        CHECK(dE < 1e-12);
+        CHECK(dS < 1e-12);
+        CHECK(dP < 1e-12);
+        CHECK(dQ < 1e-12);
+        CHECK(dH < 1e-12);
     }
-    if (failures == 0) {
-        std::printf("test_compop_renorm_left: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }

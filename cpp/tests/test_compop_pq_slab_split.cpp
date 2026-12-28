@@ -15,14 +15,17 @@
 // The split of a P/Q forming group's outputs over the slabs of an entry too large for one slab: every
 // output in exactly one slab, a rank's outputs one run per slab and spread over the slabs, and no slab
 // above ⌈nout/nj⌉ outputs or its memory budget, also when the ranks own fewer outputs than there are slabs.
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <vector>
 
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
 #include "compop/algebra/pq_slab_split.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
 
@@ -65,26 +68,32 @@ long largest(const Split& outs) {
 // Every output in exactly one slab, ascending within it.
 void check_partition(const Split& outs, int nout) {
     std::vector<int> seen(static_cast<std::size_t>(nout), 0);
+    bool ascending = true;
     for (const std::vector<int>& s : outs) {
-        CHECK(std::ranges::is_sorted(s));
+        ascending = ascending && std::ranges::is_sorted(s);
         for (const int k : s)
             ++seen.at(static_cast<std::size_t>(k));
     }
+    CHECK(ascending);
     CHECK(std::ranges::all_of(seen, [](int c) { return c == 1; }));
 }
 
 // Rank [lo, hi)'s outputs: consecutive in every slab, and its counts per slab at most 2 apart.
+// One check per rank, not per slab: a CHECK of Catch2 costs much more than the comparison.
 void check_rank(const Split& outs, int lo, int hi) {
     long least = hi - lo;
     long most = 0;
+    bool consecutive = true;
     for (const std::vector<int>& s : outs) {
         const auto a = std::ranges::lower_bound(s, lo);
         const auto b = std::ranges::lower_bound(s, hi);
         const long n = b - a;
-        CHECK(n == 0 || *(b - 1) - *a == n - 1);
+        consecutive = consecutive && (n == 0 || *(b - 1) - *a == n - 1);
         least = std::min(least, n);
         most = std::max(most, n);
     }
+    CAPTURE(lo, hi);
+    CHECK(consecutive);
     CHECK(most - least <= 2);
 }
 
@@ -102,34 +111,41 @@ void check_split(const std::vector<int>& olo, long nj) {
 void check_budget(const std::vector<int>& olo, long size, long b_out) {
     const long nout = olo.back();
     const long nj = pq_slab_count(nout, size, b_out);
-    CHECK(nj >= 1 && nj <= nout);
+    CAPTURE(nout, size, b_out);
+    CHECK(nj >= 1);
+    CHECK(nj <= nout);
     const Split outs = pq_slab_outputs(olo, nj);
     CHECK(largest(outs) * size < b_out + size);
     CHECK(std::ranges::none_of(outs, [](const std::vector<int>& s) { return s.empty(); }));
 }
 } // namespace
 
-int main() {
-    // more slabs than outputs leave slabs empty
-    const std::vector<long> slab_counts = {1, 3, 20, 100, 1000};
-    for (const int np : {1, 4, 64, 128, 256, 512})
-        for (const int n : {1, 5, 10, 42})
-            for (const long nj : slab_counts)
-                check_split(equal_shares(np, n), nj);
-    for (const long nj : slab_counts)
-        check_split(unequal_shares(512), nj);
+// more slabs than outputs leave slabs empty
+TEST_CASE("equal shares of the ranks spread evenly over the slabs") {
+    const int np = GENERATE(1, 4, 64, 128, 256, 512);
+    const int n = GENERATE(1, 5, 10, 42);
+    const long nj = GENERATE(1L, 3L, 20L, 100L, 1000L);
+    CAPTURE(np, n, nj);
+    check_split(equal_shares(np, n), nj);
+}
 
+TEST_CASE("unequal shares of the ranks spread evenly over the slabs") {
+    const long nj = GENERATE(1L, 3L, 20L, 100L, 1000L);
+    CAPTURE(nj);
+    check_split(unequal_shares(512), nj);
+}
+
+TEST_CASE("the slabs of an entry stay within the memory budget") {
     // 512 ranks of 5 outputs: the entry needs 1 to 100 times the budget of a slab, then more than the
     // budget for a single output
     const long size = 1000;
-    for (const std::vector<int>& olo : {equal_shares(512, 5), unequal_shares(512)}) {
-        const long all = olo.back() * size;
-        for (const long times : {1, 2, 20, 100})
-            check_budget(olo, size, all / times);
-        check_budget(olo, size, size);
-        check_budget(olo, size, size / 3);
-        CHECK(pq_slab_count(olo.back(), size, size / 3) == olo.back());
-    }
-
-    return dmrg_test::summary();
+    const bool equal = GENERATE(true, false);
+    CAPTURE(equal);
+    const std::vector<int> olo = equal ? equal_shares(512, 5) : unequal_shares(512);
+    const long all = olo.back() * size;
+    for (const long times : {1, 2, 20, 100})
+        check_budget(olo, size, all / times);
+    check_budget(olo, size, size);
+    check_budget(olo, size, size / 3);
+    CHECK(pq_slab_count(olo.back(), size, size / 3) == olo.back());
 }

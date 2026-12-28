@@ -17,13 +17,16 @@
 // of 0 left out, and the stop of plan_strict = 1 on every rank and at every level, after the
 // warnings.
 
+#include <cstddef>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
 #include "compop/sweep/sweep_forecast.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
 
@@ -61,11 +64,7 @@ struct Report {
 Report report(const std::vector<BondFit>& rows, const SweepForecastIn& in, int strict, bool root, bool all) {
     Report rep;
     std::FILE* f = std::tmpfile();
-    if (f == nullptr) {
-        std::printf("tmpfile failed\n");
-        ++dmrg_test::failures();
-        return rep;
-    }
+    REQUIRE(f != nullptr);
     try {
         rep.misfit = report_forecast(rows, in, strict, root, all, f);
     }
@@ -96,7 +95,9 @@ const std::string kSummary = "bonds · ";
 const std::string kWarning = "fits in no memory mode · device";
 const std::string kCount = "bonds fit in no memory mode (COMPOP_PLAN_STRICT=1 stops here)";
 
-void every_bond_fits() {
+} // namespace
+
+TEST_CASE("the forecast table is printed only at profiling level 2") {
     const SweepForecastIn in = forecast_in();
     const std::vector<BondFit> rows = {row(0, true, 10 * kGiB, 20 * kGiB, BondMode::Resident, true),
                                        row(1, true, 30 * kGiB, 20 * kGiB, BondMode::Rolling, true)};
@@ -104,44 +105,50 @@ void every_bond_fits() {
     CHECK(quiet.misfit == 0);
     CHECK(quiet.text.empty());
     const Report loud = report(rows, in, 0, true, true);
+    CAPTURE(loud.text);
     CHECK(loud.misfit == 0);
     CHECK(has(loud.text, kHeader + " 45.0 GiB (free 50.0 less the margin) · host room 450.0 GiB per rank"));
     CHECK(has(loud.text, "[mem-plan]   fwd b=0  "));
     CHECK(has(loud.text, "[mem-plan]   fwd b=1  "));
     CHECK(has(loud.text, "[mem-plan] 2 bonds · 1 need a mode beyond resident · 0 fit in none"));
-    CHECK(!has(loud.text, "warning"));
+    CHECK_FALSE(has(loud.text, "warning"));
 }
 
-void misfits_warn_at_every_level() {
+TEST_CASE("bonds that fit in no memory mode are warned about at every level") {
     const SweepForecastIn in = forecast_in();
     const std::vector<BondFit> rows = {row(3, true, 10 * kGiB, 20 * kGiB, BondMode::Resident, true),
                                        row(12, true, 52 * kGiB, 30 * kGiB, BondMode::AbHost, false),
                                        row(7, false, 44 * kGiB, 10 * kGiB, BondMode::AbHost, false)};
-    for (const bool all : {false, true}) {
-        const Report rep = report(rows, in, 0, true, all);
-        CHECK(rep.misfit == 2);
-        CHECK(!rep.threw);
-        CHECK(has(rep.text,
-                  "[mem-plan] warning: fwd b=12 fits in no memory mode · device 52.00 GiB of 45.0 · host 30.00 GiB "
-                  "of 450.0\n"));
-        CHECK(has(rep.text,
-                  "[mem-plan] warning: bwd b=7 fits in no memory mode · device 44.00 GiB of 45.0 · host 10.00 GiB of "
-                  "450.0\n"));
-        CHECK(count(rep.text, kWarning) == 2);
-        CHECK(has(rep.text, "[mem-plan] warning: 2 " + kCount));
-        CHECK(has(rep.text, kHeader) == all);
-        CHECK(has(rep.text, kSummary) == all);
-        CHECK(has(rep.text, "DOES NOT FIT") == all);
-        // the count comes last
-        CHECK(rep.text.rfind(kCount) > rep.text.rfind(kWarning));
-    }
-    // only root prints
+    const bool all = GENERATE(false, true);
+    const Report rep = report(rows, in, 0, true, all);
+    CAPTURE(all, rep.text);
+    CHECK(rep.misfit == 2);
+    CHECK_FALSE(rep.threw);
+    CHECK(has(rep.text,
+              "[mem-plan] warning: fwd b=12 fits in no memory mode · device 52.00 GiB of 45.0 · host 30.00 GiB "
+              "of 450.0\n"));
+    CHECK(has(rep.text,
+              "[mem-plan] warning: bwd b=7 fits in no memory mode · device 44.00 GiB of 45.0 · host 10.00 GiB of "
+              "450.0\n"));
+    CHECK(count(rep.text, kWarning) == 2);
+    CHECK(has(rep.text, "[mem-plan] warning: 2 " + kCount));
+    CHECK(has(rep.text, kHeader) == all);
+    CHECK(has(rep.text, kSummary) == all);
+    CHECK(has(rep.text, "DOES NOT FIT") == all);
+    // the count comes last
+    CHECK(rep.text.rfind(kCount) > rep.text.rfind(kWarning));
+}
+
+TEST_CASE("only root prints the forecast") {
+    const SweepForecastIn in = forecast_in();
+    const std::vector<BondFit> rows = {row(12, true, 52 * kGiB, 30 * kGiB, BondMode::AbHost, false),
+                                       row(7, false, 44 * kGiB, 10 * kGiB, BondMode::AbHost, false)};
     const Report other = report(rows, in, 0, false, true);
     CHECK(other.misfit == 2);
     CHECK(other.text.empty());
 }
 
-void host_is_the_cause() {
+TEST_CASE("a warning names the host memory when that is the cause") {
     const SweepForecastIn in = forecast_in();
     const std::vector<BondFit> rows = {row(5, true, 8 * kGiB, 600 * kGiB, BondMode::AbHost, false)};
     const std::string w = misfit_warnings(rows, in);
@@ -150,55 +157,47 @@ void host_is_the_cause() {
              "450.0\n");
 }
 
-void zero_rooms_are_left_out() {
+TEST_CASE("the warnings leave out a room of 0") {
     const std::vector<BondFit> rows = {row(2, true, 8 * kGiB, 600 * kGiB, BondMode::AbHost, false)};
     // 1 GiB free is less than the 2 GiB margin: no device room
     CHECK(misfit_warnings(rows, forecast_in(kGiB))
           == "[mem-plan] warning: fwd b=2 fits in no memory mode · device 8.00 GiB · host 600.00 GiB of 450.0\n");
     CHECK(misfit_warnings(rows, forecast_in(50 * kGiB, 0))
           == "[mem-plan] warning: fwd b=2 fits in no memory mode · device 8.00 GiB of 45.0 · host 600.00 GiB\n");
-    CHECK(!has(misfit_warnings(rows, forecast_in(0, 0)), " of "));
+    CHECK_FALSE(has(misfit_warnings(rows, forecast_in(0, 0)), " of "));
 }
 
-void no_rows() {
+TEST_CASE("a forecast without bonds has no warnings and no stop") {
     const SweepForecastIn in = forecast_in();
     CHECK(misfit_warnings({}, in).empty());
-    for (const int strict : {0, 1}) {
-        const Report quiet = report({}, in, strict, true, false);
-        CHECK(quiet.misfit == 0);
-        CHECK(!quiet.threw);
-        CHECK(quiet.text.empty());
-        const Report loud = report({}, in, strict, true, true);
-        CHECK(!loud.threw);
-        CHECK(has(loud.text, "[mem-plan] 0 bonds · "));
-        CHECK(!has(loud.text, "warning"));
-    }
+    const int strict = GENERATE(0, 1);
+    CAPTURE(strict);
+    const Report quiet = report({}, in, strict, true, false);
+    CHECK(quiet.misfit == 0);
+    CHECK_FALSE(quiet.threw);
+    CHECK(quiet.text.empty());
+    const Report loud = report({}, in, strict, true, true);
+    CAPTURE(loud.text);
+    CHECK_FALSE(loud.threw);
+    CHECK(has(loud.text, "[mem-plan] 0 bonds · "));
+    CHECK_FALSE(has(loud.text, "warning"));
 }
 
-void strict_stops_after_the_warnings() {
+TEST_CASE("plan_strict stops on every rank and at every level after the warnings") {
     const SweepForecastIn in = forecast_in();
     const std::vector<BondFit> rows = {row(12, true, 52 * kGiB, 30 * kGiB, BondMode::AbHost, false)};
-    for (const bool root : {false, true})
-        for (const bool all : {false, true}) {
-            const Report rep = report(rows, in, 1, root, all);
-            CHECK(rep.threw);
-            CHECK(has(rep.text, "[mem-plan] warning: fwd b=12 fits in no memory mode") == root);
-            CHECK(!has(rep.text, kCount));
-            CHECK(has(rep.text, kHeader) == (root && all));
-        }
-    // every bond fits: no stop
-    const std::vector<BondFit> fit = {row(0, true, 10 * kGiB, 20 * kGiB, BondMode::Resident, true)};
-    CHECK(!report(fit, in, 1, true, false).threw);
+    const bool root = GENERATE(false, true);
+    const bool all = GENERATE(false, true);
+    const Report rep = report(rows, in, 1, root, all);
+    CAPTURE(root, all, rep.text);
+    CHECK(rep.threw);
+    CHECK(has(rep.text, "[mem-plan] warning: fwd b=12 fits in no memory mode") == root);
+    CHECK_FALSE(has(rep.text, kCount));
+    CHECK(has(rep.text, kHeader) == (root && all));
 }
 
-} // namespace
-
-int main() {
-    every_bond_fits();
-    misfits_warn_at_every_level();
-    host_is_the_cause();
-    zero_rooms_are_left_out();
-    no_rows();
-    strict_stops_after_the_warnings();
-    return dmrg_test::summary();
+TEST_CASE("plan_strict does not stop when every bond fits") {
+    const SweepForecastIn in = forecast_in();
+    const std::vector<BondFit> fit = {row(0, true, 10 * kGiB, 20 * kGiB, BondMode::Resident, true)};
+    CHECK_FALSE(report(fit, in, 1, true, false).threw);
 }

@@ -17,5 +17,5 @@ leak:pmix_bfrops_base_value_load
 leak:event_base_loop
 
 # Open MPI drops a communicator left to MPI_Finalize without freeing its attributes. Only the one
-# that test_compop_comm leaves on purpose.
+# that test_compop_comm_finalize leaves on purpose.
 leak:dup_never_freed
