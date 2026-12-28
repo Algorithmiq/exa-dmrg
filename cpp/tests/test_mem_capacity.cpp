@@ -16,8 +16,6 @@
 // v2 memory.max and v1 memory.limit_in_bytes along the process's cgroup path, the scratch free
 // space through a stub, the share per rank (by host, by NUMA binding, by a shared file system) and
 // the test knobs that shrink them.
-//
-// Usage: test_mem_capacity   (no args)
 
 #include <unistd.h>
 
@@ -26,8 +24,9 @@
 #include <fstream>
 #include <string>
 
+#include <catch2/catch_test_macros.hpp>
+
 #include "compop/memory/capacity.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
 namespace fs = std::filesystem;
@@ -48,7 +47,20 @@ fs::path fresh(const fs::path& base, const char* name) {
     return d;
 }
 
-void cgroup_v2(const fs::path& base) {
+// A directory of the process for the stand-in trees, removed at the end of the case.
+struct Scratch {
+    const fs::path base = fs::temp_directory_path() / ("compop_mem_capacity_" + std::to_string(::getpid()));
+    Scratch() { fs::create_directories(base); }
+    ~Scratch() { fs::remove_all(base); }
+    Scratch(const Scratch&) = delete;
+    Scratch& operator=(const Scratch&) = delete;
+};
+
+} // namespace
+
+TEST_CASE("the cgroup v2 memory.max along the process's path limits the host") {
+    const Scratch scratch;
+    const fs::path& base = scratch.base;
     const fs::path r = fresh(base, "v2");
     put(r / "proc/meminfo", "MemTotal:       524288000 kB\nMemFree:        1000 kB\n"); // 500 GiB
     put(r / "proc/self/cgroup", "0::/system.slice/job_7/step_0/user/task_0\n");
@@ -69,7 +81,9 @@ void cgroup_v2(const fs::path& base) {
     CHECK(host_limit_bytes(r.string()) == 64 * GiB);
 }
 
-void cgroup_v1(const fs::path& base) {
+TEST_CASE("the cgroup v1 limit of the memory controller limits the host") {
+    const Scratch scratch;
+    const fs::path& base = scratch.base;
     const fs::path r = fresh(base, "v1");
     put(r / "proc/meminfo", "MemTotal:       104857600 kB\n"); // 100 GiB
     put(r / "proc/self/cgroup",
@@ -87,12 +101,16 @@ void cgroup_v1(const fs::path& base) {
     CHECK(host_limit_bytes(r.string()) == 48 * GiB);
 }
 
-void nothing_readable(const fs::path& base) {
+TEST_CASE("a tree with nothing readable gives no host limit") {
+    const Scratch scratch;
+    const fs::path& base = scratch.base;
     const fs::path r = fresh(base, "none");
     CHECK(host_limit_bytes(r.string()) == 0);
 }
 
-void local_and_knobs(const fs::path& base) {
+TEST_CASE("the local capacity reads the probe and the knobs only shrink it") {
+    const Scratch scratch;
+    const fs::path& base = scratch.base;
     const fs::path r = fresh(base, "local");
     put(r / "proc/meminfo", "MemTotal:       419430400 kB\n"); // 400 GiB
     put(r / "proc/self/cgroup", "0::/job\n");
@@ -139,19 +157,30 @@ void local_and_knobs(const fs::path& base) {
     unsetenv("COMPOP_MEM_DISK_BYTES");
     // no device
     c = capacity_local(probe, 0, 0, 0);
-    CHECK(c.device_total == 0 && c.device_free == 0 && c.device_overhead == 0);
+    CHECK(c.device_total == 0);
+    CHECK(c.device_free == 0);
+    CHECK(c.device_overhead == 0);
     // one rank: the reduction keeps the figures
     const Capacity red = capacity_reduce(capacity_local(probe, 96 * GiB, 90 * GiB, 2 * GiB));
-    CHECK(red.device_total == 96 * GiB && red.device_free == 90 * GiB && red.device_overhead == 4 * GiB);
-    CHECK(red.host == 80 * GiB && red.disk == 250 * GiB);
-    // the free space of an existing directory through statvfs
+    CHECK(red.device_total == 96 * GiB);
+    CHECK(red.device_free == 90 * GiB);
+    CHECK(red.device_overhead == 4 * GiB);
+    CHECK(red.host == 80 * GiB);
+    CHECK(red.disk == 250 * GiB);
+}
+
+TEST_CASE("the free space of a directory comes from statvfs") {
+    const Scratch scratch;
+    const fs::path& base = scratch.base;
     CapacityProbe real;
     CHECK(disk_free_bytes(base.string(), real) > 0);
     CHECK(disk_free_bytes((base / "no/such/dir").string(), real) > 0); // its nearest existing ancestor
 }
 
 // Two NUMA nodes with CPUs and one memory-only node (a coherent device's memory).
-void numa(const fs::path& base) {
+TEST_CASE("the NUMA nodes with CPUs share the host among the ranks bound to them") {
+    const Scratch scratch;
+    const fs::path& base = scratch.base;
     const fs::path r = fresh(base, "numa");
     put(r / "proc/meminfo", "MemTotal:       314572800 kB\nMemAvailable:   314572800 kB\n"); // 300 GiB
     put(r / "proc/self/cgroup", "0::/job\n");
@@ -211,18 +240,4 @@ void numa(const fs::path& base) {
     // the device reports shared memory
     probe.unified = true;
     CHECK(capacity_local(probe, 0, 0, 0).unified);
-}
-
-} // namespace
-
-int main() {
-    const fs::path base = fs::temp_directory_path() / ("compop_mem_capacity_" + std::to_string(::getpid()));
-    fs::create_directories(base);
-    cgroup_v2(base);
-    cgroup_v1(base);
-    nothing_readable(base);
-    local_and_knobs(base);
-    numa(base);
-    fs::remove_all(base);
-    return dmrg_test::summary();
 }
