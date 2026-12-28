@@ -16,15 +16,19 @@
 // openblas_set_num_threads of an OpenMP build of OpenBLAS (0.3.15 at least) changes too. ctest
 // runs it with OMP_NUM_THREADS=3.
 
-#include "mpo/core/linalg.hpp"
-#include "test_util.hpp"
+#include <catch2/catch_test_macros.hpp>
 
 #include <omp.h>
 
-int main() {
+#include "mpo/core/linalg.hpp"
+
+TEST_CASE("the pin of the BLAS threads at load keeps the OpenMP thread count") {
     // the pin at load (matrix.cpp) ran before main
     CHECK(omp_get_max_threads() == 3);
+}
 
+TEST_CASE("blas_set_threads keeps the OpenMP thread count") {
+    omp_set_num_threads(3);
     mpo::blas_set_threads(1);
     CHECK(omp_get_max_threads() == 3);
     mpo::blas_set_threads(3);
@@ -35,5 +39,4 @@ int main() {
     CHECK(omp_get_max_threads() == 2);
     mpo::blas_set_threads(0);
     CHECK(omp_get_max_threads() == 2);
-    return dmrg_test::summary();
 }
