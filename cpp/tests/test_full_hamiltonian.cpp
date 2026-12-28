@@ -12,34 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <cstdio>
-#include <cstdlib>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/full_hamiltonian.hpp"
 #include "compop/core/linalg.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
-// Builds the full many-body Hamiltonian from an FCIDUMP in the (nelec, ms2)
-// sector and checks its ground-state energy against a PySCF FCI reference.
-// This validates the integral conventions and fermion signs independently of
-// the MPO and the DMRG sweep.
-//
-// args: <fcidump> <E_FCI> [<fcidump> <E_FCI> ...]
-int main(int argc, char** argv) {
-    if (argc < 3 || (argc % 2) != 1) {
-        std::printf("usage: test_full_hamiltonian <fcidump> <E_FCI> ...\n");
-        return 2;
-    }
+using Catch::Matchers::WithinAbs;
 
-    for (int k = 1; k + 1 < argc; k += 2) {
-        const compop::FCIDUMP fd = compop::read_fcidump(argv[k]);
-        const compop::DenseMatrix H = compop::full_hamiltonian_in_sector(fd, fd.nelec, fd.ms2);
-        const double e = compop::smallest_eigenvalue(H) + fd.ecore;
-        const double ref = std::atof(argv[k + 1]);
-        std::printf("%-24s E=%.12f  ref=%.12f  diff=%.2e\n", argv[k], e, ref, e - ref);
-        CHECK_CLOSE(e, ref, 1e-9);
-    }
-
-    return dmrg_test::summary();
+// The full many-body Hamiltonian in the (nelec, ms2) sector has the FCI ground-state energy: the
+// integral conventions and the fermion signs, without the MPO or the sweep.
+TEST_CASE("the lowest eigenvalue of the full Hamiltonian is the FCI energy") {
+    const auto [name, fci] = GENERATE(table<const char*, double>({
+        {"h2_sto3g.fcidump", exa_dmrg_test::fci_h2_sto3g},
+        {"h4_sto3g.fcidump", exa_dmrg_test::fci_h4_sto3g},
+    }));
+    CAPTURE(name);
+    const compop::FCIDUMP fd = compop::read_fcidump(exa_dmrg_test::data_file(name));
+    const compop::DenseMatrix H = compop::full_hamiltonian_in_sector(fd, fd.nelec, fd.ms2);
+    CHECK_THAT(compop::smallest_eigenvalue(H) + fd.ecore, WithinAbs(fci, 1e-9));
 }

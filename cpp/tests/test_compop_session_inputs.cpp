@@ -21,48 +21,46 @@
 //  (c) above one rank, rank 0's integrals are every rank's: ranks handed different integrals return
 //      rank 0's energy to the bit, restricted and unrestricted, and ranks that disagree about the
 //      active space raise on every rank.
-// CPU, one thread per rank, so the runs it compares are deterministic.
-// Usage: test_compop_session_inputs <h4 fcidump>
+// CPU, one thread per rank, so the runs it compares are deterministic. Every check is the verdict
+// of all the ranks, so that they run the same assertions.
 #include <omp.h>
 
 #include <cmath>
-#include <cstdio>
+#include <cstddef>
 #include <cstdlib>
-#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/api/session.hpp"
 #include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/measure/rdm12.hpp"
 #include "compop/sweep/driver.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
 namespace {
-int failures = 0;
-void gate(bool ok, const std::string& what) {
+// true when `ok` holds on every rank
+bool on_all_ranks(bool ok) {
     int all = ok ? 1 : 0;
-    compop_allreduce_min(all); // every rank reports the same verdict
-    if (compop_mpi().rank == 0)
-        std::printf("  %s  %s\n", all ? "ok  " : "FAIL", what.c_str());
-    if (!all)
-        ++failures;
-}
-bool throws_invalid(const std::function<void()>& f) {
-    try {
-        f();
-    }
-    catch (const std::invalid_argument&) {
-        return true;
-    }
-    return false;
+    compop_allreduce_min(all);
+    return all != 0;
 }
 
 constexpr int kM = 16, kSweeps = 4;
+
+FCIDUMP h4_on_one_cpu_thread() {
+    unsetenv("COMPOP_GPU");
+    unsetenv("COMPOP_OOC");
+    omp_set_num_threads(1);
+    return read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+}
 
 double energy(const FCIDUMP& fd, int n_elec, int two_sz, std::vector<double> noise = {}) {
     Session s(fd, n_elec, two_sz, RunOptions{});
@@ -70,80 +68,81 @@ double energy(const FCIDUMP& fd, int n_elec, int two_sz, std::vector<double> noi
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <h4 fcidump>\n", argv[0]);
-        return 2;
-    }
-    unsetenv("COMPOP_GPU");
-    unsetenv("COMPOP_OOC");
-    omp_set_num_threads(1);
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const int K = fd.norb;
-    const int rank = compop_mpi().rank, np = compop_mpi().size;
-
-    // ---- (a) the noise schedule
-    if (rank == 0)
-        std::printf("[session_inputs] noise schedule\n");
+TEST_CASE("the noise schedule leaves the final sweep clean") {
     const std::vector<double> two{1e-3, 1e-4};
-    gate(fit_noise_schedule(two, 8, false) == two && fit_noise_schedule(two, 8, true) == two,
-         "a schedule that fits is untouched either way");
-    gate(fit_noise_schedule(std::vector<double>(8, 1e-4), 8, true).size() == 7,
-         "a schedule as long as the sweeps is cut to leave the final sweep clean");
-    gate(fit_noise_schedule({1e-4}, 1, true).empty(), "one sweep runs without noise");
-    gate(throws_invalid([] { fit_noise_schedule(std::vector<double>(8, 1e-4), 8, false); }),
-         "refused instead when not cut");
-    gate(throws_invalid([] { fit_noise_schedule({1e-4, -1e-5}, 8, true); }), "a negative amplitude is refused");
-    gate(throws_invalid([] { fit_noise_schedule({std::numeric_limits<double>::quiet_NaN()}, 8, true); }),
-         "a non-finite amplitude is refused");
-    {
+    SECTION("a schedule that fits is untouched either way") {
+        CHECK(on_all_ranks(fit_noise_schedule(two, 8, false) == two && fit_noise_schedule(two, 8, true) == two));
+    }
+    SECTION("a schedule as long as the sweeps is cut") {
+        CHECK(on_all_ranks(fit_noise_schedule(std::vector<double>(8, 1e-4), 8, true).size() == 7));
+    }
+    SECTION("one sweep runs without noise") {
+        CHECK(on_all_ranks(fit_noise_schedule({1e-4}, 1, true).empty()));
+    }
+    SECTION("a schedule too long is refused when not cut") {
+        CHECK_THROWS_AS(fit_noise_schedule(std::vector<double>(8, 1e-4), 8, false), std::invalid_argument);
+    }
+    SECTION("a negative amplitude is refused") {
+        CHECK_THROWS_AS(fit_noise_schedule({1e-4, -1e-5}, 8, true), std::invalid_argument);
+    }
+    SECTION("a non-finite amplitude is refused") {
+        CHECK_THROWS_AS(fit_noise_schedule({std::numeric_limits<double>::quiet_NaN()}, 8, true), std::invalid_argument);
+    }
+    SECTION("the run cuts the schedule itself") {
+        const FCIDUMP fd = h4_on_one_cpu_thread();
         const double cut = energy(fd, fd.nelec, 0, std::vector<double>(kSweeps, 1e-3));
         const double fit = energy(fd, fd.nelec, 0, std::vector<double>(kSweeps - 1, 1e-3));
-        char buf[96];
-        std::snprintf(buf, sizeof buf, "the run cuts the schedule itself (%.12f vs %.12f)", cut, fit);
-        gate(cut == fit, buf);
+        CAPTURE(cut, fit);
+        CHECK(on_all_ranks(cut == fit));
     }
+}
 
-    // ---- (b) the spin-traced RDMs
-    if (rank == 0)
-        std::printf("[session_inputs] spin-traced RDMs\n");
-    {
-        Session s(fd, fd.nelec, 0, RunOptions{});
-        s.compute(kM, kSweeps);
-        const RdmResults& r = s.rdms();
-        const std::size_t k2 = static_cast<std::size_t>(K) * K, k4 = k2 * k2;
-        std::vector<double> dm1(k2), dm2(k4);
-        rdm1_spin_traced(r, dm1.data());
-        rdm2_spin_traced(r, dm2.data());
-        bool same1 = true, same2 = true;
-        for (std::size_t i = 0; i < k2; ++i)
-            same1 = same1 && dm1[i] == r.dm1a[i] + r.dm1b[i];
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q)
-                for (int t = 0; t < K; ++t)
-                    for (int u = 0; u < K; ++u) {
-                        const std::size_t o = ((static_cast<std::size_t>(p) * K + q) * K + t) * K + u;
-                        const std::size_t x = ((static_cast<std::size_t>(t) * K + u) * K + p) * K + q;
-                        double v = r.dm2aa[o] + r.dm2bb[o];
-                        v += r.dm2ab[o];
-                        v += r.dm2ab[x];
-                        same2 = same2 && dm2[o] == v;
-                    }
-        gate(same1, "dm1 = dm1a + dm1b");
-        gate(same2, "dm2 = dm2aa + dm2bb + dm2ab + dm2ab[r,s,p,q]");
-        double tr = 0.0;
-        for (int p = 0; p < K; ++p)
-            for (int q = 0; q < K; ++q)
-                tr += dm2[((static_cast<std::size_t>(p) * K + p) * K + q) * K + q];
-        char buf[96];
-        std::snprintf(buf, sizeof buf, "tr dm2 = N(N-1) (%.10f)", tr);
-        gate(std::fabs(tr - fd.nelec * (fd.nelec - 1.0)) < 1e-8, buf);
-    }
+TEST_CASE("the spin-traced RDMs are the sums of the spin blocks") {
+    const FCIDUMP fd = h4_on_one_cpu_thread();
+    const int K = fd.norb;
+    Session s(fd, fd.nelec, 0, RunOptions{});
+    s.compute(kM, kSweeps);
+    const RdmResults& r = s.rdms();
+    const std::size_t k2 = static_cast<std::size_t>(K) * K, k4 = k2 * k2;
+    std::vector<double> dm1(k2), dm2(k4);
+    rdm1_spin_traced(r, dm1.data());
+    rdm2_spin_traced(r, dm2.data());
 
-    // ---- (c) the integral broadcast
-    if (np > 1) {
-        if (rank == 0)
-            std::printf("[session_inputs] rank 0's integrals on %d ranks\n", np);
+    bool same1 = true;
+    for (std::size_t i = 0; i < k2; ++i)
+        same1 = same1 && dm1[i] == r.dm1a[i] + r.dm1b[i];
+    CHECK(on_all_ranks(same1)); // dm1 = dm1a + dm1b
+
+    bool same2 = true;
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            for (int t = 0; t < K; ++t)
+                for (int u = 0; u < K; ++u) {
+                    const std::size_t o = ((static_cast<std::size_t>(p) * K + q) * K + t) * K + u;
+                    const std::size_t x = ((static_cast<std::size_t>(t) * K + u) * K + p) * K + q;
+                    double v = r.dm2aa[o] + r.dm2bb[o];
+                    v += r.dm2ab[o];
+                    v += r.dm2ab[x];
+                    same2 = same2 && dm2[o] == v;
+                }
+    CHECK(on_all_ranks(same2)); // dm2 = dm2aa + dm2bb + dm2ab + dm2ab[r,s,p,q]
+
+    double tr = 0.0;
+    for (int p = 0; p < K; ++p)
+        for (int q = 0; q < K; ++q)
+            tr += dm2[((static_cast<std::size_t>(p) * K + p) * K + q) * K + q];
+    CAPTURE(tr);
+    CHECK(on_all_ranks(std::fabs(tr - fd.nelec * (fd.nelec - 1.0)) < 1e-8)); // tr dm2 = N(N-1)
+}
+
+TEST_CASE("every rank takes the integrals of rank 0", "[mpi]") {
+    const int rank = compop_mpi().rank, np = compop_mpi().size;
+    if (np == 1)
+        EXA_DMRG_SKIP("needs more than one rank");
+    const FCIDUMP fd = h4_on_one_cpu_thread();
+    const int K = fd.norb;
+
+    SECTION("restricted") {
         const double e_clean = energy(fd, fd.nelec, 0);
         FCIDUMP off = fd;
         if (rank != 0) {
@@ -153,9 +152,10 @@ int main(int argc, char** argv) {
                 v *= 1.001;
             off.ecore += 1e-3;
         }
-        const double e_off = energy(off, fd.nelec, 0);
-        gate(e_off == e_clean, "ranks handed different integrals return rank 0's energy");
+        CHECK(on_all_ranks(energy(off, fd.nelec, 0) == e_clean));
+    }
 
+    SECTION("the three unrestricted ERI blocks") {
         FCIDUMP u = fd; // degenerate UHF: the restricted blocks in every spin slot
         u.uhf = true;
         u.h1b = fd.h1e;
@@ -168,8 +168,10 @@ int main(int argc, char** argv) {
                 v *= 1.001;
             u_off.h1b[0] += 1e-3;
         }
-        gate(energy(u_off, fd.nelec, 0) == e_u, "the same for the three unrestricted ERI blocks");
+        CHECK(on_all_ranks(energy(u_off, fd.nelec, 0) == e_u));
+    }
 
+    SECTION("a rank that disagrees about the active space raises on every rank") {
         bool mine = false, others = false;
         try {
             Session s(fd, rank == np - 1 ? fd.nelec - 2 : fd.nelec, 0, RunOptions{});
@@ -180,10 +182,6 @@ int main(int argc, char** argv) {
         catch (const std::exception&) {
             others = true;
         }
-        gate(rank == np - 1 ? mine : others, "a rank that disagrees about the active space raises on every rank");
+        CHECK(on_all_ranks(rank == np - 1 ? mine : others));
     }
-
-    if (rank == 0)
-        std::printf(failures ? "FAIL (%d)\n" : "OK\n", failures);
-    return failures ? 1 : 0;
 }

@@ -175,6 +175,9 @@ jobs:
 
       - name: Install the engine's system libraries
         uses: ./.github/actions/engine-deps
+        with:
+          # for the job that builds the C++ tests
+          catch2: ${{ matrix.python-version == '3.14' }}
 
       # compiles only what changed since the cache of main (.github/actions/ccache)
       - name: Restore the compilation cache
@@ -407,6 +410,7 @@ jobs:
         uses: ./.github/actions/engine-deps
         with:
           cuda: "true"
+          catch2: "true"
 
       # compiles only what changed since the cache of main (.github/actions/ccache)
       - name: Restore the compilation cache
