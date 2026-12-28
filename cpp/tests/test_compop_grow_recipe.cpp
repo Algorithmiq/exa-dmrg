@@ -19,17 +19,16 @@
 // bond from a common block, and along a whole chain that each grow builds from its own blocks. P/Q
 // formed from the grown A/B are compared with the recursion's P/Q of the dense grow. With a device
 // the GPU grow is compared with the recipe grow as well. Deviation: max |Δ| / max(1, max |ref|) per
-// operator, the worst per family is printed and gated at 1e-12. The dense grow itself is gated
-// against the explicit operators in test_compop_dotblocks.
-//
-// Usage: test_compop_grow_recipe <fcidump>
+// operator, the worst per family is gated at 1e-12. The dense grow itself is gated against the
+// explicit operators in test_compop_dotblocks. H4 runs in a second, N2 is heavy under the sanitizers.
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <map>
 #include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/core/coupled.hpp"        // couple / coupled_labels — the dot-extended basis
@@ -38,6 +37,7 @@
 #include "compop/decimate/renorm_bs.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -153,34 +153,23 @@ void cmp_block(const RenormBlock& a, const RenormBlock& b, bool pq, Worst& w) {
         cmp_store("Q", a.Q, b.Q, w);
     }
 }
-// Print one comparison's worst deviation per family; returns the number of families above kTol.
-int report(const char* what, const Worst& w) {
-    int bad = 0;
-    std::printf("%-28s", what);
+// Every family's worst deviation within kTol.
+void check_worst(const Worst& w) {
     for (const auto& [f, d] : w.fam) {
-        std::printf(" %s %.1e", f.c_str(), d);
-        if (!(d <= kTol))
-            ++bad;
+        INFO("family " << f << ": " << d);
+        CHECK(d <= kTol);
     }
-    std::printf("%s\n", bad ? "  FAIL" : "");
-    return bad;
 }
-} // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+// One grow per bond and side from a common block (dense grow, capped as the sweep caps it): the
+// recipe grow against the dense grow, or the GPU grow against the recipe grow.
+Worst bond_grows(const char* fixture, bool gpu) {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(fixture));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const int Mmax = 24;
-    const bool gpu = gpu_available();
-    Worst recipe_vs_dense, recipe_vs_gpu, chain;
-
-    // One grow per bond and side from a common block (dense grow, capped as the sweep caps it).
+    Worst w;
     for (int b = 1; b <= K - 3; ++b) {
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
@@ -195,59 +184,83 @@ int main(int argc, char** argv) {
         const BlockC bcs = blockc_from_dense(Cs, qs, L.dim(), /*sysSide=*/true);
         const std::vector<int> extS = complement(K, 0, b);
         const RenormBlock Ys = grow_renorm_bs(test_run(), L, b, ints, extS, bcs);
-        cmp_block(Ys, grow_renorm(test_run(), L, b, ints, extS, Cs), /*pq=*/true, recipe_vs_dense);
 
         const std::vector<SZ> qe = coupled_labels(couple(u1, Rb.qn, /*sysSide=*/false));
         const DenseMatrix Ce = sector_pure_C(qe, 3, seed);
         const BlockC bce = blockc_from_dense(Ce, qe, Rb.dim(), /*sysSide=*/false);
         const std::vector<int> extE = complement(K, b + 1, K - 1);
         const RenormBlock Ye = grow_renorm_left_bs(test_run(), Rb, b + 1, ints, extE, bce);
-        cmp_block(Ye, grow_renorm_left(test_run(), Rb, b + 1, ints, extE, Ce), /*pq=*/true, recipe_vs_dense);
 
         if (gpu) {
-            cmp_block(grow_renorm_bs_gpu(test_run(), L, b, ints, extS, bcs), Ys, /*pq=*/true, recipe_vs_gpu);
-            cmp_block(grow_renorm_left_bs_gpu(test_run(), Rb, b + 1, ints, extE, bce), Ye, /*pq=*/true, recipe_vs_gpu);
+            cmp_block(grow_renorm_bs_gpu(test_run(), L, b, ints, extS, bcs), Ys, /*pq=*/true, w);
+            cmp_block(grow_renorm_left_bs_gpu(test_run(), Rb, b + 1, ints, extE, bce), Ye, /*pq=*/true, w);
+        }
+        else {
+            cmp_block(Ys, grow_renorm(test_run(), L, b, ints, extS, Cs), /*pq=*/true, w);
+            cmp_block(Ye, grow_renorm_left(test_run(), Rb, b + 1, ints, extE, Ce), /*pq=*/true, w);
         }
     }
+    return w;
+}
 
-    // Whole chains, each grow from its own blocks: the recipe grow without P/Q (as the sweep runs
-    // it), the dense grow with the recursion's P/Q.
-    {
-        unsigned long seed = 4242u;
-        RenormBlock Xr = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
-        RenormBlock Xd = Xr;
-        for (int p = 1; p <= K - 2; ++p) {
-            const std::vector<SZ> q = coupled_labels(couple(u1, Xd.qn, /*sysSide=*/true));
-            const DenseMatrix Cd = sector_pure_C(q, 3, seed);
-            const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/true);
-            const std::vector<int> ext = complement(K, 0, p);
-            Xr = grow_renorm_bs(test_run(), Xr, p, ints, ext, C, /*form_pq=*/false);
-            Xd = grow_renorm(test_run(), Xd, p, ints, ext, Cd);
-            cmp_block(Xr, Xd, /*pq=*/false, chain);
-        }
-        Xr = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
-        Xd = Xr;
-        for (int p = K - 2; p >= 1; --p) {
-            const std::vector<SZ> q = coupled_labels(couple(u1, Xd.qn, /*sysSide=*/false));
-            const DenseMatrix Cd = sector_pure_C(q, 3, seed);
-            const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/false);
-            const std::vector<int> ext = complement(K, p, K - 1);
-            Xr = grow_renorm_left_bs(test_run(), Xr, p, ints, ext, C, /*form_pq=*/false);
-            Xd = grow_renorm_left(test_run(), Xd, p, ints, ext, Cd);
-            cmp_block(Xr, Xd, /*pq=*/false, chain);
-        }
+// Whole chains, each grow from its own blocks: the recipe grow without P/Q (as the sweep runs it),
+// the dense grow with the recursion's P/Q.
+Worst chain_grows(const char* fixture) {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(fixture));
+    const int K = fd.norb;
+    const Integrals ints{&fd};
+    Worst w;
+    unsigned long seed = 4242u;
+    RenormBlock Xr = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
+    RenormBlock Xd = Xr;
+    for (int p = 1; p <= K - 2; ++p) {
+        const std::vector<SZ> q = coupled_labels(couple(u1, Xd.qn, /*sysSide=*/true));
+        const DenseMatrix Cd = sector_pure_C(q, 3, seed);
+        const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/true);
+        const std::vector<int> ext = complement(K, 0, p);
+        Xr = grow_renorm_bs(test_run(), Xr, p, ints, ext, C, /*form_pq=*/false);
+        Xd = grow_renorm(test_run(), Xd, p, ints, ext, Cd);
+        cmp_block(Xr, Xd, /*pq=*/false, w);
     }
+    Xr = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
+    Xd = Xr;
+    for (int p = K - 2; p >= 1; --p) {
+        const std::vector<SZ> q = coupled_labels(couple(u1, Xd.qn, /*sysSide=*/false));
+        const DenseMatrix Cd = sector_pure_C(q, 3, seed);
+        const BlockC C = blockc_from_dense(Cd, q, Xd.dim(), /*sysSide=*/false);
+        const std::vector<int> ext = complement(K, p, K - 1);
+        Xr = grow_renorm_left_bs(test_run(), Xr, p, ints, ext, C, /*form_pq=*/false);
+        Xd = grow_renorm_left(test_run(), Xd, p, ints, ext, Cd);
+        cmp_block(Xr, Xd, /*pq=*/false, w);
+    }
+    return w;
+}
+} // namespace
 
-    int bad = report("recipe vs dense:", recipe_vs_dense);
-    bad += report("recipe vs dense chain:", chain);
-    if (gpu)
-        bad += report("GPU vs recipe:", recipe_vs_gpu);
-    else
-        std::printf("GPU vs recipe: skipped (no CUDA device)\n");
-    if (bad == 0) {
-        std::printf("test_compop_grow_recipe: OK\n");
-        return 0;
-    }
-    std::printf("FAIL (%d families above %.0e)\n", bad, kTol);
-    return 1;
+TEST_CASE("the recipe grow equals the dense grow at every bond of H4") {
+    check_worst(bond_grows("h4_sto3g.fcidump", false));
+}
+
+TEST_CASE("the recipe grow equals the dense grow along whole chains of H4") {
+    check_worst(chain_grows("h4_sto3g.fcidump"));
+}
+
+TEST_CASE("the GPU grow equals the recipe grow at every bond of H4", "[gpu]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
+    check_worst(bond_grows("h4_sto3g.fcidump", true));
+}
+
+TEST_CASE("the recipe grow equals the dense grow at every bond of N2", "[heavy]") {
+    check_worst(bond_grows("n2_sto3g.fcidump", false));
+}
+
+TEST_CASE("the recipe grow equals the dense grow along whole chains of N2", "[heavy]") {
+    check_worst(chain_grows("n2_sto3g.fcidump"));
+}
+
+TEST_CASE("the GPU grow equals the recipe grow at every bond of N2", "[gpu][heavy]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
+    check_worst(bond_grows("n2_sto3g.fcidump", true));
 }

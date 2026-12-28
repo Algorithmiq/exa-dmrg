@@ -14,17 +14,17 @@
 
 // Gate: the complementary-operator FORMING form_comp_P / form_comp_Q (P,Q as a linear combination
 // of the stored normal A,B blocks — complementary-operator Eqs 22-24, "formed on the fly to reduce
-// memory cost") reproduces the recursion-grown X.P / X.Q for every external pair and every bond, on
-// BOTH the rightward-grown system block and the leftward-grown environment block. This is the
-// correctness gate for forming P,Q from A,B instead of storing them. CPU-only — runs on every build
-// (no CUDA needed); the GPU W·Astack counterpart is gated in test_compop_gpu_renorm.
-//
-// Usage: test_compop_form_comp <fcidump>
+// memory cost") reproduces the recursion-grown X.P / X.Q for every external pair and every bond of
+// N2/STO-3G, on BOTH the rightward-grown system block and the leftward-grown environment block.
+// This is the correctness gate for forming P,Q from A,B instead of storing them. The host forming
+// runs on every build; the GPU W·Astack forming skips without a CUDA device (its device grow
+// counterpart is gated in test_compop_gpu_renorm).
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/algebra/dotblocks.hpp"
 #include "compop/backend/gpu_runtime.hpp" // gpu_available()
@@ -32,6 +32,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -81,77 +82,65 @@ double cmp_store(const Store& a, const Store& b) {
     }
     return d;
 }
-} // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+// The blocks of every bond b of N2/STO-3G, capped at 24 states: the system block L = {0..b} with its
+// externals {b+1..K-1}, and the environment block R = {b..K-1} with its externals {0..b-1}.
+template <class F>
+void each_bond(F&& check) {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const int Mmax = 24;
-    int failures = 0;
-
     for (int b = 1; b <= K - 2; ++b) {
-        // System block L = {0..b}, complementary P,Q stored for externals = {b+1..K-1}.
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b; ++p)
             L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
-        const std::vector<int> extL = complement(K, 0, b);
-        const double dP = cmp_store(form_comp_P(test_run(), L, ints, extL), L.P);
-        const double dQ = cmp_store(form_comp_Q(test_run(), L, ints, extL), L.Q);
-        // the host sweep's forming (the device groups as host GEMMs)
-        const double dPh = cmp_store(form_comp_P_host(test_run(), L, ints, extL), L.P);
-        const double dQh = cmp_store(form_comp_Q_host(test_run(), L, ints, extL), L.Q);
-        // GPU W·Astack forming == the recursion-grown X.P/X.Q (covers CPU form too). Skip w/o CUDA.
-        double dPg = 0.0, dQg = 0.0;
-        if (gpu_available()) {
-            dPg = cmp_store(form_comp_P_gpu(test_run(), L, ints, extL), L.P);
-            dQg = cmp_store(form_comp_Q_gpu(test_run(), L, ints, extL), L.Q);
-        }
-
-        // Environment block R = {b..K-1}, complementary P,Q stored for externals = {0..b-1}.
         RenormBlock R = init_renorm_block(u1, K - 1, ints, complement(K, K - 1, K - 1));
         for (int q = K - 2; q >= b; --q)
             R = cap_block(grow_renorm_left(test_run(), R, q, ints, complement(K, q, K - 1), none), Mmax);
-        const std::vector<int> extR = complement(K, b, K - 1);
-        const double dPe = cmp_store(form_comp_P(test_run(), R, ints, extR), R.P);
-        const double dQe = cmp_store(form_comp_Q(test_run(), R, ints, extR), R.Q);
-        const double dPeh = cmp_store(form_comp_P_host(test_run(), R, ints, extR), R.P);
-        const double dQeh = cmp_store(form_comp_Q_host(test_run(), R, ints, extR), R.Q);
-        double dPeg = 0.0, dQeg = 0.0;
-        if (gpu_available()) {
-            dPeg = cmp_store(form_comp_P_gpu(test_run(), R, ints, extR), R.P);
-            dQeg = cmp_store(form_comp_Q_gpu(test_run(), R, ints, extR), R.Q);
-        }
-
-        std::printf("bond %d: P_sys=%.1e Q_sys=%.1e | P_env=%.1e Q_env=%.1e | host P/Q sys=%.1e/%.1e "
-                    "env=%.1e/%.1e | gpu P/Q sys=%.1e/%.1e env=%.1e/%.1e\n",
-                    b,
-                    dP,
-                    dQ,
-                    dPe,
-                    dQe,
-                    dPh,
-                    dQh,
-                    dPeh,
-                    dQeh,
-                    dPg,
-                    dQg,
-                    dPeg,
-                    dQeg);
-        for (double d : {dP, dQ, dPe, dQe, dPh, dQh, dPeh, dQeh, dPg, dQg, dPeg, dQeg})
-            if (!(d >= 0.0 && d < 1e-10))
-                ++failures;
+        CAPTURE(b);
+        check(ints, L, complement(K, 0, b), R, complement(K, b, K - 1));
     }
+}
 
-    if (failures == 0) {
-        std::printf("test_compop_form_comp: OK\n");
-        return 0;
-    }
-    std::printf("FAIL (%d checks)\n", failures);
-    return 1;
+// A formed store against the grown one: the same keys, and every block within 1e-10.
+void check_formed(double d) {
+    CAPTURE(d);
+    CHECK((d >= 0.0 && d < 1e-10));
+}
+
+} // namespace
+
+TEST_CASE("the host forming of P and Q reproduces the grown P and Q on both sides") {
+    each_bond([](const Integrals& ints,
+                 const RenormBlock& L,
+                 const std::vector<int>& extL,
+                 const RenormBlock& R,
+                 const std::vector<int>& extR) {
+        check_formed(cmp_store(form_comp_P(test_run(), L, ints, extL), L.P));
+        check_formed(cmp_store(form_comp_Q(test_run(), L, ints, extL), L.Q));
+        check_formed(cmp_store(form_comp_P(test_run(), R, ints, extR), R.P));
+        check_formed(cmp_store(form_comp_Q(test_run(), R, ints, extR), R.Q));
+        // the host sweep's forming (the device groups as host GEMMs)
+        check_formed(cmp_store(form_comp_P_host(test_run(), L, ints, extL), L.P));
+        check_formed(cmp_store(form_comp_Q_host(test_run(), L, ints, extL), L.Q));
+        check_formed(cmp_store(form_comp_P_host(test_run(), R, ints, extR), R.P));
+        check_formed(cmp_store(form_comp_Q_host(test_run(), R, ints, extR), R.Q));
+    });
+}
+
+TEST_CASE("the GPU forming of P and Q reproduces the grown P and Q on both sides", "[gpu]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
+    each_bond([](const Integrals& ints,
+                 const RenormBlock& L,
+                 const std::vector<int>& extL,
+                 const RenormBlock& R,
+                 const std::vector<int>& extR) {
+        check_formed(cmp_store(form_comp_P_gpu(test_run(), L, ints, extL), L.P));
+        check_formed(cmp_store(form_comp_Q_gpu(test_run(), L, ints, extL), L.Q));
+        check_formed(cmp_store(form_comp_P_gpu(test_run(), R, ints, extR), R.P));
+        check_formed(cmp_store(form_comp_Q_gpu(test_run(), R, ints, extR), R.Q));
+    });
 }

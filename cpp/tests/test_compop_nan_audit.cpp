@@ -17,15 +17,15 @@
 // otherwise read as "device unavailable" to the sweep). (2) With the nan_check audit on, a
 // non-finite operand is reported when the bond's executor is built, and a non-finite σ is traced
 // back to its source (here: the input Ψ). Real N2 bond; skips without a device.
-//
-// Usage: test_compop_nan_audit <fcidump>
 
 #include <cmath>
-#include <cstdio>
 #include <limits>
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/core/fcidump.hpp"
@@ -36,9 +36,10 @@
 #include "compop/store/renorm_block.hpp"
 #include "compop/util/config.hpp"
 #include "test_run.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
+using Catch::Matchers::ContainsSubstring;
 using dmrg_test::test_run;
 
 namespace {
@@ -79,18 +80,25 @@ std::string thrown(F&& f) {
     return "";
 }
 
+// The nan_check audit on for its lifetime, the previous configuration back after.
+struct NanCheckOn {
+    Config saved = compop_cfg();
+    NanCheckOn() {
+        Config c = saved;
+        c.nan_check = 1;
+        compop_cfg_set(c);
+    }
+    ~NanCheckOn() { compop_cfg_set(saved); }
+    NanCheckOn(const NanCheckOn&) = delete;
+    NanCheckOn& operator=(const NanCheckOn&) = delete;
+};
+
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    if (!gpu_available()) {
-        std::printf("  (no device: skipped)\n");
-        return dmrg_test::summary();
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("non-finite values in the device matvec are named", "[gpu]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
     const int K = fd.norb, b = K / 2;
     const Integrals ints{&fd};
     const DenseMatrix none;
@@ -108,8 +116,7 @@ int main(int argc, char** argv) {
     std::vector<double> nanpsi(static_cast<std::size_t>(plan.total_psi), 0.0);
     nanpsi[0] = std::numeric_limits<double>::quiet_NaN();
 
-    // (1) audit off: the Davidson names the non-finite projection
-    {
+    SECTION("with the audit off the Davidson names the non-finite projection") {
         GpuExecutor exec(plan);
         std::vector<double> psi = nanpsi;
         const std::string m = thrown([&] {
@@ -119,37 +126,31 @@ int main(int argc, char** argv) {
             const std::unique_ptr<VectorSpace> space = make_device_space(plan.total_psi, test_run().dist);
             davidson(exec, *space, test_run().dist, o, pdiag.data(), psi.data());
         });
-        std::printf("  Davidson on a non-finite guess: \"%s\"\n", m.c_str());
-        CHECK(m.find("non-finite projected Hamiltonian") != std::string::npos);
+        CHECK_THAT(m, ContainsSubstring("non-finite projected Hamiltonian"));
     }
-    // (2) audit on
-    Config c = compop_cfg();
-    c.nan_check = 1;
-    compop_cfg_set(c);
-    {
+
+    SECTION("the audit traces a non-finite sigma to the input") {
+        const NanCheckOn audit;
         GpuExecutor exec(plan); // clean operands: the per-bond scan passes
         std::vector<double> sig(static_cast<std::size_t>(plan.total_sig), 0.0);
         const std::string m = thrown([&] { exec.apply_host(nanpsi.data(), sig.data()); });
-        std::printf("  audited apply on a non-finite Ψ: \"%s\"\n", m.c_str());
-        CHECK(m.find("non-finite σ") != std::string::npos);
+        CHECK_THAT(m, ContainsSubstring("non-finite σ"));
     }
-    {
+
+    SECTION("the audit names a non-finite operand when the executor is built") {
+        const NanCheckOn audit;
         // poison one uploaded operand block: the executor's per-bond scan stops at construction
         MatvecPlan bad = plan;
         int victim = -1;
         for (std::size_t i = 0; i < bad.ops.size() && victim < 0; ++i)
             if (i >= bad.op_formed.size() || !bad.op_formed[i])
                 victim = static_cast<int>(i);
-        CHECK(victim >= 0);
+        REQUIRE(victim >= 0);
         OperandHandle& vo = bad.ops[static_cast<std::size_t>(victim)];
         std::vector<double> poisoned(vo.host, vo.host + vo.size);
         poisoned[poisoned.size() / 2] = std::numeric_limits<double>::infinity();
         vo.host = poisoned.data();
         const std::string m = thrown([&] { GpuExecutor exec(bad); });
-        std::printf("  executor over a non-finite operand: \"%s\"\n", m.c_str());
-        CHECK(m.find("non-finite matvec operands") != std::string::npos);
+        CHECK_THAT(m, ContainsSubstring("non-finite matvec operands"));
     }
-    c.nan_check = 0;
-    compop_cfg_set(c);
-    return dmrg_test::summary();
 }

@@ -17,13 +17,12 @@
 // predict_forward / predict_backward bit-for-bit. The dense predict is replicated inline here (it is
 // file-local to driver.cpp); Csys/Cenv are synthetic sector-pure matrices over the bond's QN
 // (exactly the structure a real decimation produces), which is what the block-sparse path needs.
-//
-// Usage: test_compop_predict_bs <fcidump>
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
@@ -32,6 +31,7 @@
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -120,20 +120,16 @@ std::vector<SZ> distinct(const std::vector<SZ>& q) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the block-sparse prediction equals the dense one at every bond") {
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const SZ target{fd.nelec, fd.ms2};
     const int Mmax = 24;
-    int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
+        CAPTURE(b);
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
             L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
@@ -169,7 +165,7 @@ int main(int argc, char** argv) {
                                                    blockc_from_dense(Csf, qL, ML, true),
                                                    blockc_from_dense(Cef, qR, MR, false),
                                                    target);
-        const double df = maxdiff(bsf.to_dense(u1, reff.rows(), reff.cols()), reff);
+        CHECK(maxdiff(bsf.to_dense(u1, reff.rows(), reff.cols()), reff) < 1e-11);
 
         // backward: Csys [4ML × ML] (cols = qLb), Cenv [4MR × nKeptEnv] (cols = distinct qR).
         const DenseMatrix Csb = sector_pure(qL, qLb, rng);
@@ -180,58 +176,38 @@ int main(int argc, char** argv) {
                                                     blockc_from_dense(Csb, qL, ML, true),
                                                     blockc_from_dense(Ceb, qR, MR, false),
                                                     target);
-        const double db = maxdiff(bsb.to_dense(u1, refb.rows(), refb.cols()), refb);
+        CHECK(maxdiff(bsb.to_dense(u1, refb.rows(), refb.cols()), refb) < 1e-11);
 
         // Two roots transported together equal two separate transports, bit for bit, with the
         // weights kept; a lossless isometry gives empty roots.
-        double dr = 0.0;
-        {
-            DenseMatrix Psi2(4 * ML, 4 * MR, 0.0);
-            for (int a = 0; a < 4 * ML; ++a)
-                for (int c = 0; c < 4 * MR; ++c)
-                    if (qL[a] + qR[c] == target)
-                        Psi2(a, c) = rng();
-            const DotBlockVec psi2 = DotBlockVec::from_dense(u1, Psi2, Lsecs, Rsecs, target);
-            StateBlock two;
-            two.roots = {psi, psi2};
-            two.weights = {0.25, 0.75};
-            const BlockC cs = blockc_from_dense(Csf, qL, ML, true), ce = blockc_from_dense(Cef, qR, MR, false);
-            const StateBlock tf = predict_forward_bs(test_run(), two, cs, ce, target);
-            const DotBlockVec f2 = predict_forward_bs(test_run(), psi2, cs, ce, target);
-            const BlockC cb = blockc_from_dense(Csb, qL, ML, true), eb = blockc_from_dense(Ceb, qR, MR, false);
-            const StateBlock tb = predict_backward_bs(test_run(), two, cb, eb, target);
-            const DotBlockVec b2 = predict_backward_bs(test_run(), psi2, cb, eb, target);
-            if (tf.nroots() != 2 || tb.nroots() != 2 || tf.weights != two.weights || tb.weights != two.weights)
-                dr = 1e9;
-            else {
-                const auto same = [](const DotBlockVec& x, const DotBlockVec& y, int r, int c) {
-                    return maxdiff(x.to_dense(u1, r, c), y.to_dense(u1, r, c));
-                };
-                dr = std::max({same(tf.root(0), bsf, reff.rows(), reff.cols()),
-                               same(tf.root(1), f2, reff.rows(), reff.cols()),
-                               same(tb.root(0), bsb, refb.rows(), refb.cols()),
-                               same(tb.root(1), b2, refb.rows(), refb.cols())});
-            }
-            const StateBlock lossless = predict_forward_bs(test_run(), two, BlockC(), ce, target);
-            if (lossless.nroots() != 2 || !lossless.empty())
-                dr = 1e9;
-        }
-
-        std::printf("bond %d: predict_forward diff=%.3e | predict_backward diff=%.3e | two roots diff=%.3e\n",
-                    b,
-                    df,
-                    db,
-                    dr);
-        if (dr != 0.0)
-            ++failures;
-        if (df >= 1e-11 || db >= 1e-11)
-            ++failures;
+        DenseMatrix Psi2(4 * ML, 4 * MR, 0.0);
+        for (int a = 0; a < 4 * ML; ++a)
+            for (int c = 0; c < 4 * MR; ++c)
+                if (qL[a] + qR[c] == target)
+                    Psi2(a, c) = rng();
+        const DotBlockVec psi2 = DotBlockVec::from_dense(u1, Psi2, Lsecs, Rsecs, target);
+        StateBlock two;
+        two.roots = {psi, psi2};
+        two.weights = {0.25, 0.75};
+        const BlockC cs = blockc_from_dense(Csf, qL, ML, true), ce = blockc_from_dense(Cef, qR, MR, false);
+        const StateBlock tf = predict_forward_bs(test_run(), two, cs, ce, target);
+        const DotBlockVec f2 = predict_forward_bs(test_run(), psi2, cs, ce, target);
+        const BlockC cb = blockc_from_dense(Csb, qL, ML, true), eb = blockc_from_dense(Ceb, qR, MR, false);
+        const StateBlock tb = predict_backward_bs(test_run(), two, cb, eb, target);
+        const DotBlockVec b2 = predict_backward_bs(test_run(), psi2, cb, eb, target);
+        CHECK(tf.weights == two.weights);
+        CHECK(tb.weights == two.weights);
+        REQUIRE(tf.nroots() == 2);
+        REQUIRE(tb.nroots() == 2);
+        const auto same = [](const DotBlockVec& x, const DotBlockVec& y, int r, int c) {
+            return maxdiff(x.to_dense(u1, r, c), y.to_dense(u1, r, c));
+        };
+        CHECK(same(tf.root(0), bsf, reff.rows(), reff.cols()) == 0.0);
+        CHECK(same(tf.root(1), f2, reff.rows(), reff.cols()) == 0.0);
+        CHECK(same(tb.root(0), bsb, refb.rows(), refb.cols()) == 0.0);
+        CHECK(same(tb.root(1), b2, refb.rows(), refb.cols()) == 0.0);
+        const StateBlock lossless = predict_forward_bs(test_run(), two, BlockC(), ce, target);
+        CHECK(lossless.nroots() == 2);
+        CHECK(lossless.empty());
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_predict_bs: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }
