@@ -59,9 +59,10 @@ the **interface** `exa_dmrg.scf`. No environment variables are needed. Full inst
 including the CUDA/host-compiler pinning, are in [Installation](/installation) and
 [`docs/python/README.md`](https://github.com/Algorithmiq/exa-dmrg/blob/main/docs/python/README.md).
 
-The engine is **GPU-only by design** through this interface: `gpu = True` is hardcoded and passed
-explicitly to the engine rather than left to `COMPOP_GPU`, which several session code paths
-ignore. There is no `gpu` key in the `tuning` table either.
+This interface always asks the engine for the GPU: `gpu = True` is hardcoded and passed explicitly
+rather than left to `COMPOP_GPU`, which several session code paths ignore, and there is no `gpu`
+key in the `tuning` table. When no rank sees a device (the CPU package `exa-dmrg`, or nodes
+without GPUs), the engine computes on the CPU, on one rank or several.
 
 </Callout>
 

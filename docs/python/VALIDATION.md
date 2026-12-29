@@ -12,7 +12,8 @@ does for Block/StackBlock.
 Backend is **in-process**: it imports `exa_dmrg._core` lazily and keeps the session (and its MPS)
 alive, so the RDMs and ⟨S²⟩ PySCF asks for afterwards are measured against the state that
 produced the energy. `gpu=True` is passed explicitly to `q.Dmrg(...)` rather than left to
-`COMPOP_GPU` (which session code paths ignore); no CPU-DMRG fallback.
+`COMPOP_GPU` (which session code paths ignore); when no rank sees a device, the engine computes
+on the CPU.
 
 ## Environment
 
