@@ -212,8 +212,8 @@ it, so several runs can share one scratch directory. The results do not depend o
 
 ## Following a run [#sec-ex-profiling]
 
-`profiling` controls what the engine prints. Level 1 prints one summary per sweep with the
-energy, the change of the energy, the discarded weight and the time of the parts of the sweep.
+`profiling` controls what the engine prints. At the default, 0, it prints warnings only. Level 1
+adds one summary per sweep with the energy, the change of the energy, the discarded weight and the time of the parts of the sweep.
 Level 2 adds one block per bond ([chapter 12](/theory/12-profiling)):
 
 ```python

@@ -23,6 +23,7 @@ of this.
 from __future__ import annotations
 
 import ctypes
+import re
 import unittest
 
 
@@ -235,6 +236,19 @@ def max_memory_with_headroom(headroom_mb: float = 4000.0) -> float:
     from pyscf import lib
 
     return lib.current_memory()[0] + headroom_mb
+
+
+def engine_notices(err: str) -> list[str]:
+    """The engine's lines in a captured stderr that are not warnings.
+
+    An engine line starts with a tag such as `[compop]` or `[mem-plan]`. MPI libraries and Python
+    print lines of their own, which are left out.
+    """
+    return [
+        line
+        for line in err.splitlines()
+        if re.match(r"\s*\[[A-Za-z][\w-]*\]", line) and "warning" not in line.lower()
+    ]
 
 
 def binary_entropy(n):
