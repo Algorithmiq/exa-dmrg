@@ -15,13 +15,14 @@
 // One GPU per rank (comm/gpu_layout.hpp): the device a rank takes when the caller chose none, and
 // the classification behind the check that every rank holds its own card. Every fault below is a
 // launch that runs and hangs, so a fault missed here costs an allocation with no diagnosis.
-// Needs no device and no second rank.
+// Needs no device and no second rank: tests/no_gpu_mpi.py runs the setup above one rank.
 
 #include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "compop/backend/gpu_runtime.hpp"
 #include "compop/comm/gpu_layout.hpp"
 #include "compop/comm/mpi.hpp"
 #include "test_support.hpp"
@@ -86,6 +87,15 @@ TEST_CASE("the layout message names the fault and the node and the remedy") {
     CHECK(has(m, "set gpu_device explicitly"));
     // a clean node in a broken launch points to the other node
     CHECK(has(gpu_layout_message("", 4), "another node in this launch shares a card"));
+}
+
+TEST_CASE("the setup of a run without a card") {
+    if (compop_mpi().size != 1)
+        EXA_DMRG_SKIP("needs one rank");
+    if (gpu_available())
+        EXA_DMRG_SKIP("a card is visible");
+    CHECK(compop_gpu_setup(3, false, true) == -1); // a run on the host does not select the index it was given
+    CHECK(compop_gpu_setup(3, true, true) == -1);  // a run on the GPU does not select the index it was given
 }
 
 TEST_CASE("at one rank the local device is the runtime default and the check is a no-op") {
