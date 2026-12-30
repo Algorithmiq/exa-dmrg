@@ -12,39 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include <cstdio>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "compop/core/fcidump.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
-// Parses a real FCIDUMP written by PySCF (H2/STO-3G) to confirm the reader
-// handles real-world formatting: leading spaces, scientific notation, and
-// redundant symmetry-equivalent records.
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: test_fcidump_pyscf <path-to-fcidump>\n");
-        return 2;
-    }
+using Catch::Matchers::WithinAbs;
 
-    const compop::FCIDUMP fd = compop::read_fcidump(argv[1]);
+// A file written by PySCF (H2/STO-3G): leading spaces, scientific notation and redundant
+// records of symmetry partners.
+TEST_CASE("the reader reads an FCIDUMP written by PySCF") {
+    const compop::FCIDUMP fd = compop::read_fcidump(exa_dmrg_test::data_file("h2_sto3g.fcidump"));
 
     CHECK(fd.norb == 2);
     CHECK(fd.nelec == 2);
     CHECK(fd.ms2 == 0);
+    CHECK_THAT(fd.ecore, WithinAbs(0.7151043390810812, 1e-12));
 
-    CHECK_CLOSE(fd.ecore, 0.7151043390810812, 1e-12);
+    CHECK_THAT(fd.h1(0, 0), WithinAbs(-1.253309786645977, 1e-12));
+    CHECK_THAT(fd.h1(1, 1), WithinAbs(-0.4750688487721779, 1e-12));
 
-    CHECK_CLOSE(fd.h1(0, 0), -1.253309786645977, 1e-12);
-    CHECK_CLOSE(fd.h1(1, 1), -0.4750688487721779, 1e-12);
-
-    CHECK_CLOSE(fd.h2(0, 0, 0, 0), 0.6747559268144483, 1e-12);
-    CHECK_CLOSE(fd.h2(1, 1, 1, 1), 0.6976515044904622, 1e-12);
-    CHECK_CLOSE(fd.h2(0, 0, 1, 1), 0.6637114013508135, 1e-12);
-    CHECK_CLOSE(fd.h2(1, 1, 0, 0), 0.6637114013508135, 1e-12);
-
-    // (2 1 2 1) -> 0-based (1,0,1,0), with its 8-fold partners.
-    CHECK_CLOSE(fd.h2(1, 0, 1, 0), 0.181210462015197, 1e-12);
-    CHECK_CLOSE(fd.h2(0, 1, 0, 1), 0.181210462015197, 1e-12);
-
-    return dmrg_test::summary();
+    CHECK_THAT(fd.h2(0, 0, 0, 0), WithinAbs(0.6747559268144483, 1e-12));
+    CHECK_THAT(fd.h2(1, 1, 1, 1), WithinAbs(0.6976515044904622, 1e-12));
+    CHECK_THAT(fd.h2(0, 0, 1, 1), WithinAbs(0.6637114013508135, 1e-12));
+    CHECK_THAT(fd.h2(1, 1, 0, 0), WithinAbs(0.6637114013508135, 1e-12));
+    // (2 1 2 1) and a partner
+    CHECK_THAT(fd.h2(1, 0, 1, 0), WithinAbs(0.181210462015197, 1e-12));
+    CHECK_THAT(fd.h2(0, 1, 0, 1), WithinAbs(0.181210462015197, 1e-12));
 }

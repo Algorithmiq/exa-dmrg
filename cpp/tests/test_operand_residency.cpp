@@ -17,18 +17,17 @@
 // anonymous handle never reaches a named block, also not at its address (a decoy); a row slice
 // resolves into its block's slot; a cre slot serves its des transposed in a region at the chain's
 // tail; a block without an id cannot be registered. Skips without a CUDA device.
-//
-// Usage: test_operand_residency   (no args)
 
-#include <cstdio>
 #include <stdexcept>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/backend/gpu_runtime.hpp" // gpu_available
 #include "compop/backend/transfer.hpp"    // gpu_region_download
 #include "compop/core/blocksparse.hpp"
 #include "compop/store/residency.hpp"
-#include "test_util.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
@@ -48,60 +47,68 @@ std::vector<double> back(const double* dev, std::size_t n) {
     gpu_region_download(v.data(), dev, n);
     return v;
 }
+// Uninstalls the cre/des region at the end of the case.
+struct CdRegion {
+    explicit CdRegion(GpuBondCtx* cd) { compop_cd_ctx_set(cd); }
+    ~CdRegion() { compop_cd_ctx_set(nullptr); }
+    CdRegion(const CdRegion&) = delete;
+    CdRegion& operator=(const CdRegion&) = delete;
+};
 } // namespace
 
-int main() {
-    if (!gpu_available()) {
-        std::printf("SKIP: test_operand_residency (no CUDA device)\n");
-        return 0;
-    }
+TEST_CASE("a registered block is found through every handle that names it and no other", "[gpu]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
     const BlockId blk = issue_block_id('L', 3);
     BlockSparseOp a = block(3, 4, 1.0);
     a.id.set(make_op_id(blk, Fam::A, kViewPlain, 0, 1, 0, 1));
     const OperandHandle ha = operand_handle(a, 0);
-    CHECK(ha.id.named() && ha.id.bra == 0 && ha.id.ket == 1);
+    CHECK(ha.id.named());
+    CHECK(ha.id.bra == 0);
+    CHECK(ha.id.ket == 1);
 
-    // --- an uploaded block: the same operator through another buffer ---------------------------
+    // an uploaded block: the same operator through another buffer
     GpuBondCtx ctx;
     ctx.add(std::vector<OperandHandle>{ha});
     const double* da = ctx.device(ha);
-    CHECK(da != nullptr);
+    REQUIRE(da != nullptr);
     CHECK(back(da, 12)[5] == 6.0);
     BlockSparseOp copy = a; // a copy is anonymous ...
     CHECK(ctx.device(operand_handle(copy, 0)) == nullptr);
     copy.id.set(a.id.get()); // ... unless it is the same operator
     CHECK(ctx.device(operand_handle(copy, 0)) == da);
     const BlockSparseOp stub = bs_stub_of(a, StubWhy::Offloaded);
-    CHECK(ctx.has(operand_handle(stub, 0)) && ctx.device(operand_handle(stub, 0)) == da);
+    CHECK(ctx.has(operand_handle(stub, 0)));
+    CHECK(ctx.device(operand_handle(stub, 0)) == da);
 
-    // --- a decoy: an anonymous block at the named block's address is not that block -------------
+    // a decoy: an anonymous block at the named block's address is not that block
     OperandHandle decoy = ha;
     decoy.id = OperandId{};
-    CHECK(ctx.device(decoy) == nullptr && !ctx.has(decoy) && !ctx.has_own(decoy));
+    CHECK(ctx.device(decoy) == nullptr);
+    CHECK(!ctx.has(decoy));
+    CHECK(!ctx.has_own(decoy));
     // and a named block of another operator at the same address neither
     OperandHandle other = ha;
     other.id = make_operand_id(make_op_id(blk, Fam::B, kViewPlain, 0, 1, 0, 1), 0, 1);
     CHECK(ctx.device(other) == nullptr);
 
-    // --- a row slice resolves to its block's slot plus its offset ------------------------------
+    // a row slice resolves to its block's slot plus its offset
     OperandHandle slice = ha;
     slice.host += 4;
     slice.off = 4;
     slice.size = 8;
-    CHECK(ctx.device(slice) == da + 4);
+    REQUIRE(ctx.device(slice) == da + 4);
     CHECK(back(ctx.device(slice), 8)[0] == 5.0);
 
-    // --- a block without an id is in no registry -------------------------------------------------
-    bool refused = false;
-    try {
-        ctx.add(std::vector<OperandHandle>{decoy});
-    }
-    catch (const std::logic_error&) {
-        refused = true;
-    }
-    CHECK(refused);
+    // a block without an id is in no registry
+    CHECK_THROWS_AS(ctx.add(std::vector<OperandHandle>{decoy}), std::logic_error);
+}
 
-    // --- a producer-filled slot, the des key on its cre slot transposed -------------------------
+TEST_CASE("a cre slot serves its des transposed in a region at the chain's tail", "[gpu]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
+    const BlockId blk = issue_block_id('L', 3);
+    // a producer-filled slot
     BlockSparseOp cre = block(2, 3, 10.0);
     cre.id.set(make_op_id(blk, Fam::Cre, kViewPlain, 3, 0));
     BlockSparseOp des = bs_transpose(cre);
@@ -110,21 +117,24 @@ int main() {
     cd.alloc_resident(6);
     gpu_region_h2d(cd.stash_buffer(), 0, cre.blk[0].data().data(), 6);
     cd.register_resident(operand_id(cre, 0), 0, /*adjoint=*/true);
-    // through the chain's tail: an empty context with the region installed
-    compop_cd_ctx_set(&cd);
+    {
+        // through the chain's tail: an empty context with the region installed
+        const CdRegion region(&cd);
+        GpuBondCtx head;
+        bool tr = true;
+        const double* dc = head.device(operand_handle(cre, 0), &tr);
+        REQUIRE(dc != nullptr);
+        CHECK(!tr);
+        CHECK(back(dc, 6)[2] == 12.0);
+        const BlockSparseOp des_copy = [&] {
+            BlockSparseOp d = des;
+            d.id.set(des.id.get());
+            return d;
+        }();
+        const double* dd = compop_cd_lookup(operand_handle(des_copy, 0), &tr);
+        CHECK(dd == dc);
+        CHECK(tr);
+    }
     GpuBondCtx head;
-    bool tr = true;
-    const double* dc = head.device(operand_handle(cre, 0), &tr);
-    CHECK(dc != nullptr && !tr && back(dc, 6)[2] == 12.0);
-    const BlockSparseOp des_copy = [&] {
-        BlockSparseOp d = des;
-        d.id.set(des.id.get());
-        return d;
-    }();
-    const double* dd = compop_cd_lookup(operand_handle(des_copy, 0), &tr);
-    CHECK(dd == dc && tr);
-    compop_cd_ctx_set(nullptr);
     CHECK(head.device(operand_handle(cre, 0)) == nullptr);
-
-    return dmrg_test::summary();
 }

@@ -26,7 +26,7 @@
 
 #include "compop/comm/mpi.hpp" // allreduce — the completion of the per-element MPI distribution
 #include "compop/core/blockvec.hpp"
-#include "compop/core/linalg.hpp" // blas_set_threads
+#include "compop/core/linalg.hpp" // BlasThreadsScope
 #include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/util/config.hpp" // rdm_verify, rdm_batch_mb
@@ -264,7 +264,7 @@ void Rdm12::enumerate_root(const BondContext& bond) {
         scache.materialize_all();
         ccache.materialize_all();
         std::vector<GroupScratch> sc(static_cast<std::size_t>(nt));
-        blas_set_threads(1); // the products are per group; the threads are over groups
+        const BlasThreadsScope one(1); // the products are per group; the threads are over groups
 #pragma omp parallel for schedule(dynamic, 1)
         for (long gi = 0; gi < static_cast<long>(groups.size()); ++gi)
             eval_group(V,
@@ -274,7 +274,6 @@ void Rdm12::enumerate_root(const BondContext& bond) {
                        ccache,
                        dval,
                        sc[static_cast<std::size_t>(omp_get_thread_num())]);
-        blas_set_threads(nt);
     }
 
     if (print_level_ >= 3) // rank-0 quantity, and no collective here — see finish()

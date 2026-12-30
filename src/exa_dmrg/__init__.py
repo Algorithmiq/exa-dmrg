@@ -17,7 +17,7 @@
     from exa_dmrg import Dmrg                         # the engine session
     from exa_dmrg import DMRGCI, DMRGSCF, DMRGCASCI   # the PySCF interface
 
-``Dmrg`` and the engine's module functions (``overlap``, ``version``, ``config_fields``, ...)
+``Dmrg`` and the engine's module functions (``overlap``, ``config_fields``, ...)
 are attributes of the package. The compiled extension is loaded when one of them is first used.
 
 The subpackages and modules stay importable by name for the code that works at their level:
@@ -42,10 +42,13 @@ from ._engine import _import_compop
 from ._version import version as __version__
 from ._version import version_tuple as __version_tuple__
 from .analysis import analyze_convergence, rdm_energy_residual
+from .launch import _request_funneled
 from .pyscf import DMRGCASCI, DMRGCI, DMRGSCF, spin_square, sync_orbitals
 
 # The wheels: `import exa_dmrg._core` picks the extension of the MPI library mpi4py finds
 _mpi_abi.install()
+# MPI_THREAD_FUNNELED, all the engine needs, when mpi4py initializes MPI after this import
+_request_funneled()
 
 # Names the package forwards to the compiled engine module.
 _ENGINE_NAMES = (
@@ -63,7 +66,6 @@ _ENGINE_NAMES = (
     "local_gpu_device",
     "nccl_skip_reason",
     "overlap",
-    "version",
 )
 
 __all__ = [

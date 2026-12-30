@@ -48,18 +48,9 @@
 #include "compop/util/malloc_compat.hpp"
 #include "compop/util/run_context.hpp"
 
-// OpenBLAS only (weak symbol: absent under a different BLAS, the call is then a no-op). matrix.cpp
-// pins BLAS to one thread at load; the warm-up raises it for its own span.
-extern "C" void openblas_set_num_threads(int) __attribute__((weak));
-
 namespace compop {
 
 namespace {
-void set_blas_threads(int n) {
-    if (openblas_set_num_threads)
-        openblas_set_num_threads(n);
-}
-
 double steady_now() {
     return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
@@ -260,12 +251,12 @@ Warmup::Warmup(const RunContext& ctx, int K, const Integrals& ints, ChainStore& 
 
 bool Warmup::run(const StartState& start, WarmupSeeder& seeder) {
     if (start.trial_sys()) {
-        set_blas_threads(omp_get_max_threads());
+        blas_.emplace(omp_get_max_threads());
         grow_sys(seeder);
         return true;
     }
     if (start.kind == StartKind::Fresh || start.kind == StartKind::TrialEnv) {
-        set_blas_threads(omp_get_max_threads());
+        blas_.emplace(omp_get_max_threads());
         grow_env(seeder);
         return true;
     }
@@ -283,10 +274,12 @@ void Warmup::finish() {
     // malloc_trim returns them and the sweep starts at its true floor instead of inheriting the
     // warm-up's high-water mark.
     malloc_trim_if_supported();
-    set_blas_threads(1);
+    blas_.reset();
 }
 
 void Warmup::grow(bool sys, int k, RenormBlock& X, bool given) {
+    // The window and the localize change X in place, and the async save of X may still be reading it.
+    store_.wait_saved(sys ? 'L' : 'R', sys ? k - 1 : k + 1);
     std::vector<RenormBlock>& blk = sys ? store_.Lblk : store_.Rblk;
     const BlockC& C = sys ? store_.CsysBc[k] : store_.CenvBc[k];
     const std::vector<int> ext = sys ? complement_orbs(K_, 0, k) : complement_orbs(K_, k, K_ - 1);

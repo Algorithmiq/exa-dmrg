@@ -341,7 +341,8 @@ RunResult run_dmrg(const FCIDUMP &fd,
             ctx.mem.set_bond_plan(nullptr);
             ctx.mem.clear_solve_plan();
             ctx.mem.set_bond_forecast(nullptr);
-            if (ctx.mem.shadow_checks() > 0 && (ctx.comm.root() || ctx.mem.shadow_differs() > 0))
+            // the tally at profiling level 2 on root, and wherever a decision differs
+            if (ctx.mem.shadow_checks() > 0 && (ctx.mem.shadow_differs() > 0 || ctx.prof.per_bond()))
                 std::fprintf(stderr,
                              "[plan-shadow] rank %d: %ld decisions checked against the bond plans, %ld differ\n",
                              ctx.comm.rank,

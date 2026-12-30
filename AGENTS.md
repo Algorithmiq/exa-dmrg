@@ -41,11 +41,12 @@ ignore it with `# noqa: S...` and the reason.
 - Style is what ruff enforces with the configuration in `pyproject.toml`; don't restate or
   override it. Among others, every module starts with `from __future__ import annotations`, and
   imports go at the top of the module.
-- Log with `structlog` instead of `print`.
+- Log with the standard library's `logging` (`logging.getLogger(__name__)`) instead of `print`,
+  so that the application decides what shows and how.
 - New behaviour comes with tests, including its edge cases. Keep a test to a few seconds. Mark it
   `@pytest.mark.slow` only when it takes long on the GPU runner and a faster test checks the same
   path on the device: the fast tier of the GPU job leaves it out. A C++ test gets the ctest label
-  `slow` for the same reason. `docs/content/docs/developer-guide/testing.mdx` has the details.
+  `slow` (the tag `[slow]` of a Catch2 test case) for the same reason. `docs/content/docs/developer-guide/testing.mdx` has the details.
 - **Run `just lint` and the relevant tests (`just test`) before pushing, and fix every
   finding.** `lint.yml` runs the same hooks, so a skipped lint is a red PR. The hooks include
   the ty type checker: `just typecheck` runs it alone, in the project environment. Fix the
@@ -111,8 +112,9 @@ ignore it with `# noqa: S...` and the reason.
   `target_sources` (headers in the file sets `headers` and `private_headers`), and the parent only
   calls `add_subdirectory`: a new file goes in the `CMakeLists.txt` of its directory.
 - The compiled extension `exa_dmrg._core` is built by scikit-build-core and CMake from `cpp/`: the
-  engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, plain
-  executables run by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). Its type
+  engine, the nanobind bindings (`cpp/bindings/module.cpp`) and the C++ tests (`cpp/tests`, run
+  by ctest, with the multi-rank gates that `tests/mpi_gate.py` launches). A C++ test is a Catch2
+  test registered with `exa_dmrg_catch_test`. Its type
   stub, `src/exa_dmrg/_core.pyi`, is generated and committed: after changing `module.cpp`,
   regenerate it (`just stub`), or `lint.yml` fails. `docs/content/docs/developer-guide/cpp.mdx`
   has the details.
@@ -127,8 +129,14 @@ ignore it with `# noqa: S...` and the reason.
   package: `cpu` (`exa-dmrg`), `cu12` or `cu13` (`exa-dmrg-cu12`, `exa-dmrg-cu13`, which load
   the CUDA libraries from NVIDIA's wheels). Every wheel has one extension per MPI ABI family
   (`_core.mpich`, `_core.openmpi`, built by `cmake/MPIVariants.cmake`), and
-  `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. Only
-  `cpp/src/compop/comm/mpi.cpp` may include `mpi.h`: it is the one source compiled per family.
+  `src/exa_dmrg/_mpi_abi.py` imports the one that matches the MPI library mpi4py finds. The
+  engine is in the wheel once, as a shared `libcompop` without MPI that the extensions load. Only
+  `cpp/src/compop/comm/mpi_layer.cpp` and `cpp/bindings/comm_mpi.cpp` (through mpi4py's
+  `mpi4py/mpi4py.h`) may include `mpi.h`: they are the sources that depend on the MPI family. A
+  function of the engine that the bindings call is marked `COMPOP_API` (from
+  `compop/util/export.hpp`, which CMake's `GenerateExportHeader` writes into the build tree), or
+  the wheels fail to import. A header that both sides include defines no mutable data, such as an
+  `inline` function with a `static` local: the extension and `libcompop` would each have a copy.
 - `docs/` is the documentation site (Fumadocs on Next.js): the pages are MDX files in
   `docs/content/docs`, the figures in `docs/public/figures` with their generators in
   `docs/figures`. `docs/README.md` has the conventions. The developer guide is the section

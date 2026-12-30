@@ -44,6 +44,7 @@
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/decimate/renorm_bs.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 struct RetainedState;
@@ -54,9 +55,9 @@ namespace compop::state {
 
 // Which side's isometries an MPS carries (the table above).
 enum class Gauge : std::uint8_t { Right = 0, Left = 1 };
-const char* gauge_name(Gauge g); // "right" / "left"
+COMPOP_API const char* gauge_name(Gauge g); // "right" / "left"
 // The gauge of a name; throws std::runtime_error on any other.
-Gauge gauge_from_name(const std::string& name);
+COMPOP_API Gauge gauge_from_name(const std::string& name);
 
 // The local states of one orbital: four (N, 2Sz) states in U(1) mode, three (N, 2S) multiplets
 // in SU(2) mode, in the engine's dot order.
@@ -121,7 +122,7 @@ struct Mps {
 };
 
 // An empty MPS of the given shape: the site basis set, the bonds and sites sized.
-Mps make_mps(SymMode sym, Gauge gauge, int norb, SZ target, std::vector<int> order);
+COMPOP_API Mps make_mps(SymMode sym, Gauge gauge, int norb, SZ target, std::vector<int> order);
 
 // Throws std::runtime_error on the first violation: the sites and bonds present where the gauge
 // and the centre put them and nowhere else, the edge bonds being the vacuum and the site basis,
@@ -129,7 +130,7 @@ Mps make_mps(SymMode sym, Gauge gauge, int norb, SZ target, std::vector<int> ord
 // sectors' shape and allowed by the labels, no block twice, every entry finite, every isometry
 // orthonormal (per kept sector, to `tol`), the order a permutation, every root's centre with a
 // block, one finite and not negative weight per root.
-void validate(const Mps& m, double tol = 1e-10);
+COMPOP_API void validate(const Mps& m, double tol = 1e-10);
 
 // A dense site tensor T[l, n, r], row-major dl x d x dr; the centre is Psi[l, c1, c2, r],
 // dl x d x d x dr.
@@ -153,7 +154,7 @@ struct DenseMps {
 
 // The block-sparse MPS of a dense one, its centre one root. Every entry outside the blocks its
 // labels allow has to be within `tol` of zero, since the blocks cannot hold it. Validated.
-Mps from_dense(const DenseMps& d, double tol = 1e-10);
+COMPOP_API Mps from_dense(const DenseMps& d, double tol = 1e-10);
 // Site k (or the centre of root `root`, k = -1) as a dense tensor, the inverse of from_dense.
 DenseTensor to_dense(const Mps& m, int k, int root = 0);
 
@@ -176,6 +177,6 @@ BlockC site_isometry(const Mps& m, int k);
 std::vector<BlockC> to_blockc(const Mps& chain);
 
 // Root `root` of the MPS as mps_overlap reads it, in place. U(1) only.
-MpsChain to_chain(std::shared_ptr<const Mps> m, int root = 0);
+COMPOP_API MpsChain to_chain(std::shared_ptr<const Mps> m, int root = 0);
 
 } // namespace compop::state

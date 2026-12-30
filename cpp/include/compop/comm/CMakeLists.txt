@@ -8,6 +8,7 @@ target_sources(
         device_coll.hpp
         gpu_layout.hpp
         mpi.hpp
+        mpi_layer.hpp
         mpi_ops.hpp
         mpi_vendor.hpp
 )

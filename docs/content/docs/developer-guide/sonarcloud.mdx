@@ -61,6 +61,10 @@ engine with its CUDA backend and the bindings, in `build/sonar`. The scan reads
   of the GPU backend, its `.cpp` and `.hpp` files, is: GCC compiles it with the CUDA headers.
 - **The C++ tests.** The C++ analysis ignores `sonar.tests`, so `cpp/tests` isn't analyzed. To
   analyze them, move `cpp/tests` to `sonar.sources` and set `EXA_DMRG_BUILD_TESTS` in the preset.
+- **Ignored findings.** `sonar.issue.ignore.multicriteria` in `sonar-project.properties` names a rule
+  and the files it doesn't apply to, with the reason in a comment. Today it is `cpp:S5008` (no
+  `void*`) in the MPI layer, whose functions take the buffers as MPI's do. Keep an entry to one rule
+  and as few files as possible.
 - **When it runs.** The job `cpp-changes` starts the scan on a change of the C++ or the Python code,
   of their build, or of `sonar-project.properties`.
 

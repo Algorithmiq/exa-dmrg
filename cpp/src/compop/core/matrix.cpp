@@ -14,6 +14,7 @@
 
 #include "compop/core/matrix.hpp"
 
+#include <omp.h>
 #include <cassert>
 #include <cstdlib>
 #include <map>
@@ -26,22 +27,46 @@ namespace {
 // cores. MKL_THREADING_LAYER=GNU, set unless the environment has a value, makes an MKL build use the GNU
 // OpenMP runtime.
 extern "C" void openblas_set_num_threads(int) __attribute__((weak));
-[[maybe_unused]] const int kBlasThreadingInit = [] {
+extern "C" int openblas_get_num_threads(void) __attribute__((weak));
+extern "C" int openblas_get_parallel(void) __attribute__((weak));
+
+// The OpenMP build of OpenBLAS (0.3.15 at least) sets the OpenMP thread count too: keep the engine's.
+// OpenBLAS 0.3.15 then resets its own count to OpenMP's at its next call outside a parallel region,
+// so the pin holds only inside them, where OpenBLAS runs one thread anyway; 0.3.34 keeps the count.
+void set_openblas_threads(int n) {
+    if (&openblas_set_num_threads == nullptr)
+        return;
+    const int omp_threads = omp_get_max_threads();
+    openblas_set_num_threads(n);
+    omp_set_num_threads(omp_threads);
+}
+
+// The BLAS thread count of the load, which blas_restore_threads sets back: 1, or the count that a
+// pthreads OpenBLAS read from OPENBLAS_NUM_THREADS. An OpenMP build ignores the variable and reports
+// OpenMP's count, and once set that count holds also inside parallel regions, where its serialized
+// team never runs the other threads' share and the call spins forever: it gets 1.
+const int kBlasThreadsAtLoad = [] {
     setenv("MKL_THREADING_LAYER", "GNU", 0);
-    if (!std::getenv("OPENBLAS_NUM_THREADS") && openblas_set_num_threads)
-        openblas_set_num_threads(1);
-    return 0;
+    const bool openmp_build = &openblas_get_parallel != nullptr && openblas_get_parallel() == 2;
+    if (!std::getenv("OPENBLAS_NUM_THREADS") || openmp_build) {
+        set_openblas_threads(1);
+        return 1;
+    }
+    return &openblas_get_num_threads != nullptr ? openblas_get_num_threads() : 1;
 }();
 } // namespace
 
 namespace compop {
 // Scoped BLAS-thread override (contract in linalg.hpp): the single-thread pin above is right for
 // the sweep's own OpenMP parallelism, but a single large LAPACK call on otherwise idle cores (the
-// dominant decimation-sector eigh) wants them all. Callers must restore 1 afterwards. No-op when
-// the weak symbol is absent (a non-OpenBLAS build keeps its own threading).
+// dominant decimation-sector eigh) wants them all. BlasThreadsScope restores the count of the load
+// afterwards. No-op when the weak symbol is absent (a non-OpenBLAS build keeps its own threading).
 void blas_set_threads(int n) {
-    if (openblas_set_num_threads)
-        openblas_set_num_threads(n > 0 ? n : 1);
+    set_openblas_threads(n > 0 ? n : 1);
+}
+
+void blas_restore_threads() {
+    set_openblas_threads(kBlasThreadsAtLoad);
 }
 } // namespace compop
 

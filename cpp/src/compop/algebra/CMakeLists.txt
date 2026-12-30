@@ -16,4 +16,5 @@ target_sources(
       TYPE HEADERS
       FILES
         dotblocks_internal.hpp
+        pq_slab_split.hpp
 )

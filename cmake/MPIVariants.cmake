@@ -11,8 +11,9 @@
 #
 # "mpich" is the ABI of MPICH, Intel MPI, MVAPICH and Cray MPICH (libmpi.so.12), "openmpi" the
 # one of Open MPI (libmpi.so.40). For each, exa_dmrg_mpi_<abi> is an imported target with the
-# headers and the library of that prefix. Only cpp/src/compop/comm/mpi.cpp includes mpi.h, so
-# only it is compiled once per family; the rest of the engine is compiled once.
+# headers and the library of that prefix. Only cpp/src/compop/comm/mpi_layer.cpp and the bindings'
+# cpp/bindings/comm_mpi.cpp include mpi.h, so only they and the rest of the bindings are compiled
+# once per family; the engine is compiled once.
 #
 # Empty (the default, and every source build): the extension links the MPI that FindMPI finds.
 

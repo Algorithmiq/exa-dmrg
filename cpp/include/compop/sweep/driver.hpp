@@ -15,15 +15,18 @@
 #pragma once
 
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "compop/comm/mpi.hpp"
 #include "compop/core/fcidump.hpp"
 #include "compop/core/matrix.hpp"
 #include "compop/core/quantum_number.hpp"
 #include "compop/core/reorder.hpp"
 #include "compop/core/symmetry.hpp"
 #include "compop/util/config.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -90,17 +93,19 @@ struct RunOptions {
     // isometries, solved by the block Davidson.
     int nroots = 1;
     std::vector<double> weights;
-    int gpu_device = -1;     // COMPOP_GPU_DEVICE — device index for this process; -1 = runtime
-                             // default (device 0 of the visible set); kGpuDeviceAuto
-                             // (COMPOP_GPU_DEVICE=auto) = the engine chooses one card per rank
-                             // on each node and checks it (comm/gpu_layout.hpp). Applied before
-                             // the first device call. Per-process: this field (like
-                             // scratch_dir/comm_f) is not part of the rank-0 broadcast payload.
-    long comm_f = -1;        // MPI communicator as the FORTRAN handle (mpi4py comm.py2f() /
-                             // MPI_Comm_c2f); < 0 = MPI_COMM_WORLD. The run executes on all
-                             // ranks of this communicator (µ-term-distributed matvec with
-                             // σ-Allreduce); a 1-rank communicator reproduces the serial
-                             // behaviour bit-identically. Per-rank field.
+    int gpu_device = -1; // COMPOP_GPU_DEVICE — device index for this process; -1 = runtime
+                         // default (device 0 of the visible set); kGpuDeviceAuto
+                         // (COMPOP_GPU_DEVICE=auto) = the engine chooses one card per rank
+                         // on each node and checks it (comm/gpu_layout.hpp). Applied before
+                         // the first device call. Per-process: this field (like
+                         // scratch_dir/comm) is not part of the rank-0 broadcast payload.
+    // The MPI communicator (compop_mpi_open; std::nullopt = MPI_COMM_WORLD). The run executes on
+    // all ranks of this communicator (µ-term-distributed matvec with σ-Allreduce); a 1-rank
+    // communicator reproduces the serial behaviour bit-identically. Per-rank field.
+    std::optional<MpiComm> comm;
+    // The engine's communicator of a Session (Comm::id), which its runs open in place of comm, so that
+    // a run on a freed one throws; none: comm. Per-rank, set by the Session.
+    std::optional<CommId> comm_id;
     std::string scratch_dir; // OOC scratch root; empty = default (COMPOP_SCRATCH / TMPDIR / cwd)
     // After every half of a solving sweep rank 0 saves the isometries that half produced here (the
     // system isometries after a forward half, the environment isometries after a backward one;
@@ -120,7 +125,7 @@ struct RunOptions {
     // process-wide (compop_cfg_set) at entry.
     Config cfg = Config::from_env();
 
-    static RunOptions from_env(); // build from the COMPOP_* environment variables
+    static COMPOP_API RunOptions from_env(); // build from the COMPOP_* environment variables
 };
 
 // The most roots a run solves for.
@@ -134,7 +139,7 @@ std::vector<double> run_weights(const RunOptions& opts);
 // The noise schedule a run of n_sweeps sweeps uses: every amplitude finite and >= 0 (else
 // std::invalid_argument), and the final sweep without noise. A schedule of n_sweeps entries or more
 // is cut to its first n_sweeps - 1 when `cut`, and refused (std::invalid_argument) otherwise.
-std::vector<double> fit_noise_schedule(const std::vector<double>& noise, int n_sweeps, bool cut);
+COMPOP_API std::vector<double> fit_noise_schedule(const std::vector<double>& noise, int n_sweeps, bool cut);
 
 // Sector-resolved decimation eigenvectors: diagonalize the (block-diagonal) matrix A separately in
 // each (N,2Sz) sector of basis qn and keep the M extreme eigenvectors across all sectors (largest
@@ -201,7 +206,7 @@ class BondVisitor;
 // and renormalization run on the GPU.
 // fd: the integrals, solved in the order given. two_sz is 2·S_z of the target, 2·S in SU(2) mode;
 // max_bond counts states, multiplets in SU(2) mode; n_sweeps is the largest number of sweeps.
-// Collective over the ranks of opts.comm_f.
+// Collective over the ranks of opts.comm.
 // `keep` (optional): hand the end-of-run state (retained MPS + stored blocks/scratch) to the caller
 // instead of tearing it down (sweep/retained.hpp); a valid one is the input of a resume or a trial
 // start. The session's compute-then-measure workflow rests on it.

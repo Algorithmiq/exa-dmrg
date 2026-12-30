@@ -342,23 +342,64 @@ std::string forecast_table(const std::vector<BondFit>& rows, const SweepForecast
     return out;
 }
 
-int plan_forecast(const SweepForecastIn& in, bool fwd, bool root, bool all) {
-    const std::vector<BondFit> rows = forecast_sweep(in, fwd);
+std::string misfit_warnings(const std::vector<BondFit>& rows, const SweepForecastIn& in) {
+    const double gib = 1073741824.0;
+    const std::size_t room_dev = plan_device_room(in.cap), room_host = plan_host_room(in.cap);
+    // " of <room>" after a peak, nothing for a room of 0
+    const auto of = [&](std::size_t room) {
+        char r[32] = "";
+        if (room > 0)
+            std::snprintf(r, sizeof r, " of %.1f", room / gib);
+        return std::string(r);
+    };
+    std::string out;
+    char buf[256];
+    for (const BondFit& r : rows) {
+        if (r.fits)
+            continue;
+        std::snprintf(buf,
+                      sizeof buf,
+                      "[mem-plan] warning: %s b=%d fits in no memory mode · device %.2f GiB%s · host %.2f GiB%s\n",
+                      r.fwd ? "fwd" : "bwd",
+                      r.b,
+                      r.device / gib,
+                      of(room_dev).c_str(),
+                      r.host / gib,
+                      of(room_host).c_str());
+        out += buf;
+    }
+    return out;
+}
+
+int report_forecast(const std::vector<BondFit>& rows,
+                    const SweepForecastIn& in,
+                    int strict,
+                    bool root,
+                    bool all,
+                    std::FILE* out) {
     int misfit = 0;
     for (const BondFit& r : rows)
         misfit += r.fits ? 0 : 1;
-    if (root)
-        std::fprintf(stderr, "%s", forecast_table(rows, in, all).c_str());
-    const bool stop = misfit > 0 && in.run->cfg.plan_strict == 1;
-    if (stop)
+    if (root) {
+        if (all)
+            std::fprintf(out, "%s", forecast_table(rows, in, true).c_str());
+        // before the stop below, whose message points at these lines
+        std::fprintf(out, "%s", misfit_warnings(rows, in).c_str());
+        std::fflush(out);
+    }
+    if (misfit > 0 && strict == 1)
         throw std::runtime_error("compop: " + std::to_string(misfit)
                                  + " bonds of the next sweep fit in no memory mode (see [mem-plan]); the run stops at "
                                    "the sweep boundary — COMPOP_PLAN_STRICT=0 runs on regardless");
     if (misfit > 0 && root)
-        std::fprintf(stderr,
+        std::fprintf(out,
                      "[mem-plan] warning: %d bonds fit in no memory mode (COMPOP_PLAN_STRICT=1 stops here)\n",
                      misfit);
     return misfit;
+}
+
+int plan_forecast(const SweepForecastIn& in, bool fwd, bool root, bool all) {
+    return report_forecast(forecast_sweep(in, fwd), in, in.run->cfg.plan_strict, root, all, stderr);
 }
 
 } // namespace compop

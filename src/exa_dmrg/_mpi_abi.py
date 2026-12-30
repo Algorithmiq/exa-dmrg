@@ -151,9 +151,9 @@ def mpi_abi() -> str:
         )
     except RuntimeError as error:
         msg = (
-            "exa_dmrg needs an MPI library, and mpi4py finds none. Install one from PyPI "
-            "(pip install mpich, or openmpi), load your site's MPI module, or point "
-            f"MPI4PY_LIBMPI at its libmpi.\n{error}"
+            "exa_dmrg needs an MPI library, and mpi4py finds none. Install one with the "
+            "system's package manager (apt install mpich, or brew install open-mpi), load "
+            f"your site's MPI module, or point MPI4PY_LIBMPI at its libmpi.\n{error}"
         )
         raise MPIUnavailableError(msg) from error
 
@@ -175,8 +175,8 @@ def choose(available: Sequence[str], abi: str) -> str:
         return abi
     msg = (
         f"mpi4py loads an MPI library of the {abi!r} ABI, but this exa_dmrg wheel has extensions "
-        f"for {', '.join(sorted(available))} only. Use an MPI of those (pip install mpich, or "
-        "openmpi), or build exa_dmrg from source against your MPI."
+        f"for {', '.join(sorted(available))} only. Use an MPI of those (from the system's "
+        "package manager or your site's module), or build exa_dmrg from source against your MPI."
     )
     raise MPIAbiMismatchError(msg)
 

@@ -14,11 +14,20 @@
 
 #pragma once
 
-namespace compop {
+// The fixtures of tests/data and their reference energies.
 
-// The engine's version string.
-inline const char* version() {
-    return "0.0.0-m0";
+#include <string>
+#include <string_view>
+
+namespace exa_dmrg_test {
+
+// The path of a file of tests/data. CMake defines the directory.
+inline std::string data_file(std::string_view name) {
+    return std::string(EXA_DMRG_TEST_DATA_DIR) + "/" + std::string(name);
 }
 
-} // namespace compop
+// PySCF FCI energies (hartree) of the fixtures.
+inline constexpr double fci_h2_sto3g = -1.137283834489;
+inline constexpr double fci_h4_sto3g = -2.166387448635;
+
+} // namespace exa_dmrg_test

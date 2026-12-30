@@ -38,6 +38,7 @@
 #include "compop/state/overlap.hpp"
 #include "compop/sweep/driver.hpp"
 #include "compop/sweep/retained.hpp"
+#include "compop/util/export.hpp"
 
 namespace compop {
 
@@ -48,7 +49,7 @@ namespace compop {
 // its exports and its saves stay in site order and record the order. The order is fixed for the
 // session's lifetime: 'fiedler' and an explicit order at construction, 'fiedler-mi' by its probe
 // at the first solve or resolve_order(). Rank 0's order is every rank's.
-class Session {
+class COMPOP_API Session {
 public:
     // System and computational parameters; the per-run ones belong to compute(). Activates the run's
     // communicator; above one rank, rank 0's integrals (and ecore) and reordering options become
@@ -223,6 +224,7 @@ public:
     bool converged() const { return converged_; }
 
     // Drop the retained MPS: frees the blocks/isometries and removes the OOC scratch directory.
+    // Works after the caller freed the session's communicator too.
     void cleanup();
     // Whether an MPS is retained.
     bool has_mps() const { return st_.valid(); }
@@ -232,8 +234,9 @@ public:
     bool can_restart(const RetainedKey& want) const;
 
 private:
-    struct Shared {}; // the integrals and options are already every rank's
-    Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, Shared);
+    // A session on comm, one of the engine's communicators, with integrals and options that are
+    // already every rank's.
+    Session(FCIDUMP fd, int n_elec, int two_sz, RunOptions opts, const Comm& comm);
     // Sets the chain order from the reorder options: 'fiedler' and an explicit order here, a
     // 'fiedler-mi' order stays open. Collective.
     void init_order();
@@ -267,7 +270,7 @@ private:
     FCIDUMP fd_; // in chain order
     RunOptions opts_;
     int n_elec_, two_sz_;
-    const Comm& comm_;       // the communicator of opts_.comm_f
+    Comm comm_;              // the engine's communicator for the caller's (opts_.comm), opts_.comm_id
     std::vector<int> order_; // site k holds orbital order_[k]; empty = the orbital order
     bool order_fixed_ = true;
     RetainedState st_;

@@ -13,14 +13,16 @@
 // limitations under the License.
 
 // Gate: the BlockVec block-sparse wavefunction type round-trips a QN-masked dense Ψ bit-for-bit,
-// and its sector dot/axpy/scal/norm match the dense operations.
-//
-// Usage: test_compop_blockvec <fcidump>
+// and its sector dot/axpy/scal/norm match the dense operations. H4 lossless: a fully-populated
+// target sector. N2: broad multi-sector coverage (capped blocks, thin fill, still exact).
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "compop/core/blocksparse.hpp" // sector_ranges
 #include "compop/core/blockvec.hpp"
@@ -29,15 +31,16 @@
 #include "compop/heff/comp.hpp"
 #include "compop/store/renorm_block.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
+using Catch::Matchers::WithinAbs;
 using dmrg_test::test_run;
 
 namespace {
-const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
-} // namespace
 
-namespace {
+const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
+
 std::vector<int> complement(int K, int lo, int hi) {
     std::vector<int> v;
     for (int o = 0; o < K; ++o)
@@ -87,20 +90,18 @@ DenseMatrix masked_random(const std::vector<SZ>& qsys, const std::vector<SZ>& qe
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
+TEST_CASE("the block-sparse wavefunctions round-trip a masked dense one and match its dot axpy and norm") {
+    const char* name = GENERATE("h4_sto3g.fcidump", "n2_sto3g.fcidump");
+    CAPTURE(name);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file(name));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const SZ target{fd.nelec, fd.ms2};
     const int Mmax = 24;
-    int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
+        CAPTURE(b);
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
         for (int p = 1; p <= b - 1; ++p)
             L = cap_block(grow_renorm(test_run(), L, p, ints, complement(K, 0, p), none), Mmax);
@@ -118,77 +119,42 @@ int main(int argc, char** argv) {
         unsigned long seed = 99173u + 7 * b;
         const DenseMatrix D = masked_random(qsys, qenv, target, seed);
         const DenseMatrix D2 = masked_random(qsys, qenv, target, seed);
-
-        const BlockVec v = BlockVec::from_dense(D, rowSecs, colSecs, target);
-        const BlockVec w = BlockVec::from_dense(D2, rowSecs, colSecs, target);
-
-        // (1) round-trip exact.
-        const double rt = maxdiff(v.to_dense(nr, nc), D);
-        // (2) dot matches dense.
-        const double ddot = std::fabs(dot(v, w) - dense_dot(D, D2));
-        // (3) axpy matches dense: y = v + 2.5 w.
-        BlockVec y = v;
-        axpy(y, 2.5, w);
-        DenseMatrix Dy = D;
+        DenseMatrix Dy = D; // y = v + 2.5 w
         for (std::size_t n = 0; n < Dy.data().size(); ++n)
             Dy.data()[n] += 2.5 * D2.data()[n];
-        const double daxpy = maxdiff(y.to_dense(nr, nc), Dy);
-        // (4) norm matches dense.
-        const double dnorm = std::fabs(norm(v) - std::sqrt(dense_dot(D, D)));
 
-        const long dense = static_cast<long>(nr) * nc;
-        std::printf("bond %d: %dx%d (%d sys-sec, %d env-sec)  roundtrip=%.1e dot=%.1e axpy=%.1e "
-                    "norm=%.1e  stored=%ld/%ld (%.1fx)\n",
-                    b,
-                    nr,
-                    nc,
-                    (int)rowSecs.size(),
-                    (int)colSecs.size(),
-                    rt,
-                    ddot,
-                    daxpy,
-                    dnorm,
-                    v.stored(),
-                    dense,
-                    dense / (double)std::max(1L, v.stored()));
-        if (rt != 0.0 || ddot > 1e-9 || daxpy > 1e-12 || dnorm > 1e-9)
-            ++failures;
+        {
+            INFO("BlockVec");
+            const BlockVec v = BlockVec::from_dense(D, rowSecs, colSecs, target);
+            const BlockVec w = BlockVec::from_dense(D2, rowSecs, colSecs, target);
+            CHECK(maxdiff(v.to_dense(nr, nc), D) == 0.0); // exact round trip
+            CHECK_THAT(dot(v, w), WithinAbs(dense_dot(D, D2), 1e-9));
+            BlockVec y = v;
+            axpy(y, 2.5, w);
+            CHECK(maxdiff(y.to_dense(nr, nc), Dy) <= 1e-12);
+            CHECK_THAT(norm(v), WithinAbs(std::sqrt(dense_dot(D, D)), 1e-9));
+        }
 
         // DotBlockVec: the dot-resolved representation over the L/R BLOCK sectors (the matvec form).
-        const int ML = nr / 4, MR = nc / 4;
-        std::vector<SZ> qLb(ML), qRb(MR);
-        for (int l = 0; l < ML; ++l)
-            qLb[l] = qsys[l * 4]; // block QN = dot-extended at c=0 (empty)
-        for (int r = 0; r < MR; ++r)
-            qRb[r] = qenv[r];
-        const std::vector<SecRange> Lsecs = sector_ranges(qLb);
-        const std::vector<SecRange> Rsecs = sector_ranges(qRb);
+        {
+            INFO("DotBlockVec");
+            const int ML = nr / 4, MR = nc / 4;
+            std::vector<SZ> qLb(ML), qRb(MR);
+            for (int l = 0; l < ML; ++l)
+                qLb[l] = qsys[l * 4]; // block QN = dot-extended at c=0 (empty)
+            for (int r = 0; r < MR; ++r)
+                qRb[r] = qenv[r];
+            const std::vector<SecRange> Lsecs = sector_ranges(qLb);
+            const std::vector<SecRange> Rsecs = sector_ranges(qRb);
 
-        const DotBlockVec dv = DotBlockVec::from_dense(u1, D, Lsecs, Rsecs, target);
-        const DotBlockVec dw = DotBlockVec::from_dense(u1, D2, Lsecs, Rsecs, target);
-        const double drt = maxdiff(dv.to_dense(u1, nr, nc), D);
-        const double dddot = std::fabs(dot(dv, dw) - dense_dot(D, D2));
-        DotBlockVec dy = dv;
-        axpy(dy, 2.5, dw);
-        const double ddaxpy = maxdiff(dy.to_dense(u1, nr, nc), Dy);
-        const double ddnorm = std::fabs(norm(dv) - std::sqrt(dense_dot(D, D)));
-        std::printf("        DotBlockVec (%d L-sec, %d R-sec): roundtrip=%.1e dot=%.1e axpy=%.1e "
-                    "norm=%.1e  stored=%ld\n",
-                    (int)Lsecs.size(),
-                    (int)Rsecs.size(),
-                    drt,
-                    dddot,
-                    ddaxpy,
-                    ddnorm,
-                    dv.stored());
-        if (drt != 0.0 || dddot > 1e-9 || ddaxpy > 1e-12 || ddnorm > 1e-9)
-            ++failures;
+            const DotBlockVec dv = DotBlockVec::from_dense(u1, D, Lsecs, Rsecs, target);
+            const DotBlockVec dw = DotBlockVec::from_dense(u1, D2, Lsecs, Rsecs, target);
+            CHECK(maxdiff(dv.to_dense(u1, nr, nc), D) == 0.0);
+            CHECK_THAT(dot(dv, dw), WithinAbs(dense_dot(D, D2), 1e-9));
+            DotBlockVec dy = dv;
+            axpy(dy, 2.5, dw);
+            CHECK(maxdiff(dy.to_dense(u1, nr, nc), Dy) <= 1e-12);
+            CHECK_THAT(norm(dv), WithinAbs(std::sqrt(dense_dot(D, D)), 1e-9));
+        }
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_blockvec: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }

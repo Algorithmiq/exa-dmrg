@@ -22,6 +22,7 @@ checked on the golden matrix (`harness.py predict`).
 """
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -101,6 +102,84 @@ class MemPrediction(unittest.TestCase):
             if r["bond"] >= 0 and r["predicted"] is not None and r["space"] == "device"
         }
         self.assertEqual(solving, predicted)
+
+
+# One small run on the device at a profiling level; stderr carries the [mem-plan] and [plan-shadow]
+# lines. Four half sweeps: the forecast runs after the second one
+_QUIET_RUN = """
+import sys
+import numpy as np
+from pyscf import ao2mo
+from pyscf.tools import fcidump
+from exa_dmrg import _core
+
+fcidump_path, scratch, profiling = sys.argv[1], sys.argv[2], int(sys.argv[3])
+d = fcidump.read(fcidump_path)
+norb = int(d["NORB"])
+s = _core.Dmrg(
+    np.ascontiguousarray(d["H1"]),
+    np.ascontiguousarray(ao2mo.restore(1, d["H2"], norb)),
+    float(d["ECORE"]),
+    int(d["NELEC"]),
+    int(d["MS2"]),
+    gpu=True,
+    profiling=profiling,
+    scratch_dir=scratch,
+)
+s.compute(100, 4, warmup_bond=16)
+s.cleanup()
+"""
+
+_HEADER = re.compile(r"^\[mem-plan\] device room ", re.MULTILINE)
+_SUMMARY = re.compile(r"^\[mem-plan\] \d+ bonds · ", re.MULTILINE)
+_TALLY = re.compile(
+    r"^\[plan-shadow\] rank \d+: \d+ decisions checked against the bond plans, (\d+) differ$",
+    re.MULTILINE,
+)
+
+
+def _plan_lines(err: str) -> str:
+    """The [mem-plan] and [plan-shadow] lines of stderr, for a failure message."""
+    return "\n".join(
+        line
+        for line in err.splitlines()
+        if line.startswith(("[mem-plan]", "[plan-shadow]"))
+    )
+
+
+@requires_engine
+class MemPlanOutput(unittest.TestCase):
+    """The summaries of the memory forecast and of the plan checks only at profiling level 2.
+
+    A rank whose plan decisions differ prints its tally at every level, so at the default level a
+    tally may appear, but only with at least one difference.
+    """
+
+    def _stderr(self, profiling: int) -> str:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run(  # noqa: S603 -- this interpreter, running a literal in this file
+                [sys.executable, "-c", _QUIET_RUN, FCIDUMP, tmp, str(profiling)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(out.returncode, 0, out.stderr[-2000:])
+        return out.stderr
+
+    def test_default_level_is_quiet(self) -> None:
+        err = self._stderr(0)
+        lines = _plan_lines(err)
+        self.assertIsNone(_HEADER.search(err), lines)
+        self.assertIsNone(_SUMMARY.search(err), lines)
+        for differ in _TALLY.findall(err):
+            self.assertGreaterEqual(int(differ), 1, lines)
+
+    def test_level_two_prints_the_summaries(self) -> None:
+        err = self._stderr(2)
+        lines = _plan_lines(err)
+        self.assertIsNotNone(_HEADER.search(err), lines)
+        self.assertIsNotNone(_SUMMARY.search(err), lines)
+        self.assertIsNotNone(_TALLY.search(err), lines)
 
 
 if __name__ == "__main__":

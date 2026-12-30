@@ -92,6 +92,8 @@ public:
     void save_r(int i);
     void free_l(int i);
     void free_r(int i);
+    // Waits for the pending async save of the block, before it is changed in place; a no-op in core.
+    void wait_saved(char side, int idx);
     void drop(char side, int i);
     // The shape of L[i] / R[i] when it was last saved (empty before): it outlives a paged-out copy.
     const BlockShape& shape(char side, int i) const;

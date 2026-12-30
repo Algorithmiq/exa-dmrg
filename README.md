@@ -43,7 +43,8 @@ only with `-DEXA_DMRG_BUILD_MPO=ON`, which `EXA_DMRG_BUILD_TESTS=ON just build` 
 ## Quick start (Python)
 
 ```python
-# pip install exa-dmrg (or exa-dmrg-cu12, exa-dmrg-cu13 for NVIDIA GPUs)
+# pip install "exa-dmrg==0.1.0b1" (or exa-dmrg-cu12, exa-dmrg-cu13 for NVIDIA GPUs), plus an MPI
+# library; the version is needed while PyPI has only pre-releases, drop it once 0.1.0 is out
 from exa_dmrg import Dmrg
 
 # h1e, g2e, ecore: active-space integrals (PySCF, chemist notation);
@@ -142,8 +143,8 @@ We use [uv] to manage environments and dependencies: install it following
 
 `uv sync` compiles the C++ extension in `cpp/`. You need a C++20 compiler (on macOS, the Xcode
 command line tools: `xcode-select --install`), MPI, OpenBLAS and OpenMP (`tools/packages/apt.txt`
-and `tools/packages/brew.txt` list the packages), and a CUDA toolkit for the GPU backend. Without
-one, or with `SKBUILD_CMAKE_DEFINE=EXA_DMRG_USE_CUDA=OFF`, the engine builds its CPU path only. The build
+and `tools/packages/brew.txt` list the packages), and a CUDA toolkit (12.9 or newer) for the GPU
+backend. Without one, or with `SKBUILD_CMAKE_DEFINE=EXA_DMRG_USE_CUDA=OFF`, the engine builds its CPU path only. The build
 gets CMake and Ninja from PyPI; to run the C++ tests without Python (`just test-cpp-debug`), install
 them. See [the C++ extension](https://docs.exa-dmrg.algorithmiq.tech/developer-guide/cpp) in the developer
 guide for the toolchains, the tests and the type stub.

@@ -17,123 +17,77 @@
 // EVERY nonzero entry of the four recoupling tables and of the adjoint factor.
 
 #include <cmath>
-#include <cstdio>
+#include <cstdlib>
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "compop/core/symmetry.hpp"
 #include "compop/core/wigner.hpp"
 #include "su2_ref.hpp"
-#include "test_util.hpp"
 
 using namespace compop;
+using Catch::Matchers::WithinAbs;
 
 namespace {
+
 const SymmetryRules& u1 = symmetry_rules(SymMode::U1);
 const SymmetryRules& su2 = symmetry_rules(SymMode::SU2);
+
+// The largest deviation from the oracle over the rows compared.
+struct Deviation {
+    double worst = 0.0;
+    int rows = 0;
+
+    void add(double got, double want) {
+        ++rows;
+        worst = std::fmax(worst, std::fabs(got - want));
+    }
+};
+
 } // namespace
 
-namespace {
-
-double worst = 0.0;
-int rows = 0;
-
-void cmp(double got, double want) {
-    ++rows;
-    worst = std::fmax(worst, std::fabs(got - want));
-}
-
-void symbols() {
-    su2ref::Value t;
-    t = su2ref::load("wigner.json");
-    for (const su2ref::Value& r : t["cg"].a())
-        cmp(clebsch_gordan(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    for (const su2ref::Value& r : t["six_j"].a())
-        cmp(wigner_6j(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    for (const su2ref::Value& r : t["nine_j"].a())
-        cmp(wigner_9j(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()),
-            r[9].d());
-    std::printf("  symbols: %d rows, worst deviation %.3e\n", rows, worst);
-    CHECK(rows > 1900);
-    CHECK(worst < 1e-13);
-}
-
-void scalars() {
-    struct Table {
-        const char* file;
-        int nargs;
-    };
-    const double before = worst;
-    su2ref::Value t;
-    t = su2ref::load("f1.json");
-    for (const su2ref::Value& r : t.a())
-        cmp(su2.f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()), r[9].d());
-    t = su2ref::load("f1_large.json");
-    {
-        double w = 0.0;
-        for (const su2ref::Value& r : t.a()) {
-            const double got =
-                su2.f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i());
-            cmp(got, r[9].d());
-            w = std::fmax(w, std::fabs(got - r[9].d()));
-        }
-        // Block spins of 2S ~ 60 with a small dot spin and small ranks: the shape the engine asks
-        // for. The 9j's inner sum stays short there, so full accuracy survives.
-        std::printf("  large-spin f1: worst deviation %.3e\n", w);
-        CHECK(w < 1e-13);
-    }
-    t = su2ref::load("f2.json");
-    for (const su2ref::Value& r : t.a())
-        cmp(su2.f2(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    t = su2ref::load("f3.json");
-    for (const su2ref::Value& r : t.a())
-        cmp(su2.f3(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    t = su2ref::load("f4.json");
-    for (const su2ref::Value& r : t.a())
-        cmp(su2.f4(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
-    t = su2ref::load("c_adj.json");
-    for (const su2ref::Value& r : t.a())
-        cmp(su2.c_adj(r[0].i(), r[1].i(), r[2].i()), r[3].d());
-    std::printf("  with the recoupling tables: %d rows, worst deviation %.3e\n", rows, worst);
-    CHECK(worst < 1e-13);
-    CHECK(worst >= before); // the tables were actually read
-
-    // In U1 mode the same calls are the identity scalar, whatever the labels.
-    CHECK(u1.f1(2, 1, 1, 1, 2, 1, 3, 3, 2) == 1.0);
-    CHECK(u1.f2(2, 1, 1, 2, 3, 1) == 1.0);
-    CHECK(u1.f3(2, 1, 1, 2, 3, 1) == 1.0);
-    CHECK(u1.f4(2, 1, 1, 2, 3, 1) == 1.0);
-    CHECK(u1.c_adj(2, 1, 1) == 1.0);
-}
-
-void properties() {
-    // Orthogonality of the Clebsch-Gordan coefficients: Σ_{m1 m2} <j1 m1; j2 m2|J M>² = 1.
+TEST_CASE("the Clebsch-Gordan coefficients are normalized") {
+    // sum over m1 m2 of <j1 m1; j2 m2|J M>^2 = 1
     for (int j1 = 0; j1 <= 5; ++j1)
         for (int j2 = 0; j2 <= 5; ++j2)
             for (int J = std::abs(j1 - j2); J <= j1 + j2; J += 2)
                 for (int M = -J; M <= J; M += 2) {
+                    CAPTURE(j1, j2, J, M);
                     double s = 0.0;
                     for (int m1 = -j1; m1 <= j1; m1 += 2)
                         for (int m2 = -j2; m2 <= j2; m2 += 2) {
                             const double c = clebsch_gordan(j1, m1, j2, m2, J, M);
                             s += c * c;
                         }
-                    CHECK_CLOSE(s, 1.0, 1e-12);
+                    CHECK_THAT(s, WithinAbs(1.0, 1e-12));
                 }
-    // Condon-Shortley: <j1 j1; j2 (J-j1)|J J> > 0.
+}
+
+TEST_CASE("the Clebsch-Gordan coefficients follow the Condon-Shortley phase") {
+    // <j1 j1; j2 (J-j1)|J J> > 0
     for (int j1 = 1; j1 <= 6; ++j1)
         for (int j2 = 1; j2 <= 6; ++j2)
-            for (int J = std::abs(j1 - j2); J <= j1 + j2; J += 2)
+            for (int J = std::abs(j1 - j2); J <= j1 + j2; J += 2) {
+                CAPTURE(j1, j2, J);
                 CHECK(clebsch_gordan(j1, j1, j2, J - j1, J, J) > 0.0);
-    // The 6j symmetry under column exchange, and one closed form:
-    //   {a b c; 0 c b} = (-1)^(a+b+c) / sqrt((2b+1)(2c+1)).
+            }
+}
+
+TEST_CASE("the 6j symbols have the column symmetry and the closed form with a zero") {
+    // {a b c; 0 c b} = (-1)^(a+b+c) / sqrt((2b+1)(2c+1))
     for (int a = 0; a <= 6; ++a)
         for (int b = 0; b <= 6; ++b)
             for (int c = std::abs(a - b); c <= a + b; c += 2) {
-                CHECK_CLOSE(wigner_6j(a, b, c, 0, c, b),
-                            (((a + b + c) / 2) & 1 ? -1.0 : 1.0) / std::sqrt((b + 1.0) * (c + 1.0)),
-                            1e-12);
-                CHECK_CLOSE(wigner_6j(a, b, c, 3, 2, 1), wigner_6j(b, a, c, 2, 3, 1), 1e-12);
+                CAPTURE(a, b, c);
+                CHECK_THAT(wigner_6j(a, b, c, 0, c, b),
+                           WithinAbs((((a + b + c) / 2) & 1 ? -1.0 : 1.0) / std::sqrt((b + 1.0) * (c + 1.0)), 1e-12));
+                CHECK_THAT(wigner_6j(a, b, c, 3, 2, 1), WithinAbs(wigner_6j(b, a, c, 2, 3, 1), 1e-12));
             }
-    // A 9j whose last entry is zero collapses to a 6j (the zero forces j3 = j6 and j7 = j8):
+}
+
+TEST_CASE("a 9j symbol with a zero entry collapses to a 6j") {
+    // The zero forces j3 = j6 and j7 = j8:
     //   {j1 j2 j3; j4 j5 j3; j7 j7 0} = (-1)^(j2+j3+j4+j7) 6j{j1 j2 j3; j5 j4 j7}
     //                                   / sqrt((2j3+1)(2j7+1)).
     for (int j1 = 0; j1 <= 4; ++j1)
@@ -146,29 +100,94 @@ void properties() {
                         for (int j7 = 0; j7 <= 4; ++j7) {
                             if (!triangle(j1, j4, j7) || !triangle(j2, j5, j7))
                                 continue;
-                            CHECK_CLOSE(wigner_9j(j1, j2, j3, j4, j5, j3, j7, j7, 0),
-                                        (((j2 + j3 + j4 + j7) / 2) & 1 ? -1.0 : 1.0) * wigner_6j(j1, j2, j3, j5, j4, j7)
-                                            / std::sqrt((j3 + 1.0) * (j7 + 1.0)),
-                                        1e-12);
+                            CAPTURE(j1, j2, j3, j4, j5, j7);
+                            CHECK_THAT(
+                                wigner_9j(j1, j2, j3, j4, j5, j3, j7, j7, 0),
+                                WithinAbs((((j2 + j3 + j4 + j7) / 2) & 1 ? -1.0 : 1.0)
+                                              * wigner_6j(j1, j2, j3, j5, j4, j7) / std::sqrt((j3 + 1.0) * (j7 + 1.0)),
+                                          1e-12));
                         }
                     }
-    // Structural zeros, unfiltered arguments allowed.
+}
+
+TEST_CASE("the symbols are zero outside the selection rules") {
+    // unfiltered arguments allowed
     CHECK(clebsch_gordan(1, 1, 1, 1, 1, 2) == 0.0);
     CHECK(clebsch_gordan(1, 1, 1, 1, 4, 2) == 0.0);
     CHECK(clebsch_gordan(2, 4, 2, 0, 2, 4) == 0.0);
     CHECK(wigner_6j(1, 1, 1, 1, 1, 1) == 0.0);
     CHECK(wigner_9j(1, 1, 1, 1, 1, 1, 1, 1, 1) == 0.0);
-    // <0 0; j m | j m> = 1.
-    for (int j = 0; j <= 6; ++j)
-        for (int m = -j; m <= j; m += 2)
-            CHECK_CLOSE(clebsch_gordan(0, 0, j, m, j, m), 1.0, 1e-14);
 }
 
-} // namespace
+TEST_CASE("coupling to spin zero is the identity") {
+    // <0 0; j m | j m> = 1
+    for (int j = 0; j <= 6; ++j)
+        for (int m = -j; m <= j; m += 2) {
+            CAPTURE(j, m);
+            CHECK_THAT(clebsch_gordan(0, 0, j, m, j, m), WithinAbs(1.0, 1e-14));
+        }
+}
 
-int main() {
-    properties();
-    symbols();
-    scalars();
-    return dmrg_test::summary();
+TEST_CASE("the symbols equal the oracle's exact values") {
+    const su2ref::Value t = su2ref::load("wigner.json");
+    Deviation d;
+    for (const su2ref::Value& r : t["cg"].a())
+        d.add(clebsch_gordan(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    for (const su2ref::Value& r : t["six_j"].a())
+        d.add(wigner_6j(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    for (const su2ref::Value& r : t["nine_j"].a())
+        d.add(wigner_9j(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()),
+              r[9].d());
+    CAPTURE(d.rows, d.worst);
+    CHECK(d.rows > 1900);
+    CHECK(d.worst < 1e-13);
+}
+
+TEST_CASE("the recoupling scalars equal the oracle's exact values") {
+    Deviation d;
+    su2ref::Value t = su2ref::load("f1.json");
+    CHECK(t.size() > 0);
+    for (const su2ref::Value& r : t.a())
+        d.add(su2.f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()),
+              r[9].d());
+    t = su2ref::load("f2.json");
+    CHECK(t.size() > 0);
+    for (const su2ref::Value& r : t.a())
+        d.add(su2.f2(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    t = su2ref::load("f3.json");
+    CHECK(t.size() > 0);
+    for (const su2ref::Value& r : t.a())
+        d.add(su2.f3(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    t = su2ref::load("f4.json");
+    CHECK(t.size() > 0);
+    for (const su2ref::Value& r : t.a())
+        d.add(su2.f4(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i()), r[6].d());
+    t = su2ref::load("c_adj.json");
+    CHECK(t.size() > 0);
+    for (const su2ref::Value& r : t.a())
+        d.add(su2.c_adj(r[0].i(), r[1].i(), r[2].i()), r[3].d());
+    CAPTURE(d.rows, d.worst);
+    CHECK(d.worst < 1e-13);
+}
+
+TEST_CASE("f1 keeps its accuracy at large block spins") {
+    // Block spins of 2S ~ 60 with a small dot spin and small ranks: the shape the engine asks for.
+    // The 9j's inner sum stays short there, so full accuracy survives.
+    const su2ref::Value t = su2ref::load("f1_large.json");
+    Deviation d;
+    for (const su2ref::Value& r : t.a())
+        d.add(su2.f1(r[0].i(), r[1].i(), r[2].i(), r[3].i(), r[4].i(), r[5].i(), r[6].i(), r[7].i(), r[8].i()),
+              r[9].d());
+    CAPTURE(d.rows, d.worst);
+    CHECK(d.rows > 0);
+    CHECK(d.worst < 1e-13);
+}
+
+TEST_CASE("in U(1) mode the recoupling scalars are one") {
+    // whatever the labels
+    CHECK(u1.f1(2, 1, 1, 1, 2, 1, 3, 3, 2) == 1.0);
+    CHECK(u1.f2(2, 1, 1, 2, 3, 1) == 1.0);
+    CHECK(u1.f3(2, 1, 1, 2, 3, 1) == 1.0);
+    CHECK(u1.f4(2, 1, 1, 2, 3, 1) == 1.0);
+    CHECK(u1.c_adj(2, 1, 1) == 1.0);
 }

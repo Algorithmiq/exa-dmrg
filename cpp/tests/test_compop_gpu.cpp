@@ -13,17 +13,16 @@
 // limitations under the License.
 
 // Gate: the device-resident block-sparse executor GpuExecutor reproduces the CPU block-sparse complementary-operator
-// matvec apply_bs to FP64 roundoff (<1e-10) on real renormalized bonds, including
+// matvec apply_bs to FP64 roundoff (<1e-10) on real renormalized bonds of N2/STO-3G, including
 // multi-chunk / multi-Δq Q (the colored beta=1 accumulation + atomicAdd reduction must be correct).
-// Skips itself cleanly when no CUDA device is present, so CPU-only / cloud-without-GPU runs stay green.
-//
-// Usage: test_compop_gpu <fcidump>
+// Skips without a CUDA device.
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/backend/gpu_runtime.hpp" // gpu_available()
 #include "compop/core/fcidump.hpp"
@@ -33,6 +32,7 @@
 #include "compop/store/renorm_block.hpp"
 #include "compop/store/residency.hpp"
 #include "test_run.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 using dmrg_test::test_run;
@@ -68,16 +68,21 @@ RenormBlock cap_block(RenormBlock blk, int Mmax) {
     return truncate_block(u1, blk, C);
 }
 
-double gpu_diff(int K,
-                const RenormBlock& Lb,
-                int c1,
-                const RenormBlock& Rb,
-                int c2,
-                const Integrals& ints,
-                int nel,
-                int sz,
-                unsigned long seed,
-                bool sys_normal) {
+// The largest deviations from apply_bs of the device paths, and of the shell diagonal.
+struct Deviations {
+    double upload, ctx, shell, diag;
+};
+
+Deviations gpu_diff(int K,
+                    const RenormBlock& Lb,
+                    int c1,
+                    const RenormBlock& Rb,
+                    int c2,
+                    const Integrals& ints,
+                    int nel,
+                    int sz,
+                    unsigned long seed,
+                    bool sys_normal) {
     const DenseMatrix none;
     const RenormBlock SS = grow_renorm(test_run(), Lb, c1, ints, complement(K, 0, c1), none);
     const RenormBlock EE = grow_renorm_left(test_run(), Rb, c2, ints, complement(K, c2, K - 1), none);
@@ -150,28 +155,21 @@ double gpu_diff(int K,
     const double d_diag =
         maxdiff(fbS.diagonal().to_dense(u1, 4 * fbS.ML, 4 * fbS.MR), fb.diagonal().to_dense(u1, 4 * fb.ML, 4 * fb.MR));
 
-    return std::max({d_up, d_ctx, d_shell, d_diag});
+    return {d_up, d_ctx, d_shell, d_diag};
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::printf("usage: %s <fcidump>\n", argv[0]);
-        return 2;
-    }
-    if (!gpu_available()) {
-        std::printf("SKIP: test_compop_gpu (no CUDA device)\n");
-        return 0;
-    }
+TEST_CASE("the device executor reproduces apply_bs at every bond", "[gpu]") {
+    if (!gpu_available())
+        EXA_DMRG_SKIP("no CUDA device");
     // Single-thread BLAS so the CPU CompMatvec reference is deterministic (matrix.hpp contract).
     setenv("OMP_NUM_THREADS", "1", 1);
     setenv("MKL_NUM_THREADS", "1", 1);
-    const FCIDUMP fd = read_fcidump(argv[1]);
+    const FCIDUMP fd = read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
     const int K = fd.norb;
     const Integrals ints{&fd};
     const DenseMatrix none;
     const int Mmax = 24;
-    int failures = 0;
 
     for (int b = 1; b <= K - 3; ++b) {
         RenormBlock L = init_renorm_block(u1, 0, ints, complement(K, 0, 0));
@@ -183,24 +181,13 @@ int main(int argc, char** argv) {
 
         // Both 2-index decompositions (sys_normal true = NC: comp-P/Q on env; false = CN: comp-P/Q on sys)
         // yield the same H → same σ, and exercise the env- vs sys-side comp-P/Q device forming respectively.
-        const double dNC = gpu_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 12345u + b, /*sys_normal=*/true);
-        const double dCN = gpu_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 12345u + b, /*sys_normal=*/false);
-        const double d = std::max(dNC, dCN);
-        std::printf("bond %d: Ldim %d Rdim %d  max|GpuExecutor − apply_bs| = %.3e (NC %.1e CN %.1e)\n",
-                    b,
-                    L.dim(),
-                    Rb.dim(),
-                    d,
-                    dNC,
-                    dCN);
-        if (d >= 1e-10 || !std::isfinite(d))
-            ++failures;
+        for (const bool sys_normal : {true, false}) {
+            CAPTURE(b, L.dim(), Rb.dim(), sys_normal);
+            const Deviations d = gpu_diff(K, L, b, Rb, b + 1, ints, fd.nelec, fd.ms2, 12345u + b, sys_normal);
+            CHECK(d.upload < 1e-10);
+            CHECK(d.ctx < 1e-10);
+            CHECK(d.shell < 1e-10);
+            CHECK(d.diag < 1e-10);
+        }
     }
-
-    if (failures == 0) {
-        std::printf("test_compop_gpu: OK\n");
-        return 0;
-    }
-    std::printf("FAIL\n");
-    return 1;
 }

@@ -14,23 +14,24 @@
 
 // Gate: the 2D distribution's grid. At every rank count a setting the grid cannot honour stops the
 // run on every rank with the reason, a grid of one column runs bit-identical to 1D, and a grid of
-// two columns and the default grid reach the lossless energy. At an even rank count the sums and
+// two columns and the default grid reach the lossless energy (H4/STO-3G). At an even rank count the sums and
 // gathers on the rows and columns of the two-column grid, on the host and on the device, equal the
 // ones taken from an all-gather over every rank. The P/Q and comp-S forming of the columns (and the
 // 1D P/Q reduce-scatter onto the owners) agrees with the 1D forming at roundoff on the lossless
-// system and on a nearly lossless one, and within the band on a truncated one, also with the
+// system and on a nearly lossless one, and within the band on a truncated one (N2/STO-3G), also with the
 // forming's slabs forced small and, for the comp-S, with every key split. The matvec by cells
 // agrees with 1D the same way, with whole sectors and with the sectors in row ranges.
 //
-// Usage: test_compop_dist2d <fcidump> <fci_energy> [<second fcidump>]
+// The multi-rank gates run every case on every rank, so every check is the verdict of all the ranks.
 
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <string>
 #include <vector>
+
+#include <catch2/catch_test_macros.hpp>
 
 #include "compop/backend/gpu_runtime.hpp"
 #include "compop/backend/transfer.hpp"
@@ -39,18 +40,25 @@
 #include "compop/core/symmetry.hpp"
 #include "compop/dist/distribution.hpp"
 #include "compop/sweep/driver.hpp"
+#include "test_support.hpp"
 
 using namespace compop;
 
 namespace {
 
-int g_fail = 0;
+// true when `ok` holds on every rank
+bool on_all_ranks(bool ok) {
+    int all = ok ? 1 : 0;
+    compop_allreduce_min(all);
+    return all != 0;
+}
 
+// A check that every rank reaches: the verdict of all the ranks, with this rank's own in the report.
 void check(bool ok, const std::string& what) {
-    if (!ok) {
-        std::printf("  rank %d FAIL: %s\n", compop_mpi().rank, what.c_str());
-        ++g_fail;
-    }
+    const int rank = compop_mpi().rank;
+    INFO(what);
+    CAPTURE(rank, ok);
+    CHECK(on_all_ranks(ok));
 }
 
 RunResult solve(const FCIDUMP& fd,
@@ -113,14 +121,6 @@ void pq_columns(const FCIDUMP& fd, int max_bond, double tol, const char* what) {
             check(std::fabs(de) <= tol,
                   std::string(what) + ", " + c.name + (chunk ? ", small slabs" : "") + ": dE vs 1D "
                       + std::to_string(de));
-            if (compop_mpi().root())
-                std::printf("  %s, %s%s: %.12f (dE vs 1D %.1e)\n",
-                            what,
-                            c.name,
-                            chunk ? ", small slabs" : "",
-                            r.energy,
-                            de);
-            std::fflush(stdout);
         }
     }
 }
@@ -140,13 +140,6 @@ void s_split_columns(const FCIDUMP& fd, int max_bond, double tol, const char* wh
             check(std::fabs(de) <= tol,
                   std::string(what) + ", S split, dist2d_cols " + std::to_string(cols) + (chunk ? ", small slabs" : "")
                       + ": dE vs 1D " + std::to_string(de));
-            if (compop_mpi().root())
-                std::printf("  %s, S split, dist2d_cols %d%s: %.12f (dE vs 1D %.1e)\n",
-                            what,
-                            cols,
-                            chunk ? ", small slabs" : "",
-                            r.energy,
-                            de);
         }
     }
 }
@@ -213,8 +206,6 @@ void expect_stop(const FCIDUMP& fd, int dist2d, int cols, SymMode sym, const cha
     check(why.find(want) != std::string::npos,
           "dist2d " + std::to_string(dist2d) + " cols " + std::to_string(cols) + ": expected a stop naming '" + want
               + "', got '" + why + "'");
-    if (compop_mpi().root())
-        std::printf("  stops: %s\n", why.c_str());
 }
 
 // The world ranks of this rank's axis, in the axis order.
@@ -274,21 +265,23 @@ void axis_collectives(const Distribution& d, bool device) {
     }
 }
 
+FCIDUMP h4() {
+    return read_fcidump(exa_dmrg_test::data_file("h4_sto3g.fcidump"));
+}
+
+FCIDUMP n2() {
+    return read_fcidump(exa_dmrg_test::data_file("n2_sto3g.fcidump"));
+}
+
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc < 3) {
-        std::printf("usage: %s <fcidump> <fci> [<second fcidump>]\n", argv[0]);
-        return 2;
-    }
-    const FCIDUMP fd = read_fcidump(argv[1]);
-    const double fci = std::atof(argv[2]);
-    const int np = compop_mpi().size;
-    const bool root = compop_mpi().root();
-
+TEST_CASE("the cells cut every sector into contiguous ranges", "[long]") {
     cut_checks();
+}
 
-    // A setting the grid cannot honour.
+TEST_CASE("a setting the grid cannot honour stops the run with the reason", "[long]") {
+    const FCIDUMP fd = h4();
+    const int np = compop_mpi().size;
     expect_stop(fd, 1, np + 1, SymMode::U1, "is not a multiple of");
     expect_stop(fd, 1, -1, SymMode::U1, "dist2d_cols = -1");
     expect_stop(fd, 3, 0, SymMode::U1, "dist2d = 3");
@@ -304,61 +297,70 @@ int main(int argc, char** argv) {
               "dist2d_ranges 3: expected a stop, got '" + why + "'");
     }
     expect_stop(fd, 1, 0, SymMode::SU2, "su2");
+}
 
-    // One column: the 1D run bit for bit (truncated, so the bases depend on every number).
+// Truncated, so the bases depend on every number.
+TEST_CASE("one column is the 1D run bit for bit", "[long]") {
+    const FCIDUMP fd = h4();
     const RunResult one = solve(fd, 8, 0, 0);
     const RunResult col1 = solve(fd, 8, 1, 1);
+    CAPTURE(one.energy, col1.energy, one.discarded, col1.discarded);
     check(col1.energy == one.energy && col1.discarded == one.discarded && col1.sweep_energies == one.sweep_energies,
           "one column differs from 1D");
-    if (root)
-        std::printf("  M=8: 1D %.12f, one column %.12f (dE %.1e), discarded %.3e\n",
-                    one.energy,
-                    col1.energy,
-                    col1.energy - one.energy,
-                    one.discarded);
+}
 
-    // Two columns and the default columns, lossless.
+TEST_CASE("two columns and the default columns reach the lossless energy", "[long]") {
+    const FCIDUMP fd = h4();
     std::vector<int> grids = {0};
-    if (np % 2 == 0)
+    if (compop_mpi().size % 2 == 0)
         grids.push_back(2);
     for (const int cols : grids) {
         const double e = solve(fd, 64, 1, cols).energy;
-        check(std::fabs(e - fci) < 1e-9, "dist2d_cols " + std::to_string(cols) + " misses the lossless energy");
-        if (root)
-            std::printf("  lossless, dist2d_cols %d: %.12f (dE %.1e)\n", cols, e, e - fci);
+        CAPTURE(cols, e, e - exa_dmrg_test::fci_h4_sto3g);
+        check(std::fabs(e - exa_dmrg_test::fci_h4_sto3g) < 1e-9,
+              "dist2d_cols " + std::to_string(cols) + " misses the lossless energy");
     }
+}
 
-    // The P/Q forming of the columns: lossless and nearly lossless at roundoff, truncated within a
-    // band wider than the change a different slab budget alone makes to the 1D energy at M = 64.
+// The P/Q forming of the columns: lossless and nearly lossless at roundoff, truncated within a band
+// wider than the change a different slab budget alone makes to the 1D energy at M = 64.
+TEST_CASE("the forming of the columns equals the 1D forming on lossless H4", "[long]") {
+    const FCIDUMP fd = h4();
     pq_columns(fd, 64, 1e-12, "lossless");
-    if (np > 1)
+    if (compop_mpi().size > 1)
         s_split_columns(fd, 64, 1e-12, "lossless");
-    if (argc > 3) {
-        const FCIDUMP tr = read_fcidump(argv[3]);
-        pq_columns(tr, 160, 1e-11, "N2 M=160");
-        pq_columns(tr, 64, 1e-3, "N2 M=64");
-        if (np > 1)
-            s_split_columns(tr, 160, 1e-11, "N2 M=160");
-    }
+}
 
-    // The axis collectives of the two-column grid, on the communicators the run above used.
-    if (np % 2 == 0) {
-        Dist2D d(symmetry_rules(SymMode::U1), compop_mpi(), 2);
-        d.open_device_axes();
-        if (root)
-            std::printf("  %s\n", d.describe().c_str());
-        axis_collectives(d, false);
-        int device = gpu_available() ? 1 : 0;
-        compop_allreduce_min(device);
-        if (device)
-            axis_collectives(d, true);
-        else if (root)
-            std::printf("  no device on every rank: the device collectives are not run\n");
-    }
+TEST_CASE("the forming of the columns equals the 1D forming on N2 at M = 160", "[long]") {
+    const FCIDUMP tr = n2();
+    pq_columns(tr, 160, 1e-11, "N2 M=160");
+    if (compop_mpi().size > 1)
+        s_split_columns(tr, 160, 1e-11, "N2 M=160");
+}
 
-    int fail = g_fail;
-    compop_allreduce_max(fail);
-    if (root)
-        std::printf(fail ? "FAIL\n" : "test_compop_dist2d: OK (np %d)\n", np);
-    return fail ? 1 : 0;
+TEST_CASE("the forming of the columns stays within the band of the 1D forming on N2 at M = 64", "[long]") {
+    pq_columns(n2(), 64, 1e-3, "N2 M=64");
+}
+
+// The axis collectives of the two-column grid.
+TEST_CASE("the row and column sums and gathers on the host equal the world all-gather", "[long][mpi]") {
+    if (compop_mpi().size % 2 != 0)
+        EXA_DMRG_SKIP("needs an even number of ranks");
+    Dist2D d(symmetry_rules(SymMode::U1), compop_mpi(), 2);
+    d.open_device_axes();
+    INFO(d.describe());
+    axis_collectives(d, false);
+}
+
+TEST_CASE("the row and column sums and gathers on the device equal the world all-gather", "[long][mpi][gpu]") {
+    if (compop_mpi().size % 2 != 0)
+        EXA_DMRG_SKIP("needs an even number of ranks");
+    int device = gpu_available() ? 1 : 0;
+    compop_allreduce_min(device);
+    if (!device)
+        EXA_DMRG_SKIP("no CUDA device on every rank");
+    Dist2D d(symmetry_rules(SymMode::U1), compop_mpi(), 2);
+    d.open_device_axes();
+    INFO(d.describe());
+    axis_collectives(d, true);
 }

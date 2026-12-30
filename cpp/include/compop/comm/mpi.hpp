@@ -16,29 +16,41 @@
 // on all ranks of the active communicator. With a single-rank communicator the collectives below
 // do nothing or copy their input, and the engine behaves exactly like a serial build.
 //
-// The communicator crosses this API as the Fortran handle (MPI_Comm_c2f / mpi4py's comm.py2f())
-// so that <mpi.h> stays encapsulated in mpi.cpp — public headers and CUDA translation units
-// never include it.
+// The communicator crosses this API as an opaque MpiComm, which only the MPI layer
+// (mpi_layer.hpp) reads, so that public headers and CUDA translation units never include <mpi.h>.
 //
 // Lockstep contract: all ranks call the collectives below in the same order.
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "compop/util/export.hpp"
+
 namespace compop {
 
-// The communicator a run executes on: this rank, the number of ranks and the communicator's
-// Fortran handle.
+// An MPI communicator as the engine holds it: the bits of an MPI_Comm, an integer in MPICH's ABI and
+// a pointer in Open MPI's. Only the MPI layer reads it.
+enum class MpiComm : std::uintptr_t {};
+
+// The engine's number for one of its communicators, which no other communicator of the process
+// gets, even after this one is freed.
+enum class CommId : unsigned long long {};
+
+// The communicator a run executes on: this rank, the number of ranks, the communicator and the
+// engine's number for it.
 struct Comm {
     int rank = 0;
     int size = 1;
-    long handle = -1;
+    MpiComm handle{};
+    CommId id{};
     bool root() const { return rank == 0; }
     // The communicator of the ranks that pass the same color, ordered by key, then by their rank in
     // this one. Collective over this communicator; it computes the new one's node topology. The
-    // result stays valid for the life of the process.
+    // result lives until this one is freed, or until MPI_Finalize.
     const Comm& split(int color, int key) const;
 };
 
@@ -47,20 +59,32 @@ struct Comm {
 // when nothing was set — a plain C++ test binary run without mpirun becomes a 1-rank world (serial
 // behaviour). The collectives, the node topology and the device collectives run on it unless a
 // call names another communicator.
-const Comm& compop_mpi();
+COMPOP_API const Comm& compop_mpi();
 
-// The communicator comm_f, ready for runs: comm_f is the Fortran handle (mpi4py comm.py2f()); < 0
-// is MPI_COMM_WORLD. Initializes MPI (MPI_THREAD_FUNNELED) if the process has not done so (mpi4py
-// usually has); MPI_Finalize is registered atexit only when the init was ours. Collective over the
-// communicator the first time: it computes its node topology.
-const Comm& compop_mpi_open(long comm_f);
-// The same, and the communicator of this process outside runs and scopes from now on.
-const Comm& compop_mpi_set(long comm_f);
+// The engine's communicator for the caller's comm (std::nullopt: MPI_COMM_WORLD), ready for runs.
+// The engine runs on a duplicate (MPI_Comm_dup) of a communicator the caller made, cached on the
+// caller's with an MPI attribute: when the caller frees theirs, the engine frees the duplicate, the
+// communicators split from it and their state, and a Comm of them no longer opens a CommScope. At
+// MPI_Finalize it frees every communicator it made that is left, splits of MPI_COMM_WORLD too.
+// MPI_COMM_WORLD and MPI_COMM_SELF, which nobody frees, are used as they are, and a communicator of
+// the engine (a Comm's handle) stands for itself.
+// Initializes MPI (MPI_THREAD_FUNNELED) if the process has not done so (mpi4py usually has);
+// MPI_Finalize is registered atexit only when the init was ours. Collective over the communicator
+// the first time: it duplicates it and computes its node topology.
+const Comm& compop_mpi_open(std::optional<MpiComm> comm);
+// The engine's communicator with this id, ready for runs. Throws std::runtime_error when
+// it was freed, on every rank of it alike: its handle may stand for a new communicator by then, its id
+// never does.
+const Comm& compop_mpi_open(CommId id);
+// The same, and the communicator of this process outside runs and scopes from now on, until it is
+// freed.
+COMPOP_API const Comm& compop_mpi_set(std::optional<MpiComm> comm);
 
 // This process alone (MPI_COMM_SELF).
 const Comm& compop_mpi_self();
 
-// Makes `comm` the active communicator outside a run for the scope's lifetime.
+// Makes `comm` the active communicator outside a run for the scope's lifetime. Throws
+// std::runtime_error when comm was freed, on every rank of it alike: the free was collective.
 class CommScope {
 public:
     explicit CommScope(const Comm& comm);
@@ -182,7 +206,7 @@ void compop_gather_double(const double* send, int n, double* recv, int root = 0,
 // OpenMPI's MPIX_Query_cuda_support), so the device Davidson passes its σ / Krylov buffers
 // straight into the collectives instead of staging through the host. Config::device_mpi
 // overrides (-1 auto, 0 force staging, 1 force device pointers).
-bool compop_mpi_gpu_aware();
+COMPOP_API bool compop_mpi_gpu_aware();
 
 // Bootstrap the NCCL device-collective comm over the active communicator. The ranks first agree
 // that the ranks of every node hold distinct cards (by PCI bus id); then rank 0 generates the
@@ -208,6 +232,6 @@ bool compop_nccl_node_comm_split(int color, int key);
 // Why the device collectives are not on NCCL — "" when they are, or when it was never attempted
 // (1 rank, no GPU, COMPOP_DEVICE_MPI=0). Rank-local observation; distinguishes a shared card
 // from an init failure, which is what a gate needs to tell a regression from an unwilling host.
-const char* compop_nccl_skip_reason();
+COMPOP_API const char* compop_nccl_skip_reason();
 
 } // namespace compop

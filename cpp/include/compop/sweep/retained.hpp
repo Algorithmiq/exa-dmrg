@@ -86,6 +86,10 @@ struct RetainedState {
     std::vector<int> order;
     // Whether the state describes a chain (K > 0).
     bool valid() const { return K > 0; }
+    // Empties the state and removes the scratch directory. The front-end goes before the pager: a
+    // run that converged may leave a prefetch behind, which still reads through the pager. Assigning
+    // an empty state instead would destroy the pager first.
+    void drop();
     // What the state describes, with at least one root.
     RetainedKey key() const { return RetainedKey{K, n_elec, two_sz, sym, uhf, order, std::max(psi.nroots(), 1)}; }
 };

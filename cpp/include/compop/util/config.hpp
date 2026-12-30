@@ -21,6 +21,8 @@
 #include <cstddef> // std::size_t — the forming budget helper below
 #include <string>
 #include <vector>
+
+#include "compop/util/export.hpp"
 namespace compop {
 
 struct Config {
@@ -249,9 +251,9 @@ struct ConfigField {
     ConfigType type;
     std::size_t offset;
 };
-const ConfigField* config_fields(std::size_t* count);
-const ConfigField* config_field(const char* name); // nullptr when no field has this name
-std::string config_env_name(const ConfigField& f);
+COMPOP_API const ConfigField* config_fields(std::size_t* count);
+COMPOP_API const ConfigField* config_field(const char* name); // nullptr when no field has this name
+COMPOP_API std::string config_env_name(const ConfigField& f);
 
 // Environment variables the engine reads besides the Config fields (run options, scratch,
 // diagnostics), so that the check below knows every COMPOP_* name.

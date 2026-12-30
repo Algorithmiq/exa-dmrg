@@ -635,6 +635,19 @@ void BondOps::shape_of(int b, const StateBlock& psi, BondShape& s) {
     block_shapes(b, 0, Lb, Rb, s);
 }
 
+void BondOps::open_host_windows(int b) {
+    // The window changes the block in place: the grow source was saved at the previous
+    // bond, and that async save may still be reading it.
+    if (b != 0) {
+        store_.wait_saved('L', b - 1);
+        compop_hydrate_cd(ctx_, ensure_l(b - 1), /*force_host=*/!use_gpu_);
+    }
+    if (b != K_ - 2) {
+        store_.wait_saved('R', b + 2);
+        compop_hydrate_cd(ctx_, ensure_r(b + 2), /*force_host=*/!use_gpu_);
+    }
+}
+
 // Builds the two-site problem at bond b: the four-operator matvec,
 // build-once/apply-many, batched per-symmetry-block O^R / O^L GEMMs, no 4M materialization. Edge
 // bonds use the vacuum boundary block, so every bond runs through this one path. Dynamic NC/CN:
@@ -663,12 +676,8 @@ void BondOps::build(int b, int grow_dir, BondShape& s) {
             const RenormBlock* gs = grow_dir_ > 0 ? Lp : (grow_dir_ < 0 ? Rp : nullptr);
             compop_cd_prepare(ctx_, Lp, Rp, gs, grow_dir_ > 0 ? b : (grow_dir_ < 0 ? b + 1 : -1), cd_ctx_);
         }
-        else { // host windows (a host run always)
-            if (b != 0)
-                compop_hydrate_cd(ctx_, ensure_l(b - 1), /*force_host=*/!use_gpu_);
-            if (b != K_ - 2)
-                compop_hydrate_cd(ctx_, ensure_r(b + 2), /*force_host=*/!use_gpu_);
-        }
+        else // host windows (a host run always)
+            open_host_windows(b);
     }
     const RenormBlock& Lb = (b == 0) ? vac_ : ensure_l(b - 1);      // OOC: load from disk if paged
     const RenormBlock& Rb = (b == K_ - 2) ? vac_ : ensure_r(b + 2); // (load timed into T_ooc_load)

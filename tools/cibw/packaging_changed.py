@@ -46,7 +46,9 @@ PATTERNS = (
     "CMakeLists.txt",
     "cpp/*CMakeLists.txt",
     "cpp/bindings/*",
-    "cpp/src/compop/comm/mpi.cpp",
+    "cpp/src/compop/comm/mpi_layer.cpp",
+    # the interface the MPI variants implement
+    "cpp/include/compop/comm/mpi_layer.hpp",
     "src/exa_dmrg/__init__.py",
     "src/exa_dmrg/_mpi_abi.py",
 )

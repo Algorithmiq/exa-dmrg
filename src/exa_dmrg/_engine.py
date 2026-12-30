@@ -23,6 +23,8 @@ import importlib
 import importlib.util
 from typing import TYPE_CHECKING
 
+from .launch import _check_thread_level
+
 if TYPE_CHECKING:
     from types import ModuleType
 
@@ -50,4 +52,5 @@ def _import_compop() -> ModuleType:
     Returns:
         The module ``exa_dmrg._core``.
     """
+    _check_thread_level()
     return importlib.import_module("exa_dmrg._core")
