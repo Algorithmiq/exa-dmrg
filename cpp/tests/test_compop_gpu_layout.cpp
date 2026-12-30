@@ -15,12 +15,23 @@
 // One GPU per rank (comm/gpu_layout.hpp): the device a rank takes when the caller chose none, and
 // the classification behind the check that every rank holds its own card. Every fault below is a
 // launch that runs and hangs, so a fault missed here costs an allocation with no diagnosis.
+<<<<<<< HEAD
 // Needs no device and no second rank.
 // Usage: test_compop_gpu_layout
 #include <cstdio>
 #include <string>
 #include <vector>
 
+=======
+// Needs no device and no second rank: tests/no_gpu_mpi.py runs the setup above one rank.
+
+#include <string>
+#include <vector>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "compop/backend/gpu_runtime.hpp"
+>>>>>>> 8ec42c0 (fix(compop): 🐛 multi-rank runs on nodes without GPUs fall back to the CPU instead of stopping (#188))
 #include "compop/comm/gpu_layout.hpp"
 #include "compop/comm/mpi.hpp"
 
@@ -85,6 +96,7 @@ int main() {
     gate(has(gpu_layout_message("", 4), "another node in this launch shares a card"),
          "a clean node in a broken launch points to the other node");
 
+<<<<<<< HEAD
     std::printf("[gpu_layout] one rank\n");
     if (compop_mpi().size == 1) {
         gate(compop_local_gpu_device() == -1, "compop_local_gpu_device at one rank: the runtime default");
@@ -94,4 +106,20 @@ int main() {
 
     std::printf(failures ? "FAIL (%d)\n" : "OK\n", failures);
     return failures ? 1 : 0;
+=======
+TEST_CASE("the setup of a run without a card") {
+    if (compop_mpi().size != 1)
+        EXA_DMRG_SKIP("needs one rank");
+    if (gpu_available())
+        EXA_DMRG_SKIP("a card is visible");
+    CHECK(compop_gpu_setup(3, false, true) == -1); // a run on the host does not select the index it was given
+    CHECK(compop_gpu_setup(3, true, true) == -1);  // a run on the GPU does not select the index it was given
+}
+
+TEST_CASE("at one rank the local device is the runtime default and the check is a no-op") {
+    if (compop_mpi().size != 1)
+        EXA_DMRG_SKIP("needs one rank");
+    CHECK(compop_local_gpu_device() == -1);
+    CHECK_NOTHROW(compop_check_one_gpu_per_rank(0, true));
+>>>>>>> 8ec42c0 (fix(compop): 🐛 multi-rank runs on nodes without GPUs fall back to the CPU instead of stopping (#188))
 }

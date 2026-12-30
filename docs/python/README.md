@@ -22,9 +22,9 @@ CMake and installs it inside the package, next to the **interface** `exa_dmrg.sc
 
 ## 0. Prerequisites
 
-- **A CUDA GPU.** The engine is GPU-only by design — there is no CPU-DMRG fallback, and
-  the unmaintained CPU path gives *different* (worse-converged) energies, so it is not
-  offered as one.
+- **A CUDA GPU**, for GPU runs. When no rank sees a device (a build without CUDA, or nodes
+  without GPUs), the engine computes on the CPU, on one rank or several. Its energies differ
+  from a GPU run's, so the tests against GPU reference energies skip there.
 - Python ≥ 3.11, plus `numpy` and `pyscf` ≥ 2.5 (pulled in by step 1).
 - The build dependencies of the engine itself: CMake ≥ 3.26, OpenBLAS, MPI (C API — a hard
   dependency even for serial runs), OpenMP, CUDA. The build fetches nanobind. See the top-level
