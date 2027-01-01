@@ -1,4 +1,4 @@
-FROM ghcr.io/astral-sh/uv:0.13 AS uv
+FROM ghcr.io/astral-sh/uv:0.14 AS uv
 
 FROM mcr.microsoft.com/devcontainers/base:ubuntu26.04
 
