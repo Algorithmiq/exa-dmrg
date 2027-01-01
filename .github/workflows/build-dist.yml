@@ -55,7 +55,7 @@ jobs:
 
       # a release build must not restore files that another run could have written
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
@@ -198,7 +198,7 @@ jobs:
       # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
       - name: Build the wheel
         id: cibuildwheel
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93  # v4.4.0
         with:
           extras: uv
         env:
@@ -273,7 +273,7 @@ jobs:
       # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
       - name: Build the wheel
         id: cibuildwheel
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93  # v4.4.0
         with:
           extras: uv
         env:
@@ -325,7 +325,7 @@ jobs:
       # the settings are in `[tool.cibuildwheel]` of pyproject.toml, the scripts in tools/cibw/
       - name: Build the wheel
         id: cibuildwheel
-        uses: pypa/cibuildwheel@f9b966cfadf4109556cadc5bb39ddb72d0ce664e  # v4.3.5
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93  # v4.4.0
         with:
           # `build[uv]` needs uv on the host: the macOS runner has none
           extras: uv
@@ -388,7 +388,7 @@ jobs:
           persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
 
@@ -459,7 +459,7 @@ jobs:
 
       # a release build must not restore files that another run could have written
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: false
           python-version: "3.11"

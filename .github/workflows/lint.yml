@@ -78,7 +78,7 @@ jobs:
 
       # the ty hook runs `uv check`, and the uv-lock hook runs uv too
       - name: Install the latest version of uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           # the key of the 3.11 job of test.yml, which main saves (pruned): lint never runs on
           # main, and saves none
@@ -114,7 +114,7 @@ jobs:
       # the action installs prek itself, and caches the hook environments
       - name: Run prek for linting
         id: prek
-        uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3  # v3.1.1
+        uses: j178/prek-action@a823005f58e444f53aa44082571ac2cc45c38a87  # v3.1.3
         env:
           RUFF_OUTPUT_FORMAT: github
           TY_OUTPUT_FORMAT: github
