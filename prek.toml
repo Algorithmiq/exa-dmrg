@@ -85,7 +85,7 @@ hooks = [{ id = "gitleaks", stages = ["pre-commit"] }]
 # metadata don't belong in git
 [[repos]]
 repo = "https://github.com/kynan/nbstripout"
-rev = "0.9.1"
+rev = "0.9.2"
 hooks = [{ id = "nbstripout", files = "^docs/" }]
 
 [[repos]]
@@ -105,24 +105,24 @@ hooks = [{ id = "ty" }]
 # C++ and CMake: PyPI wheels, so nothing to install. Settings in .clang-format and .gersemirc
 [[repos]]
 repo = "https://github.com/pre-commit/mirrors-clang-format"
-rev = "v23.1.5"
+rev = "v23.1.8"
 hooks = [{ id = "clang-format", types_or = ["c++", "c", "cuda"] }]
 
 [[repos]]
 repo = "https://github.com/BlankSpruce/gersemi-pre-commit"
-rev = "0.29.2"
+rev = "0.30.0"
 hooks = [{ id = "gersemi" }]
 
 [[repos]]
 repo = "https://github.com/astral-sh/uv-pre-commit"
 # uv version.
-rev = "0.13.8"
+rev = "0.14.0"
 hooks = [{ id = "uv-lock" }]
 
 [[repos]]
 repo = "https://github.com/python-jsonschema/check-jsonschema"
 # >= 0.38 for the OIDC options of the registries in dependabot.yml
-rev = "0.39.0"
+rev = "0.40.0"
 hooks = [
     { id = "check-dependabot" },
     { id = "check-github-workflows" },
@@ -132,7 +132,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/zizmorcore/zizmor-pre-commit"
-rev = "v1.32.0"
+rev = "v1.33.1"
 hooks = [
     # the workflows and local actions only, and findings of medium severity or above
     { id = "zizmor", files = "^\\.github/(workflows/[^/]+|actions/.+/action)\\.ya?ml$", args = ["--no-progress", "--min-severity=medium"] },
@@ -148,7 +148,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/shellcheck-py/shellcheck-py"
-rev = "v0.11.0.1-1"
+rev = "v0.12.0.1"
 hooks = [{ id = "shellcheck", args = ["--severity=warning"] }]
 
 [[repos]]
@@ -157,7 +157,7 @@ rev = "v1.7.12.25"
 hooks = [
     # actionlint runs shellcheck on the run: blocks when it finds it in the environment.
     # Keep the version in line with the shellcheck hook above.
-    { id = "actionlint", additional_dependencies = ["shellcheck-py==0.11.0.1"] },
+    { id = "actionlint", additional_dependencies = ["shellcheck-py==0.12.0.1"] },
 ]
 
 # The Apache-2.0 header of .github/license-header.txt at the top of every Python and C++/CUDA
