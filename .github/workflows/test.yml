@@ -189,7 +189,7 @@ jobs:
           key: test${{ matrix.python-version == '3.14' && '-cpp-tests' || '' }}
 
       - name: Install the latest version of uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           # no cache in release runs (their ref is a tag): an entry poisoned by another
           # run could end up in the release. zizmor can't tell that this expression
@@ -312,7 +312,7 @@ jobs:
       # the whole matrix, and not from the jobs `test`: `All tests` doesn't need this job. A failed upload only shows in its log. OIDC, as in qa.yml
       - name: Upload the test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32  # v7.2.0
         with:
           use_oidc: true
           files: pytest-*.xml
@@ -422,7 +422,7 @@ jobs:
           max-size: 1G
 
       - name: Install the latest version of uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           enable-cache: ${{ !startsWith(github.ref, 'refs/tags/') }}  # zizmor: ignore[cache-poisoning]
           # pull requests read main's cache and save none: the repository's caches share 10 GB.
