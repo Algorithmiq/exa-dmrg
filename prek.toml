@@ -90,7 +90,7 @@ hooks = [{ id = "nbstripout", files = "^docs/" }]
 
 [[repos]]
 repo = "https://github.com/astral-sh/ruff-pre-commit"
-rev = "v0.17.5"
+rev = "v0.17.8"
 hooks = [
     { id = "ruff-check", args = ["--fix"] },
     { id = "ruff-format" },
