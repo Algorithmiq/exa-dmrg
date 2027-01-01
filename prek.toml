@@ -99,7 +99,7 @@ hooks = [
 [[repos]]
 repo = "https://github.com/astral-sh/ty-pre-commit"
 # ty version: the same as in pyproject.toml.
-rev = "v0.0.104"
+rev = "v1.5.0"
 hooks = [{ id = "ty" }]
 
 # C++ and CMake: PyPI wheels, so nothing to install. Settings in .clang-format and .gersemirc

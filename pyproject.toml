@@ -90,7 +90,7 @@ dev = [
   { include-group = "bindings" },
   "prek>=0.5",
   "ruff==0.17.5",
-  "ty==0.0.104",
+  "ty==1.5.0",
   { include-group = "test" },
 ]
 # pinned: a new release brings new checks. `uv run --group cpp-analysis gcovr ...`
