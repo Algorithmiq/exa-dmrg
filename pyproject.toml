@@ -38,7 +38,7 @@ dependencies = [
   "mpi4py>=4.1",
   "nanobind-backend>=1.0",
   "numpy>=1.26",
-  "pyscf>=2.5",
+  "pyscf>=2.5,!=2.15.1",  # 2.15.1 has no macOS arm64 wheel, and its sdist doesn't build there
   "scipy>=1.11",
 ]
 
@@ -109,7 +109,7 @@ default-groups = ["test", "bindings", "dev", "cpp-analysis", "docs"]
 # The workflows name the groups they need.
 python-preference = "only-managed"
 # pyscf from wheels only: its sdist doesn't build on macOS, and a release can lack the wheel of a
-# platform (2.15.1 has none for macOS arm64). The required environments make the lock pick a
+# platform, as 2.15.1 does (excluded above). The required environments make the lock pick a
 # version with a wheel for each of them.
 no-build-package = ["pyscf"]
 # one CUDA major at a time: the groups of the two CUDA wheels
